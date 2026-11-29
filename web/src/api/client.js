@@ -171,6 +171,9 @@ export const api = {
   resume: (id) => request(`/api/sessions/${id}/resume`, { method: 'POST' }),
   confirm: (id, callId, ok) => request(`/api/sessions/${id}/confirm`, { method: 'POST', body: JSON.stringify({ call_id: callId, ok }) }),
   artifacts: (id) => request(`/api/sessions/${id}/artifacts`),
+  snapshots: (id, limit = 200) => request(`/api/sessions/${id}/snapshots${qs({ limit })}`),
+  revertStep: (id, step = null) => request(`/api/sessions/${id}/revert`, { method: 'POST', body: JSON.stringify(step == null ? {} : { step }) }),
+  revertSnapshot: (id, snapshotId) => request(`/api/sessions/${id}/snapshots/${snapshotId}/revert`, { method: 'POST' }),
 
   approvals: (status = 'pending') => request(`/api/approvals${qs({ status })}`),
   resolveApproval: (id, approved, reason = '') => request(`/api/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ approved, reason }) }),

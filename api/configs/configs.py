@@ -42,6 +42,7 @@ DATA_DIR = Path(os.getenv("HAOYUAN_DATA_DIR", API_DIR / "data")).expanduser().re
 DB_PATH = Path(os.getenv("HAOYUAN_DB_PATH", DATA_DIR / "haoyuan.db")).expanduser().resolve()
 WORKSPACE_DIR = Path(os.getenv("HAOYUAN_WORKSPACE_DIR", DATA_DIR / "workspaces")).expanduser().resolve()
 ARTIFACTS_DIR = Path(os.getenv("HAOYUAN_ARTIFACTS_DIR", DATA_DIR / "artifacts")).expanduser().resolve()
+SNAPSHOTS_DIR = Path(os.getenv("HAOYUAN_SNAPSHOTS_DIR", DATA_DIR / "snapshots")).expanduser().resolve()
 UPLOADS_DIR = Path(os.getenv("HAOYUAN_UPLOADS_DIR", DATA_DIR / "uploads")).expanduser().resolve()
 SKILLS_DIR = Path(os.getenv("HAOYUAN_SKILLS_DIR", API_DIR / "skills")).expanduser().resolve()
 PLUGINS_DIR = Path(os.getenv("HAOYUAN_PLUGINS_DIR", API_DIR / "plugins")).expanduser().resolve()
@@ -176,6 +177,13 @@ FILE_READ_CACHE = True
 
 VERIFY_GATE = os.getenv("HAOYUAN_VERIFY_GATE", "1").strip() not in {"0", "false"}
 VERIFY_MAX_NUDGE = int(os.getenv("HAOYUAN_VERIFY_MAX_NUDGE", "1"))
+# Lightweight static diagnostics after code edits: Python syntax + ruff, local
+# tsc/vue-tsc, go vet. Injected into the next step so the model fixes type/syntax
+# errors before spending a full test cycle.
+DIAGNOSTICS_ENABLED = os.getenv("HAOYUAN_DIAGNOSTICS", "1").strip() not in {"0", "false"}
+DIAGNOSTICS_TIMEOUT = float(os.getenv("HAOYUAN_DIAGNOSTICS_TIMEOUT", "20"))
+DIAGNOSTICS_MAX_CHARS = int(os.getenv("HAOYUAN_DIAGNOSTICS_MAX_CHARS", "4000"))
+DIAGNOSTICS_MAX_RUNS = int(os.getenv("HAOYUAN_DIAGNOSTICS_MAX_RUNS", "3"))
 VERIFY_CMD_HINTS = (
     "pytest", "unittest", "npm test", "npm run test", "pnpm test", "yarn test",
     "go test", "cargo test", "mvn test", "gradle test", "dotnet test", "jest", "vitest",
@@ -212,6 +220,12 @@ CHECKPOINT_ENABLED = os.getenv("HAOYUAN_CHECKPOINT", "1").strip() not in {"0", "
 # write cost is one small UPSERT per step.
 CHECKPOINT_EVERY_STEPS = int(os.getenv("HAOYUAN_CHECKPOINT_EVERY", "1"))
 AUTO_RESUME_ON_BOOT = os.getenv("HAOYUAN_AUTO_RESUME", "1").strip() not in {"0", "false"}
+# File-level undo: copy the pre-mutation bytes of a workspace file before the
+# first write/edit/delete/move in a step. Oversized files are recorded but not
+# copied, so revert can explain why it cannot restore them.
+SNAPSHOT_ENABLED = os.getenv("HAOYUAN_SNAPSHOT", "1").strip() not in {"0", "false"}
+SNAPSHOT_MAX_BYTES = int(os.getenv("HAOYUAN_SNAPSHOT_MAX_BYTES", str(2 * 1024 * 1024)))
+SNAPSHOT_MAX_FILES = int(os.getenv("HAOYUAN_SNAPSHOT_MAX_FILES", "200"))
 IDEMPOTENT_TOOLS = ("write_file", "edit_file", "apply_patch", "multi_edit", "delete_path", "move_path")
 TOOL_ZOMBIE_GRACE_SEC = float(os.getenv("HAOYUAN_TOOL_ZOMBIE_GRACE", "5"))
 

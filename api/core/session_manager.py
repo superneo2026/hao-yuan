@@ -156,6 +156,10 @@ class SessionManager:
 
         shutil.rmtree(ARTIFACTS_DIR / session_id, ignore_errors=True)
         shutil.rmtree(TOOL_LOGS_DIR / session_id, ignore_errors=True)
+        try:
+            await self.runtime.harness.snapshots.purge(session_id)
+        except Exception:
+            pass
         await self.storage.delete_session(session_id)
 
     def mark_resume(self, session_id: str) -> None:

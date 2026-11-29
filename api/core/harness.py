@@ -21,6 +21,7 @@ from core.plugin import PluginManager
 from core.policy import PolicyEngine
 from core.runtime import AgentRuntime
 from core.session_manager import SessionManager
+from core.snapshots import SnapshotManager
 from core.storage import Storage
 from core.subagents import SubagentManager
 from core.tools import ToolRegistry
@@ -35,6 +36,7 @@ class Harness:
         self.events = EventBus(self.storage)
         self.jobs = JobManager(self)
         self.subagents = SubagentManager(self)
+        self.snapshots = SnapshotManager(self)
         self.skills = SkillLibrary(SKILLS_DIR)
         self.tools = ToolRegistry()
         self.agents = AgentRegistry()

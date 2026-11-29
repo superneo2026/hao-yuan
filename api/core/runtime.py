@@ -27,6 +27,9 @@ from configs.configs import (
     DELIVERY_MIN_REFERENCE_RATIO,
     DELIVERY_MIN_VISIBLE_CHARS,
     DELIVERY_WEB_AUDIT_MIN_SCORE,
+    DIAGNOSTICS_ENABLED,
+    DIAGNOSTICS_MAX_RUNS,
+    DIAGNOSTICS_TIMEOUT,
     EXPLORATION_MAX_PROMPT_TOKENS,
     EXPLORATION_MAX_SEC,
     IDEMPOTENT_TOOLS,
@@ -65,6 +68,7 @@ from configs.configs import (
 from configs.models import PROVIDERS, THINKING_OFF_PROVIDERS, effective_default_model, resolve
 from core.context import compress_tool_output
 from core.contracts import ToolCall, ToolContext, ToolResult
+from core.diagnostics import collect as collect_diagnostics
 from core.instructions import addition_message, classify_instruction, interrupt_message, interrupt_notice
 from harness import deliverable as deliverable_check
 from harness import durability, reference, repair, repoindex, sysinfo, vision
@@ -185,6 +189,25 @@ _DUPLICATE_TOOLS = frozenset(READONLY_TOOLS) | {"run_shell"}
 # paths. Shell/delete/move stay sequential because their side effects are not
 # path-scoped in a way the runtime can reason about cheaply.
 _PARALLEL_WRITE_TOOLS = frozenset({"write_file", "edit_file", "multi_edit", "apply_patch"})
+# Local, read-only tools that can start as soon as the provider finishes their
+# arguments, while the rest of the model response is still streaming. Network
+# and user-blocking tools are deliberately excluded.
+_EARLY_TOOLS = frozenset(
+    {
+        "read_file",
+        "read_range",
+        "list_dir",
+        "grep",
+        "glob",
+        "search_symbol",
+        "project_scan",
+        "reference_digest",
+        "reference_compare",
+        "web_audit",
+        "doc_consistency",
+        "baseline_audit",
+    }
+)
 
 # Shell commands that materialise workspace files. A task can be completed entirely
 # through the shell (heredoc, redirect, python -c, tee ...), so these writes must be
@@ -1314,6 +1337,7 @@ class AgentRuntime:
             "started_at": time.time(),
             "user_text": user_text,
             "web_audit_nudged": False,
+            "diagnostic_runs": 0,
             "last_write_step": 0,
             "last_verify_step": 0,
             "verify_nudges": 0,
@@ -1466,6 +1490,7 @@ class AgentRuntime:
             # the persisted row share one id; clients correlate them to replace the live bubble.
             msg_id = f"m_{uuid.uuid4().hex[:16]}"
             message: dict[str, Any] | None = None
+            early_tasks: dict[str, asyncio.Task[ToolResult]] = {}
             usage: dict[str, Any] = {}
             actual_provider, actual_model = provider, model
             fallbacks: list[str] = []
@@ -1482,6 +1507,27 @@ class AgentRuntime:
                     await self.emit(session_id, "reasoning", {"msg_id": msg_id, "text": event.get("text")}, run_id)
                 elif event_type == "delta":
                     await self.emit(session_id, "delta", {"msg_id": msg_id, "text": event.get("text")}, run_id)
+                elif event_type == "tool_call_ready":
+                    info = event.get("call") or {}
+                    name = str(info.get("name") or "")
+                    call_id = str(info.get("id") or "")
+                    args = info.get("arguments")
+                    if (
+                        name in _EARLY_TOOLS
+                        and call_id
+                        and isinstance(args, dict)
+                        and call_id not in early_tasks
+                    ):
+                        spec = self.tools.get(name)
+                        if spec and spec.readonly and not spec.confirm:
+                            early_tasks[call_id] = asyncio.create_task(
+                                self._execute_one(
+                                    session,
+                                    ToolCall(call_id=call_id, name=name, arguments=args),
+                                    run_id,
+                                    state,
+                                )
+                            )
                 elif event_type == "message":
                     message = event.get("message")
                     usage = event.get("usage") or {}
@@ -1815,7 +1861,7 @@ class AgentRuntime:
             state["_call_prior"] = call_prior
             state["_suppressed_paths"] = suppressed_paths
 
-            results = await self._execute_calls(session, parsed_calls, run_id, state)
+            results = await self._execute_calls(session, parsed_calls, run_id, state, early_tasks)
             for call in parsed_calls:
                 result = results.get(call.call_id)
                 if result is None:
@@ -2026,6 +2072,43 @@ class AgentRuntime:
                     state["reference_paths"], state["reference_outputs"]
                 )
             await self._repair_after_tests(session, parsed_calls, results, messages, run_id, state)
+            if DIAGNOSTICS_ENABLED and state["diagnostic_runs"] < DIAGNOSTICS_MAX_RUNS:
+                changed_paths: list[str] = []
+                for call in parsed_calls:
+                    result = results.get(call.call_id)
+                    if not result or not result.ok:
+                        continue
+                    if call.name not in ("write_file", "edit_file", "multi_edit", "apply_patch"):
+                        continue
+                    raw_path = str((call.arguments or {}).get("path") or "").strip()
+                    if not raw_path:
+                        continue
+                    full = raw_path if os.path.isabs(raw_path) else os.path.join(workspace, raw_path)
+                    if deliverable_check.is_temp_file(os.path.basename(full)):
+                        continue
+                    changed_paths.append(full)
+                if changed_paths:
+                    report = await asyncio.to_thread(
+                        collect_diagnostics, workspace, changed_paths, DIAGNOSTICS_TIMEOUT
+                    )
+                    if report:
+                        state["diagnostic_runs"] += 1
+                        await self.emit(
+                            session_id,
+                            "diagnostics.result",
+                            {"count": state["diagnostic_runs"], "report": report[:2000]},
+                            run_id,
+                        )
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "[system static diagnostics] The project's checker reported these issues after "
+                                    "your edit. They are not from the user. Fix the real ones before finishing:\n"
+                                    + report
+                                ),
+                            }
+                        )
             await self.storage.update_session(session_id, status="running")
             if CHECKPOINT_ENABLED and (
                 CHECKPOINT_EVERY_STEPS <= 1 or state["total_steps"] % CHECKPOINT_EVERY_STEPS == 0
@@ -2156,11 +2239,31 @@ class AgentRuntime:
         calls: list[ToolCall],
         run_id: str,
         state: dict[str, Any],
+        early_tasks: dict[str, asyncio.Task[ToolResult]] | None = None,
     ) -> dict[str, ToolResult]:
         results: dict[str, ToolResult] = {}
+        if early_tasks:
+            by_id = {call.call_id: call for call in calls}
+            for call_id, task in list(early_tasks.items()):
+                if call_id not in by_id:
+                    task.cancel()
+                    continue
+                try:
+                    results[call_id] = await task
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    results[call_id] = ToolResult(
+                        call_id=call_id,
+                        name=by_id[call_id].name,
+                        ok=False,
+                        error=str(exc),
+                    )
         readonly: list[ToolCall] = []
         writes: list[ToolCall] = []
         for call in calls:
+            if call.call_id in results:
+                continue
             spec = self.tools.get(call.name)
             if spec and spec.readonly and not spec.confirm:
                 readonly.append(call)
@@ -2267,10 +2370,12 @@ class AgentRuntime:
                         summary=f"{call.name} rejected",
                     )
                 else:
+                    await self._snapshot_before(session, call, run_id, state)
                     result = await self._run_tool(session, call, state)
             elif not decision.allowed:
                 result = ToolResult(call_id=call.call_id, name=call.name, ok=False, error=decision.reason, summary="policy denied")
             else:
+                await self._snapshot_before(session, call, run_id, state)
                 result = await self._run_tool(session, call, state)
 
         result.elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -2305,6 +2410,22 @@ class AgentRuntime:
         if requested <= 0:
             return None
         return min(requested, SHELL_TIMEOUT_MAX) + 30
+
+    async def _snapshot_before(
+        self,
+        session: dict[str, Any],
+        call: ToolCall,
+        run_id: str,
+        state: dict[str, Any],
+    ) -> None:
+        manager = getattr(self.harness, "snapshots", None)
+        if manager is None:
+            return
+        try:
+            await manager.capture(session, call, run_id, state)
+        except Exception:
+            # Undo support must never block the requested tool.
+            return
 
     async def _run_tool(self, session: dict[str, Any], call: ToolCall, state: dict[str, Any]) -> ToolResult:
         workspace = session.get("workspace") or ""

@@ -43,6 +43,29 @@ def _content_text(value: Any) -> str:
     return ""
 
 
+def _ready_tool_call(buffer: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return a complete tool call from a streamed buffer, if it is safe to run.
+
+    A new tool-call index means the previous call's arguments are done. Only a
+    fully parseable call with an id/name is emitted; the runtime then decides
+    whether it is safe to execute early (local read-only tools only).
+    """
+    if not buffer:
+        return None
+    call_id = str(buffer.get("id") or "").strip()
+    name = str(buffer.get("name") or "").strip()
+    if not call_id or not name:
+        return None
+    try:
+        arguments = json.loads(buffer.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(arguments, dict):
+        return None
+    return {"id": call_id, "name": name, "arguments": arguments}
+
+
+
 # 复用一个长连接客户端：每一次模型调用都重新建 TLS 连接会明显拖慢多步任务。
 
 class DeepSeekProvider:
@@ -175,6 +198,8 @@ class DeepSeekProvider:
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
         tool_buffers: dict[int, dict[str, Any]] = {}
+        last_tool_index: int | None = None
+        ready_emitted: set[int] = set()
         usage: dict[str, Any] = {}
         finish_reason = "stop"
         started = time.monotonic()
@@ -227,6 +252,16 @@ class DeepSeekProvider:
                     yield {"type": "delta", "text": content}
                 for item in delta.get("tool_calls") or []:
                     index = int(item.get("index", 0))
+                    if (
+                        last_tool_index is not None
+                        and index != last_tool_index
+                        and last_tool_index not in ready_emitted
+                    ):
+                        ready = _ready_tool_call(tool_buffers.get(last_tool_index))
+                        if ready is not None:
+                            ready_emitted.add(last_tool_index)
+                            yield {"type": "tool_call_ready", "call": ready}
+                    last_tool_index = index
                     buf = tool_buffers.setdefault(index, {"id": "", "name": "", "arguments": ""})
                     if item.get("id"):
                         buf["id"] = item["id"]

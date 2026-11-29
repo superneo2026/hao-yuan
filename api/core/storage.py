@@ -127,6 +127,22 @@ CREATE TABLE IF NOT EXISTS artifacts (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS file_snapshots (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    run_id TEXT DEFAULT '',
+    step INTEGER DEFAULT 0,
+    path TEXT NOT NULL,
+    rel_path TEXT DEFAULT '',
+    kind TEXT DEFAULT 'modified',
+    existed INTEGER DEFAULT 1,
+    size INTEGER DEFAULT 0,
+    blob_path TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_session ON file_snapshots(session_id, step, created_at);
+
 CREATE TABLE IF NOT EXISTS usage_daily (
     day TEXT NOT NULL,
     provider TEXT NOT NULL,
@@ -365,6 +381,7 @@ class Storage:
                 ("events", "session_id"),
                 ("approvals", "session_id"),
                 ("artifacts", "session_id"),
+                ("file_snapshots", "session_id"),
                 ("runs", "session_id"),
                 ("tool_effects", "session_id"),
                 ("checkpoints", "session_id"),
@@ -661,6 +678,64 @@ class Storage:
         return await self._fetch(
             "SELECT * FROM artifacts WHERE session_id=? ORDER BY created_at DESC", (session_id,)
         )
+
+    async def create_file_snapshot(
+        self,
+        session_id: str,
+        run_id: str,
+        step: int,
+        path: str,
+        rel_path: str,
+        kind: str,
+        existed: bool,
+        size: int,
+        blob_path: str,
+        note: str = "",
+    ) -> dict[str, Any]:
+        sid = new_id("snap")
+        await self._write(
+            "INSERT INTO file_snapshots"
+            "(id, session_id, run_id, step, path, rel_path, kind, existed, size, blob_path, note, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                sid,
+                session_id,
+                run_id,
+                int(step),
+                path,
+                rel_path,
+                kind,
+                1 if existed else 0,
+                int(size),
+                blob_path,
+                note,
+                now(),
+            ),
+        )
+        return (await self._one("SELECT * FROM file_snapshots WHERE id=?", (sid,))) or {}
+
+    async def list_file_snapshots(self, session_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        return await self._fetch(
+            "SELECT * FROM file_snapshots WHERE session_id=? ORDER BY created_at DESC LIMIT ?",
+            (session_id, int(limit)),
+        )
+
+    async def file_snapshots_for_step(self, session_id: str, step: int) -> list[dict[str, Any]]:
+        return await self._fetch(
+            "SELECT * FROM file_snapshots WHERE session_id=? AND step=? ORDER BY created_at DESC",
+            (session_id, int(step)),
+        )
+
+    async def get_file_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
+        return await self._one("SELECT * FROM file_snapshots WHERE id=?", (snapshot_id,))
+
+    async def latest_file_snapshot_step(self, session_id: str) -> int | None:
+        row = await self._one(
+            "SELECT MAX(step) AS step FROM file_snapshots WHERE session_id=?", (session_id,)
+        )
+        if not row or row.get("step") is None:
+            return None
+        return int(row["step"])
 
     async def record_usage(
         self,

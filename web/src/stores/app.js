@@ -49,6 +49,7 @@ export const state = reactive({
   messages: [],
   switching: false,
   artifacts: [],
+  snapshots: [],
   tree: [],
   changes: [],
   plan: { title: '', steps: [] },
@@ -855,6 +856,7 @@ export async function selectSession(id, navigate = true, options = {}) {
   state.session = listed ? { ...listed } : null
   state.messages = []
   state.artifacts = []
+  state.snapshots = []
   state.runs = []
   if (options.skipFetch) {
     // A freshly created session has no messages/artifacts yet. Paint it and
@@ -871,10 +873,11 @@ export async function selectSession(id, navigate = true, options = {}) {
   }
   state.switching = true
   try {
-    const [detail, messages, artifacts] = await Promise.all([
+    const [detail, messages, artifacts, snapshotData] = await Promise.all([
       api.session(id),
       api.messages(id),
-      api.artifacts(id)
+      api.artifacts(id),
+      api.snapshots(id)
     ])
     if (token !== requestToken) return
     state.session = detail.session
@@ -886,6 +889,7 @@ export async function selectSession(id, navigate = true, options = {}) {
     state.plan = safeJson(detail.session.plan, { title: '', steps: [] })
     if (detail.session.pending) state.live.approvals = [detail.session.pending]
     updateSessionInList(detail.session)
+    state.snapshots = snapshotData?.snapshots || []
     const rows = messages || []
     state.messages = rows
     state.artifacts = artifacts
@@ -957,12 +961,14 @@ export async function refreshCurrent() {
     state.session = detail.session
     updateSessionInList(detail.session)
     state.plan = safeJson(detail.session.plan, { title: '', steps: [] })
-    const [messages, artifacts] = await Promise.all([
+    const [messages, artifacts, snapshotData] = await Promise.all([
       api.messages(state.currentId),
-      api.artifacts(state.currentId)
+      api.artifacts(state.currentId),
+      api.snapshots(state.currentId)
     ])
     state.messages = messages
     state.artifacts = artifacts
+    state.snapshots = snapshotData?.snapshots || []
     if (['done', 'error', 'idle'].includes(detail.session.status)) {
       state.live.streams = {}
       state.live.reasoning = {}
@@ -1151,6 +1157,7 @@ export async function clearMessages() {
   await api.clearSession(state.currentId)
   state.messages = []
   state.artifacts = []
+  state.snapshots = []
   toast(t('toast.conversationCleared'), 'good')
 }
 
@@ -1247,6 +1254,32 @@ export async function openDiff(path = '') {
 export async function loadArtifacts() {
   if (!state.currentId) return
   state.artifacts = await api.artifacts(state.currentId)
+}
+
+export async function loadSnapshots() {
+  if (!state.currentId) {
+    state.snapshots = []
+    return
+  }
+  try {
+    const data = await api.snapshots(state.currentId)
+    state.snapshots = data?.snapshots || []
+  } catch {
+    state.snapshots = []
+  }
+}
+
+export async function revertStep(step = null) {
+  if (!state.currentId) return
+  try {
+    const result = await api.revertStep(state.currentId, step)
+    toast((result?.messages || []).join('; ') || t('toast.reverted', {}, '已撤销'), 'good')
+    await Promise.all([loadArtifacts(), loadSnapshots()])
+    return result
+  } catch (error) {
+    toast(error.message, 'bad')
+    throw error
+  }
 }
 
 export async function loadSkills() {
