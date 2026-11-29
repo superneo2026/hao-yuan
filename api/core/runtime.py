@@ -466,21 +466,38 @@ def needs_spec_audit(text: str, level: str, workspace: bool, kind: str, qa: bool
     return sum(1 for hint in SPEC_AUDIT_HINTS if hint in value) >= 2
 
 
-READ_ONLY_HINTS = (
+_READ_ONLY_HINTS_CN = (
     "不要修改", "只读", "仅分析", "只分析", "分析一下", "解释", "审查", "评审", "评估",
-    "review", "explain", "analyze", "analysis",
 )
+# English hints must match whole words. Substring matching used to flip a whole
+# task to read-only when a reference directory was literally named ``analyze``
+# (e.g. ``D:\repo\test\analyze``), silently dropping the requested deliverable.
+_READ_ONLY_HINTS_EN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:review|explain|analy[sz]e|analysis)(?![A-Za-z0-9_])", re.I
+)
+# Path/URL-ish tokens are stripped before hint matching so words inside a path
+# never count as intent.
+_PATH_TOKEN_RE = re.compile(r"[^\s\"'<>|，。；、）】]*[\\/][^\s\"'<>|，。；、）】]*")
+
+
+def read_only_requested(text: str) -> bool:
+    value = _PATH_TOKEN_RE.sub(" ", text or "")
+    if any(hint in value for hint in _READ_ONLY_HINTS_CN):
+        return True
+    return bool(_READ_ONLY_HINTS_EN.search(value))
 
 
 def needs_write(text: str, qa: bool, kind: str, workspace: bool) -> bool:
     if not workspace or qa or kind not in ("dev", "coding") or is_casual_chat(text):
         return False
-    value = (text or "").lower()
-    # A pure data/compute question is research, not a code change. Only require a
-    # deliverable when the user names an explicit output path.
-    if is_data_query(text) and not _OUTPUT_HINT_RE.search(text or ""):
+    # An explicit output path always wins: "分析……并保存到 D:\out" is a write
+    # task even though the prompt also says "分析/只读".
+    if extract_output_targets(text, workspace):
+        return True
+    # A pure data/compute question is research, not a code change.
+    if is_data_query(text):
         return False
-    return not any(hint in value for hint in READ_ONLY_HINTS)
+    return not read_only_requested(text)
 
 
 _OUTPUT_HINT_RE = re.compile(

@@ -384,6 +384,17 @@ async def patch_session(session_id: str, body: dict[str, Any]):
         provider, model = resolve(body.get("provider") or session["provider"], body.get("model") or "")
         fields["provider"] = provider
         fields["model"] = model
+        # run_session() prefers the originally requested provider/model stored in
+        # meta, so update it too; otherwise a switched model is ignored forever.
+        try:
+            meta = json.loads(session.get("meta") or "{}")
+        except (ValueError, TypeError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        meta["requested_provider"] = provider
+        meta["requested_model"] = model
+        fields["meta"] = json.dumps(meta, ensure_ascii=False)
     if "gate_mode" in body:
         mode = body["gate_mode"]
         if mode not in ("", "ask", "allow_list", "allow_all"):

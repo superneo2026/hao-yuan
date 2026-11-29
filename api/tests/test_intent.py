@@ -10,6 +10,7 @@ from core.runtime import (
     is_question,
     is_smalltalk,
     needs_write,
+    read_only_requested,
 )
 
 
@@ -101,6 +102,35 @@ def test_data_query_still_requires_explicit_deliverable():
     text = "计算这个月的收益率并输出到 /tmp/report.csv"
     assert is_data_query(text)
     assert needs_write(text, False, "dev", True)
+
+
+def test_reference_path_named_analyze_does_not_disable_writes():
+    text = (
+        "TTS模型训练与评测：D:\\Env\\git\\neo-tts\n"
+        "测试实现参考：D:\\Env\\git\\neo-tts\\test\\analyze\n"
+        "请你分析为什么训练失败，判断 v4、v5、v3 哪个是冠军。\n"
+        "把HTML页面保存到：D:\\Env\\git\\html\\tts"
+    )
+    assert not read_only_requested(text)
+    assert needs_write(text, False, "dev", True)
+
+
+def test_reference_path_named_review_does_not_disable_writes():
+    text = "参考 D:\\work\\review\\notes.md 修复登录 bug"
+    assert not read_only_requested(text)
+    assert needs_write(text, False, "dev", True)
+
+
+def test_explicit_output_overrides_read_only_wording():
+    text = "只做分析，不要修改代码，把评估报告导出到 D:\\Env\\git\\html\\tts\\report.html"
+    assert read_only_requested(text)
+    assert needs_write(text, False, "dev", True)
+
+
+def test_read_only_request_without_output_path_skips_writes():
+    text = "只分析 git/neo-tts/test/analyze 目录下的代码，review 一下模块划分"
+    assert read_only_requested(text)
+    assert not needs_write(text, False, "dev", True)
 
 
 def test_general_agent_keeps_chat_tools_in_lite_mode():

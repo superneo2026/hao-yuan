@@ -133,15 +133,15 @@ function onKeydown(event) {
 function onModelChange(event) {
   const [provider, model] = String(event.target.value || '').split('|')
   if (!provider || !model) return
-  patchSession({ provider, model })
+  patchSession({ provider, model }).catch(() => {})
 }
 
 function onThinkingChange(event) {
-  patchSession({ thinking: event.target.value })
+  patchSession({ thinking: event.target.value }).catch(() => {})
 }
 
 function onGateChange(event) {
-  patchSession({ gate_mode: event.target.value })
+  patchSession({ gate_mode: event.target.value }).catch(() => {})
 }
 
 async function chooseDir(path) {

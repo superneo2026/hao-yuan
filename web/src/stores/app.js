@@ -110,6 +110,9 @@ const seenInstructions = new Set()
 let sessionPollTimer = null
 let requestToken = 0
 let refreshTimer = null
+// Serializes session patches and lets sendMessage() wait for a model/thinking
+// change to reach the server before a run starts.
+let pendingSessionPatch = Promise.resolve()
 
 export const currentSession = computed(
   () => state.session || state.sessions.find((item) => item.id === state.currentId) || null
@@ -227,6 +230,13 @@ function updateSessionInList(patch) {
   if (index >= 0) {
     state.sessions[index] = { ...state.sessions[index], ...patch }
   }
+}
+
+function applySessionFields(sessionId, fields) {
+  if (state.session && state.session.id === sessionId) {
+    state.session = { ...state.session, ...fields }
+  }
+  updateSessionInList({ id: sessionId, ...fields })
 }
 
 function pushNotice(payload) {
@@ -1038,6 +1048,9 @@ export async function createSession(payload = {}) {
 export async function sendMessage(content) {
   const text = (content || '').trim()
   if (!text || state.busy.sending) return
+  // A model/thinking switch is applied through a PATCH; wait for it so the very
+  // next run uses the newly selected model instead of the previous one.
+  await pendingSessionPatch
   let session = currentSession.value
   if (!session) {
     session = await createSession({ kind: 'auto' })
@@ -1160,12 +1173,25 @@ export async function renameSession(title) {
 
 export async function patchSession(body) {
   if (!state.currentId) return
+  const sessionId = state.currentId
+  const prevSession = state.session && state.session.id === sessionId ? { ...state.session } : null
+  const listed = state.sessions.find((item) => item.id === sessionId)
+  const prevListed = listed ? { ...listed } : null
+  // Reflect the selection immediately; the request is serialized so the next
+  // sendMessage() can wait for it to land.
+  applySessionFields(sessionId, body)
+  const task = pendingSessionPatch.then(() => api.patchSession(sessionId, body))
+  pendingSessionPatch = task.then(
+    () => {},
+    () => {}
+  )
   try {
-    const updated = await api.patchSession(state.currentId, body)
-    state.session = { ...state.session, ...updated }
-    updateSessionInList(updated)
+    const updated = await task
+    applySessionFields(sessionId, updated)
     return updated
   } catch (error) {
+    if (prevSession && state.session && state.session.id === sessionId) state.session = prevSession
+    if (prevListed) updateSessionInList(prevListed)
     toast(error.message, 'bad')
     throw error
   }

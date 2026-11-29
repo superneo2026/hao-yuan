@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 import time
+
+from configs.models import resolve
 
 
 def wait_status(client, session_id, statuses=("done", "error"), timeout=8.0):
@@ -216,6 +219,23 @@ def test_session_lifecycle_and_events(client):
     assert purged.status_code == 200
     missing = client.get(f"/api/sessions/{session['id']}").json()
     assert missing["code"] == 404
+
+
+def test_patch_session_model_updates_requested_meta(client):
+    session = client.post(
+        "/api/sessions",
+        json={"kind": "general", "provider": "mock", "model": "mock-deterministic"},
+    ).json()["data"]
+    updated = client.patch(
+        f"/api/sessions/{session['id']}", json={"provider": "zhipu", "model": "glm-5.4"}
+    ).json()["data"]
+    expected_provider, expected_model = resolve("zhipu", "glm-5.4")
+    assert updated["provider"] == expected_provider
+    assert updated["model"] == expected_model
+    meta = json.loads(updated["meta"])
+    assert meta["requested_provider"] == expected_provider
+    assert meta["requested_model"] == expected_model
+    assert client.delete(f"/api/sessions/{session['id']}/purge").status_code == 200
 
 
 def test_settings_and_usage(client):
