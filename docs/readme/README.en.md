@@ -98,7 +98,7 @@ Plugins can contribute: tools, agents, HTTP routes, skill directories, event sub
 
 HaoYuan includes a **fully anonymous** usage heartbeat to count online devices and version distribution:
 
-- **Reported data**: a locally generated random `install_id` (UUID), client version, and OS type (e.g. `Windows 11`). It contains no usernames, emails, file contents, workspace paths, conversation content, or any other personal data.
+- **Reported data**: a locally generated random `install_id` (UUID), client version, OS type (e.g. `Windows 11`), and client type (`web` / `terminal` / `desktop` / `vscode`, for per-client statistics). It contains no usernames, emails, file contents, workspace paths, conversation content, or any other personal data.
 - **Frequency**: once at startup and every 5 minutes while running (a single lightweight POST request).
 - **Fully optional**: set the environment variable `HAOYUAN_TELEMETRY=0` before startup to disable it permanently; all features remain unaffected.
 - **Privacy protection**: the server only records a one-way hash of the IP, never the plaintext IP; data is retained for 90 days.

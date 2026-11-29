@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -96,7 +97,8 @@ harness.mount_all_plugin_routers()
 
 
 if __name__ == "__main__":
-    port = resolve_free_port(SERVER_HOST, SERVER_PORT)
+    strict_port = os.getenv("HAOYUAN_PORT_STRICT", "").strip().lower() in {"1", "true", "yes", "on"}
+    port = SERVER_PORT if strict_port else resolve_free_port(SERVER_HOST, SERVER_PORT)
     update_runtime(api_port=port)
     if port != SERVER_PORT:
         print(f"[HaoYuan] port {SERVER_PORT} is in use, falling back to {port}", flush=True)

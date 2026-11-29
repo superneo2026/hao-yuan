@@ -10,6 +10,7 @@ from configs.configs import (
     MAINTENANCE_VACUUM,
     PLUGINS_DIR,
     SKILLS_DIR,
+    USER_PLUGINS_DIR,
     WORKSPACE_DIR,
 )
 from core.agents import AgentRegistry
@@ -48,7 +49,12 @@ class Harness:
         self.plugin_middlewares: list[Any] = []
         self.plugin_hooks: dict[str, list] = {}
         self.app: Any = None
-        self.plugins = PluginManager(self, PLUGINS_DIR, DB_PATH, extra_dirs=(GITIGNORE_PLUGINS_DIR,))
+        self.plugins = PluginManager(
+            self,
+            PLUGINS_DIR,
+            DB_PATH,
+            extra_dirs=(GITIGNORE_PLUGINS_DIR, USER_PLUGINS_DIR),
+        )
         self.plugins.discover()
         self.plugins.load()
         self.runtime = AgentRuntime(self)

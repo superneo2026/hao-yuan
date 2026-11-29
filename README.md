@@ -98,7 +98,7 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
 
 豪源内置一个**完全匿名**的使用统计心跳，用于统计在线设备数与版本分布：
 
-- **上报内容**：本地随机生成的 `install_id`（UUID）、由机器标识派生的 `device_id` 哈希（用于同一台机器多个豪源实例去重）、客户端版本号、操作系统类型（如 `Windows 11`）。不含用户名、邮箱、文件内容、工作区路径、对话内容等任何个人数据。
+- **上报内容**：本地随机生成的 `install_id`（UUID）、由机器标识派生的 `device_id` 哈希（用于同一台机器多个豪源实例去重）、客户端版本号、操作系统类型（如 `Windows 11`）、客户端类型（`web` / `terminal` / `desktop` / `vscode`，仅用于分端统计）。不含用户名、邮箱、文件内容、工作区路径、对话内容等任何个人数据。
 - **上报频率**：启动后及运行期间每 1 分钟一次（一次轻量 POST 请求）；正常退出时补发一次下线上报，统计端立即将其从在线列表移除（异常断电则按在线窗口自动过期）。
 - **插件中心地址**：默认 `https://hao-yuan.conductorer.com`（可用 `HAOYUAN_PLUGIN_CENTER_URL` 覆盖，自建部署请指向自己的插件中心）。新版会在用户于插件市场设置中心地址后自动记住该地址，避免心跳地址与插件目录地址不一致。
 - **完全可关闭**：启动前设置环境变量 `HAOYUAN_TELEMETRY=0` 即永久关闭，所有功能不受影响。
@@ -138,6 +138,9 @@ haoyuan web
 | `haoyuan config` | 全局配置文件（模型 Key 等），`--open` 直接打开编辑 |
 | `haoyuan login` / `haoyuan logout` | 账号保护开启时登录 / 清除本地令牌 |
 | `haoyuan setup` | 仅预装依赖 |
+| `haoyuan status` | 查看统一引擎状态 |
+| `haoyuan stop` | 停止统一引擎 |
+| `haoyuan doctor` | 诊断 Python / 依赖 / 前端 / 数据目录 |
 | `haoyuan upgrade` | 检查并升级到 npm 最新版 |
 | `haoyuan help` | 显示帮助 |
 
@@ -147,13 +150,40 @@ haoyuan web
 
 网页默认地址 `http://127.0.0.1:8030`，端口被占用自动 +1。未配置模型 Key 时使用内置 `mock` 模型，会话、工具调用、审批与前端均可完整运行。
 
+### 统一引擎（所有安装方式共用）
+
+豪源的 npm CLI、源码脚本、桌面端和 VS Code 扩展都只调用同一个引擎入口，不再各自实现 venv、pip、npm、端口、健康检查和启停逻辑：
+
+```bash
+python api/haoyuan_engine.py serve --open   # 前台启动并打开网页
+python api/haoyuan_engine.py status        # 查看状态
+python api/haoyuan_engine.py stop          # 停止
+python api/haoyuan_engine.py doctor        # 诊断 Python/依赖/前端/数据目录
+python api/haoyuan_engine.py setup         # 仅准备依赖
+python api/haoyuan_engine.py version
+```
+
+也可以使用跨平台 Node 入口：
+
+```bash
+node bin/haoyuan-engine.js serve --open
+node bin/haoyuan-engine.js doctor
+```
+
+所有薄壳约定：
+
+- 启动成功后引擎输出一行 `HAOYUAN_READY {json}`，并写入 `runtime.json`（端口、PID、数据目录等）。
+- 桌面端/VS Code 通过 `--data-dir` 或 `HAOYUAN_INSTALL_MODE=desktop|vscode` 把数据、配置和用户插件放到用户可写目录。
+- 打包场景可让引擎使用嵌入式 Python（`--bundled` 或 `HAOYUAN_EMBEDDED=1`），薄壳不需要安装 Node，也不需要重新实现启动逻辑。
+- 引擎支持 `--detach` 后台启动、`--parent-pid` 父进程退出自动停止、`--port 0` 随机端口、`--no-web` 仅启动 API。
+
 ### Windows 一键启动
 
 ```bat
 start.bat
 ```
 
-脚本会自动：停止 8030 上的旧进程 → 创建 `api/env1` → 安装 Python 依赖 → （仅当缺少 `web/dist` 时）安装前端依赖并构建 → 启动 API，并自动打开产品网页。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，脚本会自动识别并清理重装，无需手动删除目录。
+脚本现在只调用统一引擎：停止旧实例 → 准备 `api/env1` 与 Python 依赖 → （仅当缺少 `web/dist` 时）安装前端依赖并构建 → 启动 API，并自动打开产品网页。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，引擎会在构建时识别并重试，无需手动删除目录。
 
 **端口自动顺延**：后端默认 `8030`、前端默认 `8130`；启动时若端口被占用会自动 +1（8031、8032…）直到绑定成功。实际端口写入 `api/data/runtime.json`，启动脚本会读取后直接打开正确地址。也可用环境变量 `HAOYUAN_PORT` / `HAOYUAN_WEB_PORT`（前端）、`HAOYUAN_API_PORT`（前端代理目标）显式指定基准端口。
 
@@ -163,17 +193,22 @@ start.bat
 stop.bat
 ```
 
-### 桌面控制台（desktop.exe）
+### 客户端（独立仓库）
 
-双击根目录的 `desktop.exe` 打开图形化控制台（约 20 KB，仅依赖 Windows 自带的 .NET Framework 4.x）：
+Windows 桌面端和 VS Code 扩展已移到同级 `../hao-yuan-clients` 仓库，主仓库不再包含客户端源码，npm 包也不会带上客户端。
 
-- **全部启动 / 全部关闭**：一键管理后端与前端开发服务，启动后自动打开产品网页
-- **启动 / 停止后端**（默认 8030）、**启动 / 停止前端**（默认 8130）
-- **端口设置**：可直接修改后端 / 前端端口，点击「应用端口并重启」保存配置并自动重启两个服务；端口被占用时服务仍会自动 +1 顺延
-- **打开产品网页**：自动打开后端实际端口（`api/data/runtime.json`），仅前端运行时回退前端端口
-- **构建前端**、**打开项目目录**、每秒刷新的服务状态与实时运行日志
+```text
+D:\Env\git-299\
+  hao-yuan\             # 引擎：api + web
+  hao-yuan-clients\     # 客户端：desktop-tauri + vscode
+```
 
-关闭控制台窗口不会停止服务，如需停止请点击「全部关闭」或对应的停止按钮。源码位于 `desktop/`，修改后运行 `desktop\build.bat` 可重新编译。
+- 桌面端：`cd ../hao-yuan-clients/desktop-tauri && npm install && npm run build`（便携 ZIP）
+- MSI：`npm run build:msi`
+- VS Code：`cd ../hao-yuan-clients/vscode && npm install && npm run package`（独立 VSIX）
+- 客户端构建默认从同级 `../hao-yuan` 读取 `api/`、`web/dist`、`package.json`；也可用 `HAOYUAN_ENGINE_DIR` 指定引擎目录。
+- 打包时会把引擎资源复制进桌面安装包/VSIX；最终用户不需要 `hao-yuan` 源码，只需要 Python 3.10+。
+- 当前构建好的用户包在 `../hao-yuan-clients/release/`（便携 ZIP、MSI、VSIX、SHA256SUMS）。
 
 ### Linux / macOS
 
@@ -336,6 +371,7 @@ $env:DEEPSEEK_API_KEY="sk-..."
 hao-yuan/
 ├── api/
 │   ├── main.py                    FastAPI 入口（扩展路由 + 插件路由 + 静态前端）
+│   ├── haoyuan_engine.py          统一引擎（serve/status/stop/setup/doctor）
 │   ├── configs/                   配置、模型注册、密钥
 │   ├── core/
 │   │   ├── contracts.py           Tool / Agent / Policy / ToolContext
@@ -355,22 +391,24 @@ hao-yuan/
 │   ├── plugins/                   coding / plans / supervisor / orchestrator / embodied
 │   ├── extensions/                系统 / 会话 / 技能 / 设置 / 文件 / 用量 / 插件 / 审批 / 实时事件（SSE / WebSocket）
 │   ├── skills/                    核心技能
-│   ├── tests/                     90 个后端测试
+│   ├── tests/                     242 个后端测试
 │   └── data/                      运行时数据（gitignore）
 ├── web/                           Vue 3 + Vite
 ├── docs/screenshots/              界面截图
+├── bin/
+│   ├── haoyuan.js                 npm CLI（对话 / 配置 / 升级）
+│   └── haoyuan-engine.js          统一引擎的跨平台 Node 入口
 ├── start.bat / stop.bat
 ├── start.sh / stop.sh
 ├── dev.bat
-├── desktop.exe                    图形化桌面控制台（启停服务 / 打开网页）
-└── desktop/                       desktop.exe 源码与构建脚本
 ```
 
 ### 数据与边界
 
 - 数据库：`api/data/haoyuan.db`（WAL）
 - 产物：`api/data/artifacts/<session_id>/`
-- 运行时端口：`api/data/runtime.json`（后端写 `api_port`、前端写 `web_port`、桌面控制台写 `api_port_config` / `web_port_config`）
+- 运行时端口：`api/data/runtime.json`（后端写 `api_port`、前端写 `web_port`）；统一引擎启动时通过 `HAOYUAN_RUNTIME_FILE` 指向当前数据目录，桌面端/VS Code 默认使用用户目录
+- 打包模式：设置 `HAOYUAN_INSTALL_MODE=desktop|vscode` 或传 `--data-dir`，数据、配置和用户插件写入用户可写目录；内置插件/技能保持只读
 - 所有文件工具都受会话工作区白名单约束，拒绝 `../` 与绝对路径越界。
 - 高风险工具（写文件、patch、删除、移动、shell、git、机器人运动）必须经审批。
 - `run_shell` 对灾难性命令做硬阻断（如 `rm -rf /`、磁盘格式化、关机）。
@@ -483,7 +521,7 @@ async def shutdown(ctx):
 ```bash
 cd api
 python -m pytest -q
-# 90 passed, 2 skipped, 2 warnings
+# 242 passed, 3 skipped, 1 warning
 
 cd ../web
 npm run build
@@ -492,6 +530,7 @@ npm run build
 
 测试覆盖：
 
+- 统一引擎：版本、端口分配、数据目录解析、单实例锁、`HAOYUAN_READY` 契约
 - 健康检查、模型、技能、插件、审批列表
 - mock 模型完整会话（消息 → 事件 → done）
 - 编码会话写文件 → 工具事件 → artifact → 工作区树读取
@@ -673,7 +712,14 @@ python -m pytest -q
 cd ../web
 npm run build
 npm run dev        # 开发模式，/api 与 /ws 自动代理到后端实际端口
+
+cd ../hao-yuan-clients/desktop-tauri
+npm install
+npm run build      # 准备 resources + 生成便携 ZIP
+npm run build:msi  # 生成 MSI 安装包（推荐）
 ```
+
+客户端构建说明见 `../hao-yuan-clients/README.md`。桌面端需要 Rust stable、VS 2022 Build Tools（C++）、WebView2 和 Python 3.10+。
 
 建议在 `AGENTS.md` 中记录团队的 lint / test / build 命令，豪源会自动把项目记忆注入上下文。
 

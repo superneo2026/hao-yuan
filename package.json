@@ -1,9 +1,10 @@
 {
   "name": "haoyuan",
-  "version": "0.1.20261129-1",
+  "version": "0.1.20261130-1",
   "description": "豪源 · HaoYuan — 个人指挥 AI 实现多个 AI 员工异步并行工作的 AI 工作室",
   "bin": {
-    "haoyuan": "bin/haoyuan.js"
+    "haoyuan": "bin/haoyuan.js",
+    "haoyuan-engine": "bin/haoyuan-engine.js"
   },
   "files": [
     "bin/",
@@ -12,12 +13,14 @@
     "!api/gitignore_plugins/**",
     "!api/data/**",
     "api/data/.gitkeep",
+    "!api/tests/**",
+    "!api/test/**",
     "!api/**/__pycache__/**",
     "!api/**/*.pyc",
     "!api/configs/secrets_local.py",
     "web/**",
     "!web/node_modules/**",
-    "desktop/",
+    "!web/**/*.log",
     "docs/",
     "start.sh",
     "stop.sh",
@@ -32,6 +35,8 @@
     "setup": "node bin/haoyuan.js setup",
     "build": "node bin/haoyuan.js build",
     "start": "node bin/haoyuan.js start",
+    "engine": "node bin/haoyuan-engine.js",
+    "doctor": "node bin/haoyuan-engine.js doctor",
     "test": "node --test tests/version.test.js"
   },
   "engines": {

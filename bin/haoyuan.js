@@ -18,12 +18,9 @@ try {
 }
 const IS_WIN = process.platform === "win32";
 const NPM = IS_WIN ? "npm.cmd" : "npm";
-const VENV = path.join(ROOT, "api", "env1");
-const PYTHON = IS_WIN
-  ? path.join(VENV, "Scripts", "python.exe")
-  : path.join(VENV, "bin", "python");
 const WEB = path.join(ROOT, "web");
 const API = path.join(ROOT, "api");
+const ENGINE_PY = path.join(API, "haoyuan_engine.py");
 const RUNTIME_FILE = path.join(API, "data", "runtime.json");
 const DIST_INDEX = path.join(WEB, "dist", "index.html");
 const TOKEN_FILE = path.join(API, "data", "cli-token");
@@ -124,6 +121,11 @@ function run(cmd, args, opts = {}) {
 }
 
 function findPython() {
+  const explicit = (process.env.HAOYUAN_PYTHON || "").trim();
+  if (explicit) {
+    const r = spawnSync(explicit, ["--version"], { stdio: "ignore" });
+    if (!r.error && r.status === 0) return explicit;
+  }
   const candidates = IS_WIN ? ["python", "py"] : ["python3", "python"];
   for (const py of candidates) {
     const r = spawnSync(py, ["--version"], { stdio: "ignore" });
@@ -132,117 +134,53 @@ function findPython() {
   return null;
 }
 
-function ensureVenv() {
-  if (fs.existsSync(PYTHON)) return true;
+function engineInvocation(args) {
   const py = findPython();
-  if (!py) {
+  if (!py) return null;
+  if (py === "py") return { cmd: "py", args: ["-3", ENGINE_PY, ...args] };
+  return { cmd: py, args: [ENGINE_PY, ...args] };
+}
+
+function runEngine(args, opts = {}) {
+  const inv = engineInvocation(args);
+  if (!inv) {
     warn("未找到 Python 3.10+。请先安装 Python 后再运行 haoyuan。");
     return false;
   }
-  log("创建 Python 虚拟环境 api/env1 ...");
-  return run(py, ["-m", "venv", VENV]);
-}
-
-function pipArgs() {
-  const args = ["-m", "pip", "install"];
-  const index = (process.env.HAOYUAN_PIP_INDEX_URL || "").trim();
-  if (index) args.push("--index-url", index);
-  return args;
-}
-
-function installBackend() {
-  if (!ensureVenv()) return false;
-  run(PYTHON, [...pipArgs(), "--upgrade", "pip"], { lenient: true });
-  return run(PYTHON, [...pipArgs(), "-r", path.join(API, "requirements.txt")]);
-}
-
-function npmArgs() {
-  const args = [
-    "install",
-    "--no-audit",
-    "--no-fund",
-    "--prefer-offline",
-    "--fetch-retries=2",
-    "--fetch-retry-mintimeout=2000",
-    "--fetch-retry-maxtimeout=10000",
-    "--fetch-timeout=30000",
-  ];
-  const registry = (process.env.HAOYUAN_NPM_REGISTRY || "").trim();
-  if (registry) {
-    log(`使用自定义 npm 源: ${registry}`);
-    args.push("--registry", registry);
-  } else {
-    log("使用当前 npm 配置的 registry（可用 HAOYUAN_NPM_REGISTRY 覆盖）");
+  log(`engine ${args.join(" ")}`);
+  const result = spawnSync(inv.cmd, inv.args, {
+    cwd: ROOT,
+    stdio: opts.stdio || "inherit",
+    env: { ...process.env, ...(opts.env || {}) },
+  });
+  if (result.error) {
+    warn(`统一引擎启动失败: ${result.error.message}`);
+    return false;
   }
-  return args;
+  return result.status === 0;
 }
 
-const FRONTEND_DEPS = ["vite", "vue", "@vitejs/plugin-vue"];
-const NODE_MODULES = path.join(WEB, "node_modules");
-
-function frontendDepsReady() {
-  return FRONTEND_DEPS.every((name) =>
-    fs.existsSync(path.join(NODE_MODULES, ...name.split("/"), "package.json"))
-  );
-}
-
-function cleanFrontendDeps() {
-  log("检测到不完整的前端依赖（上次安装可能被网络中断），自动清理后重装...");
-  try {
-    fs.rmSync(NODE_MODULES, { recursive: true, force: true });
-  } catch (err) {
-    warn(`清理 node_modules 失败: ${err.message}`);
+function spawnEngine(args, opts = {}) {
+  const inv = engineInvocation(args);
+  if (!inv) {
+    warn("未找到 Python 3.10+。请先安装 Python 后再运行 haoyuan。");
+    return null;
   }
-}
-
-function backendReady() {
-  const r = spawnSync(PYTHON, ["-c", "import fastapi, uvicorn, aiosqlite"], { stdio: "ignore" });
-  return !r.error && r.status === 0;
-}
-
-function ensureBackend() {
-  if (!fs.existsSync(PYTHON) || !backendReady()) {
-    log("安装/修复后端依赖 ...");
-    setup({ build: !fs.existsSync(DIST_INDEX) });
-  }
-}
-
-function installFrontend() {
-  if (frontendDepsReady()) return true;
-  if (fs.existsSync(NODE_MODULES)) cleanFrontendDeps();
-  log("安装前端依赖 ...");
-  let ok = run(NPM, npmArgs(), { cwd: WEB, lenient: true });
-  if (!ok) {
-    warn("前端依赖安装失败，尝试忽略 package-lock.json 重试 ...");
-    ok = run(NPM, [...npmArgs(), "--no-package-lock"], { cwd: WEB, lenient: true });
-  }
-  if (ok && !frontendDepsReady()) {
-    cleanFrontendDeps();
-    ok = run(NPM, [...npmArgs(), "--no-package-lock"], { cwd: WEB, lenient: true });
-  }
-  if (frontendDepsReady()) return true;
-  if (fs.existsSync(DIST_INDEX)) {
-    warn("前端依赖安装失败，改用已包含的预构建前端（web/dist）继续。");
-    return true;
-  }
-  return ok;
+  return spawn(inv.cmd, inv.args, {
+    cwd: ROOT,
+    stdio: opts.stdio || "inherit",
+    env: { ...process.env, ...(opts.env || {}) },
+  });
 }
 
 function buildFrontend() {
-  if (!installFrontend()) return false;
-  log("构建前端 ...");
-  return run(NPM, ["run", "build"], { cwd: WEB });
+  return runEngine(["setup", "--web", "--rebuild-web"]);
 }
 
 function setup({ build = true } = {}) {
-  ensureConfigFile();
-  const ok = installBackend();
-  if (build && fs.existsSync(DIST_INDEX)) {
-    log("已包含预构建前端（web/dist），跳过前端构建。");
-    return ok;
-  }
-  if (build) buildFrontend();
-  return ok;
+  const args = ["setup"];
+  if (build) args.push("--web");
+  return runEngine(args);
 }
 
 function readApiPort() {
@@ -267,12 +205,16 @@ async function healthyPort(port) {
 }
 
 function stopLocalServer(port) {
+  const args = ["stop"];
+  if (port) args.push("--port", String(port));
+  if (runEngine(args, { stdio: "ignore" })) return true;
+
   if (!port) return false;
   try {
     if (IS_WIN) {
-      const r = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" });
+      const result = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" });
       const pids = new Set();
-      for (const line of (r.stdout || "").split(/\r?\n/)) {
+      for (const line of (result.stdout || "").split(/\r?\n/)) {
         if (!/LISTENING/i.test(line)) continue;
         const cols = line.trim().split(/\s+/);
         if (!cols[1] || !cols[1].endsWith(`:${port}`)) continue;
@@ -280,31 +222,19 @@ function stopLocalServer(port) {
         if (/^\d+$/.test(pid) && pid !== "0") pids.add(pid);
       }
       for (const pid of pids) {
-        log(`停止正在运行的豪源服务（端口 ${port}，PID ${pid}）...`);
-        spawnSync("taskkill", ["/PID", pid, "/F"], { stdio: "ignore" });
+        spawnSync("taskkill", ["/PID", pid, "/T", "/F"], { stdio: "ignore" });
       }
       return pids.size > 0;
     }
-    const r = spawnSync("lsof", ["-ti", `tcp:${port}`], { encoding: "utf8" });
-    const pids = (r.stdout || "").split(/\s+/).filter((pid) => /^\d+$/.test(pid));
+    const result = spawnSync("lsof", ["-ti", `tcp:${port}`], { encoding: "utf8" });
+    const pids = (result.stdout || "").split(/\s+/).filter((pid) => /^\d+$/.test(pid));
     for (const pid of pids) {
-      log(`停止正在运行的豪源服务（端口 ${port}，PID ${pid}）...`);
       spawnSync("kill", ["-TERM", pid], { stdio: "ignore" });
     }
     return pids.length > 0;
   } catch {
     return false;
   }
-}
-
-async function waitUntilHealthy(timeoutMs = 180000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const port = readApiPort();
-    if (await healthyPort(port)) return port;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return 0;
 }
 
 function openBrowser(url) {
@@ -323,92 +253,103 @@ function openBrowser(url) {
 }
 
 function postinstall() {
-  ensureConfigFile();
   if (!findPython()) {
-    warn("未检测到 Python 3.10+：npm 安装继续，但首次运行 haoyuan 前请先安装 Python。");
+    warn("未找到 Python 3.10+：npm 安装继续，但首次运行 haoyuan 前请先安装 Python。");
     return;
   }
-  log("初始化后端依赖（首次安装约需几分钟）...");
-  if (fs.existsSync(DIST_INDEX)) {
-    log("已包含预构建前端（web/dist），跳过前端构建。");
-    installBackend();
-  } else {
-    setup({ build: true });
-  }
+  log("初始化统一引擎依赖（首次安装约需几分钟）...");
+  const args = ["setup"];
+  if (!fs.existsSync(DIST_INDEX)) args.push("--web");
+  runEngine(args);
 }
 
 async function web(options = {}) {
-  const running = await healthyPort(readApiPort());
-  if (running) {
-    const url = `http://127.0.0.1:${running}`;
-    log(`服务已在运行: ${url}`);
-    if (options.noOpen) log(`（--no-open 模式，请手动打开 ${url}）`);
-    else openBrowser(url);
-    return;
-  }
-
-  ensureBackend();
-  if (!fs.existsSync(DIST_INDEX)) buildFrontend();
-
-  log("启动 API（端口 8030，被占用时自动顺延）...");
-  const child = spawn(PYTHON, ["main.py"], {
-    cwd: API,
-    stdio: "inherit",
-    env: { ...process.env, HAOYUAN_VERSION: VERSION },
-  });
-  child.on("error", (err) => fail(err.message));
-  child.on("exit", (code, signal) => {
-    if (signal) process.kill(process.pid, signal);
-    else process.exit(code == null ? 0 : code);
-  });
+  const args = ["serve"];
+  if (!options.noOpen) args.push("--open");
+  const child = spawnEngine(args, { stdio: "inherit", env: { HAOYUAN_CLIENT: "web" } });
+  if (!child) return;
   for (const sig of ["SIGINT", "SIGTERM"]) {
-    process.on(sig, () => child.kill(sig));
+    process.on(sig, () => {
+      try {
+        child.kill(sig);
+      } catch {
+        /* ignore */
+      }
+    });
   }
-
-  log("等待服务就绪 ...");
-  const port = await waitUntilHealthy();
-  if (port) {
-    const url = `http://127.0.0.1:${port}`;
-    log(`豪源已启动: ${url}`);
-    if (options.noOpen) log(`（--no-open 模式，请手动打开 ${url}）`);
-    else openBrowser(url);
-  } else {
-    warn("服务启动超时（3 分钟），请检查上方日志。");
-  }
+  await new Promise((resolve) => {
+    child.on("error", (err) => {
+      warn(`统一引擎启动失败: ${err.message}`);
+      resolve();
+    });
+    child.on("exit", (code) => {
+      process.exitCode = code == null ? 0 : code;
+      resolve();
+    });
+  });
 }
 
 async function ensureServer() {
-  ensureConfigFile();
   const running = await healthyPort(readApiPort());
   if (running) return { port: running, child: null };
 
-  ensureBackend();
-  if (!fs.existsSync(DIST_INDEX)) buildFrontend();
-
-  log("启动 API（端口 8030，被占用时自动顺延）...");
-  let tail = "";
-  const child = spawn(PYTHON, ["main.py"], {
-    cwd: API,
+  const child = spawnEngine(["serve", "--no-open", "--json", "--parent-pid", String(process.pid)], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, HAOYUAN_VERSION: VERSION },
+    env: { HAOYUAN_CLIENT: "terminal" },
   });
+  if (!child) fail("未找到 Python 3.10+。请先安装 Python 后再运行 haoyuan。");
+
+  let tail = "";
   const keep = (chunk) => {
-    tail = (tail + chunk.toString()).slice(-4000);
+    const text = chunk.toString();
+    tail = (tail + text).slice(-4000);
+    return text;
   };
-  child.stdout.on("data", keep);
-  child.stderr.on("data", keep);
-  child.on("error", (err) => {
-    warn(`服务启动失败: ${err.message}`);
-    process.exit(1);
+
+  const port = await new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+      reject(new Error(`服务启动超时。\n${tail}`));
+    }, 180000);
+
+    child.stdout.on("data", (chunk) => {
+      const text = keep(chunk);
+      for (const line of text.split(/\r?\n/)) {
+        if (!line.startsWith("HAOYUAN_READY ")) continue;
+        try {
+          const data = JSON.parse(line.slice("HAOYUAN_READY ".length));
+          const value = Number(data.api_port || data.port);
+          if (!value) continue;
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        } catch {
+          /* ignore malformed line */
+        }
+      }
+    });
+    child.stderr.on("data", keep);
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("exit", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`服务启动失败（退出码 ${code}）。\n${tail}`));
+    });
   });
 
-  const port = await waitUntilHealthy();
-  if (!port) {
-    child.kill();
-    warn("服务启动超时。服务日志:");
-    if (tail) process.stderr.write(tail + "\n");
-    process.exit(1);
-  }
   log(`服务已就绪: http://127.0.0.1:${port}`);
   return { port, child };
 }
@@ -602,13 +543,7 @@ async function chat(options = {}) {
   const { port, child: serverChild } = await ensureServer();
 
   const die = (msg) => {
-    if (serverChild) {
-      try {
-        serverChild.kill();
-      } catch {
-        /* ignore */
-      }
-    }
+    if (serverChild) stopLocalServer(port);
     fail(msg);
   };
 
@@ -649,13 +584,7 @@ async function chat(options = {}) {
     } catch {
       /* ignore */
     }
-    if (serverChild) {
-      try {
-        serverChild.kill();
-      } catch {
-        /* ignore */
-      }
-    }
+    if (serverChild) stopLocalServer(port);
     process.exit(code);
   }
 
@@ -1226,6 +1155,9 @@ function printHelp() {
       "  haoyuan          终端对话（默认）",
       "  haoyuan web      启动服务并打开网页",
       "  haoyuan version  显示版本号",
+      "  haoyuan status   查看统一引擎状态",
+      "  haoyuan stop     停止统一引擎",
+      "  haoyuan doctor   诊断 Python/依赖/前端/数据目录",
       "  haoyuan config   全局配置文件（模型 Key 等），--open 直接打开编辑",
       "  haoyuan login    登录（账号保护开启时）",
       "  haoyuan logout   清除本地登录令牌",
@@ -1279,7 +1211,19 @@ async function main() {
     return;
   }
   if (command === "setup") {
-    setup({ build: !noBuild });
+    if (!setup({ build: !noBuild })) process.exitCode = 1;
+    return;
+  }
+  if (command === "status") {
+    if (!runEngine(["status"])) process.exitCode = 1;
+    return;
+  }
+  if (command === "stop") {
+    if (!runEngine(["stop"])) process.exitCode = 1;
+    return;
+  }
+  if (command === "doctor") {
+    if (!runEngine(["doctor"])) process.exitCode = 1;
     return;
   }
   if (command === "login") {
@@ -1295,7 +1239,7 @@ async function main() {
     return;
   }
   if (command === "build") {
-    buildFrontend();
+    if (!buildFrontend()) process.exitCode = 1;
     return;
   }
   if (command === "upgrade" || command === "update") {
