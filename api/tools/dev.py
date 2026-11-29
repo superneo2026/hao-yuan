@@ -1451,10 +1451,11 @@ def tool_specs(source: str = "coding") -> list[ToolSpec]:
             "allow_free_text": {"type": "boolean", "description": "Allow a typed answer in addition to the options."},
             "context": {"type": "string", "description": "Short context explaining why the answer matters."},
         }, ["question"], readonly=True, timeout_s=GATE_CONFIRM_TIMEOUT + 30, source=source),
-        _spec("task", "Dispatch a read-only subagent with its own context and return only its conclusion.", {
+        _spec("task", "Dispatch a read-only subagent with its own context. Set background=true to run it without blocking the current turn; its conclusion is injected automatically when it finishes.", {
             "description": {"type": "string"},
             "prompt": {"type": "string"},
             "readonly": {"type": "boolean"},
+            "background": {"type": "boolean", "description": "Run the subagent in the background. Background subagents are always read-only."},
         }, ["description", "prompt"], readonly=True, subagent=True, source=source),
         _spec("web_fetch", "Fetch a public http(s) URL and return its readable text (HTML is stripped to text; JSON/plain/markdown pass through). Use it to verify external facts before citing them: licenses, model specs, dataset sizes, API docs. Private/loopback addresses are blocked. When a fetch fails, label the fact as unverified instead of guessing.", {
             "url": {"type": "string", "description": "Absolute http:// or https:// URL."},

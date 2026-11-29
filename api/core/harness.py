@@ -22,6 +22,7 @@ from core.policy import PolicyEngine
 from core.runtime import AgentRuntime
 from core.session_manager import SessionManager
 from core.storage import Storage
+from core.subagents import SubagentManager
 from core.tools import ToolRegistry
 from harness.skills import SkillLibrary
 from harness.supervisor import watch_loop as supervisor_watch_loop
@@ -33,6 +34,7 @@ class Harness:
         self.storage = Storage(DB_PATH)
         self.events = EventBus(self.storage)
         self.jobs = JobManager(self)
+        self.subagents = SubagentManager(self)
         self.skills = SkillLibrary(SKILLS_DIR)
         self.tools = ToolRegistry()
         self.agents = AgentRegistry()
@@ -112,6 +114,10 @@ class Harness:
             pass
         try:
             await self.jobs.shutdown()
+        except Exception:
+            pass
+        try:
+            await self.subagents.shutdown()
         except Exception:
             pass
         for task in list(self.manager.tasks.values()):

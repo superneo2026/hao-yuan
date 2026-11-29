@@ -26,6 +26,7 @@ from configs.configs import (
     DELIVERY_DEADLINE_STEPS,
     DELIVERY_MIN_REFERENCE_RATIO,
     DELIVERY_MIN_VISIBLE_CHARS,
+    DELIVERY_WEB_AUDIT_MIN_SCORE,
     EXPLORATION_MAX_PROMPT_TOKENS,
     EXPLORATION_MAX_SEC,
     IDEMPOTENT_TOOLS,
@@ -1311,6 +1312,8 @@ class AgentRuntime:
             "step": 0,
             "total_steps": 0,
             "started_at": time.time(),
+            "user_text": user_text,
+            "web_audit_nudged": False,
             "last_write_step": 0,
             "last_verify_step": 0,
             "verify_nudges": 0,
@@ -1728,6 +1731,18 @@ class AgentRuntime:
                         await self.events.flush()
                         await self.storage.update_session(session_id, status="error", error=reason[:500])
                         return state
+                if state["output_targets"] and not state["web_audit_nudged"]:
+                    advisory = self._web_audit_advisory(session, state)
+                    if advisory:
+                        state["web_audit_nudged"] = True
+                        await self.emit(
+                            session_id,
+                            "delivery.audit",
+                            {"issues": advisory, "nudge": "web_audit", "step": state["total_steps"]},
+                            run_id,
+                        )
+                        messages.append({"role": "user", "content": self._audit_nudge_text(advisory)})
+                        continue
                 if (
                     audit
                     and not state["spec_audit"]
@@ -1919,6 +1934,18 @@ class AgentRuntime:
                                 await self.events.flush()
                                 await self.storage.update_session(session_id, status="error", error=reason[:500])
                                 return state
+                            if not state["web_audit_nudged"]:
+                                advisory = self._web_audit_advisory(session, state)
+                                if advisory:
+                                    state["web_audit_nudged"] = True
+                                    await self.emit(
+                                        session_id,
+                                        "delivery.audit",
+                                        {"issues": advisory, "nudge": "web_audit", "step": state["total_steps"]},
+                                        run_id,
+                                    )
+                                    messages.append({"role": "user", "content": self._audit_nudge_text(advisory)})
+                                    continue
                             summary = "deliverable created: " + delivered_hint
                             if CHECKPOINT_ENABLED:
                                 await durability.clear_checkpoints(self.storage, session_id)
@@ -2219,7 +2246,10 @@ class AgentRuntime:
         elif not spec:
             result = ToolResult(call_id=call.call_id, name=call.name, ok=False, error=f"unknown tool: {call.name}", summary="unknown tool")
         elif call.name == "task" and SUBAGENT_ENABLED:
-            text = await self._run_subagent(session, call.arguments, state)
+            if bool((call.arguments or {}).get("background")):
+                text = await self._start_background_subagent(session, call.arguments, state)
+            else:
+                text = await self._run_subagent(session, call.arguments, state)
             result = ToolResult(call_id=call.call_id, name=call.name, ok=True, result=text, summary=text[:200])
         else:
             decision = await self.policy.authorize(spec, session)
@@ -2395,6 +2425,79 @@ class AgentRuntime:
             "Use the digest below together with what you already have, and move on to producing the deliverable.\n\n"
             + body
         )
+
+    def _web_audit_advisory(
+        self,
+        session: dict[str, Any],
+        state: dict[str, Any],
+    ) -> list[str]:
+        """Return one non-blocking web_audit fix list for HTML deliverables.
+
+        This is advisory on purpose: a low static score should trigger one fix
+        round, but must never turn a delivered page into a failed run.
+        """
+        if state.get("web_audit_nudged"):
+            return []
+        threshold = max(0, int(DELIVERY_WEB_AUDIT_MIN_SCORE))
+        if threshold <= 0 or not (state.get("output_targets") or []):
+            return []
+        text = str(state.get("user_text") or "").lower()
+        refs = [str(item).lower() for item in state.get("reference_paths") or []]
+        web_intent = (
+            any(hint in text for hint in ("html", "网页", "页面", "web", "报告", "report"))
+            or any(item.endswith((".html", ".htm")) for item in refs)
+        )
+        if not web_intent:
+            return []
+        try:
+            from tools import dev as dev_tools
+        except Exception:
+            return []
+        workspace = session.get("workspace") or ""
+        ctx = ToolContext(runtime=self, session=session, workspace=workspace)
+        seen: set[str] = set()
+        issues: list[str] = []
+        for target in state.get("output_targets") or []:
+            docs = deliverable_check.main_document(deliverable_check.deliverable_files(target))
+            for path in docs:
+                if not str(path).lower().endswith(deliverable_check.HTML_EXTS):
+                    continue
+                key = os.path.normcase(os.path.abspath(path))
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    report = dev_tools.web_audit(ctx, {"path": path})
+                except Exception:
+                    continue
+                match = re.search(r"score:\s*(\d+)\s*/\s*100", report)
+                if not match:
+                    continue
+                score = int(match.group(1))
+                if score >= threshold:
+                    continue
+                fixes: list[str] = []
+                in_fix = False
+                for line in report.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("must fix:"):
+                        in_fix = True
+                        continue
+                    if not in_fix:
+                        continue
+                    if not stripped:
+                        continue
+                    if stripped.startswith(("score:", "note:")):
+                        break
+                    fixes.append(stripped)
+                name = os.path.basename(path)
+                detail = "; ".join(fixes[:3])
+                issues.append(
+                    f"{name}: web_audit {score}/100 < {threshold}" + (f" — {detail}" if detail else "")
+                )
+                if len(issues) >= 3:
+                    return issues
+        return issues
 
     def _deliverable_issues(self, session: dict[str, Any], state: dict[str, Any]) -> list[str]:
         issues: list[str] = []
@@ -2589,6 +2692,36 @@ class AgentRuntime:
             )
         except Exception:
             return "VERDICT: PASS (reviewer unavailable)"
+
+    async def _start_background_subagent(
+        self,
+        session: dict[str, Any],
+        args: dict[str, Any],
+        state: dict[str, Any],
+    ) -> str:
+        description = str(args.get("description") or "subtask")[:40]
+        prompt = str(args.get("prompt") or "").strip()
+        if not prompt:
+            return f"[subagent {description}] no prompt provided"
+        if not bool(args.get("readonly", True)):
+            return (
+                "[subagent] background subagents are read-only. Call task with "
+                "background=false when it needs to write files or run commands."
+            )
+        manager = getattr(self.harness, "subagents", None)
+        if manager is None:
+            return await self._run_subagent(session, args, state)
+        safe_state = {"strict_route": bool(state.get("strict_route"))}
+        subagent_id = manager.start(
+            session["id"],
+            description,
+            self._run_subagent(session, {**args, "readonly": True}, safe_state),
+        )
+        return (
+            f"[subagent] started {subagent_id} ({description}) in the background (read-only). "
+            "You will receive its conclusion automatically when it finishes. Do not sleep or poll; "
+            "continue with non-overlapping work, or briefly tell the user what you launched and end the turn."
+        )
 
     async def _run_subagent(self, session: dict[str, Any], args: dict[str, Any], state: dict[str, Any]) -> str:
         description = str(args.get("description") or "subtask")[:40]

@@ -284,6 +284,10 @@ DELIVERY_AUDIT_NUDGE = int(os.getenv("HAOYUAN_DELIVERY_AUDIT_NUDGE", "2"))
 # exists to compare against; with a reference the floor is a ratio of its size.
 DELIVERY_MIN_VISIBLE_CHARS = int(os.getenv("HAOYUAN_DELIVERY_MIN_VISIBLE_CHARS", "2000"))
 DELIVERY_MIN_REFERENCE_RATIO = float(os.getenv("HAOYUAN_DELIVERY_MIN_REFERENCE_RATIO", "0.5"))
+# One advisory fix round for HTML deliverables whose built-in web_audit score is
+# below this. It never blocks completion; it just gives the model one chance to
+# fix shared CSS, dead links, semantic sections, etc.
+DELIVERY_WEB_AUDIT_MIN_SCORE = int(os.getenv("HAOYUAN_DELIVERY_WEB_AUDIT_MIN_SCORE", "70"))
 
 # web_fetch: read-only HTTP GET for fact verification in research/plan tasks.
 WEB_FETCH_ENABLED = os.getenv("HAOYUAN_WEB_FETCH", "1").strip() not in {"0", "false"}

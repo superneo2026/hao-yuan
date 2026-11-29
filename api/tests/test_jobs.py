@@ -100,6 +100,58 @@ def test_background_job_notice_reaches_next_model_turn(client, tmp_path, monkeyp
         client.delete(f"/api/sessions/{session['id']}/purge")
 
 
+def test_background_subagent_notifies_parent(client, tmp_path, monkeypatch):
+    import asyncio
+    from core.harness import harness_instance
+
+    harness = harness_instance()
+    workspace = tmp_path / "subagent"
+    workspace.mkdir()
+    session = client.post(
+        "/api/sessions",
+        json={"kind": "general", "title": "background subagent", "workspace": str(workspace)},
+    ).json()["data"]
+
+    async def fake_run_subagent(session, args, state):
+        await asyncio.sleep(0.05)
+        return "SUBAGENT_OK"
+
+    monkeypatch.setattr(harness.runtime, "_run_subagent", fake_run_subagent)
+    loop = harness.jobs.loop
+    assert loop is not None
+    try:
+        future = asyncio.run_coroutine_threadsafe(
+            harness.runtime._start_background_subagent(
+                session,
+                {"description": "recon", "prompt": "look around", "background": True},
+                {"strict_route": False},
+            ),
+            loop,
+        )
+        result = future.result(timeout=5)
+        assert "started sa_" in result
+
+        notes = []
+        deadline = time.time() + 5
+        while time.time() < deadline and not notes:
+            notes = harness.jobs.drain(session["id"])
+            if not notes:
+                time.sleep(0.05)
+        assert notes and "SUBAGENT_OK" in notes[0]
+
+        refused = asyncio.run_coroutine_threadsafe(
+            harness.runtime._start_background_subagent(
+                session,
+                {"description": "write", "prompt": "edit", "background": True, "readonly": False},
+                {"strict_route": False},
+            ),
+            loop,
+        ).result(timeout=5)
+        assert "read-only" in refused
+    finally:
+        client.delete(f"/api/sessions/{session['id']}/purge")
+
+
 def test_max_steps_with_deliverable_finishes_done(client, tmp_path, monkeypatch):
     from core.harness import harness_instance
     import core.runtime as runtime_module

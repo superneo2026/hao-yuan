@@ -205,6 +205,11 @@ class JobManager:
     def drain(self, session_id: str) -> list[str]:
         return self.notes.pop(session_id, [])
 
+    def notify(self, session_id: str, text: str) -> None:
+        """Queue a harness notice (background job or subagent) for the next turn."""
+        if text:
+            self.notes.setdefault(session_id, []).append(text)
+
     def _session_jobs(self, session_id: str) -> list[Job]:
         return [job for job in self.jobs.values() if job.session_id == session_id]
 
