@@ -180,6 +180,10 @@ _PATH_READ_TOOLS = frozenset({"read_file", "read_range", "reference_digest", "re
 # same command with the same args yields nothing new (observed: the model re-running
 # one `python -c` budget calculation 20+ times).
 _DUPLICATE_TOOLS = frozenset(READONLY_TOOLS) | {"run_shell"}
+# File mutations that can be applied in parallel when they target different
+# paths. Shell/delete/move stay sequential because their side effects are not
+# path-scoped in a way the runtime can reason about cheaply.
+_PARALLEL_WRITE_TOOLS = frozenset({"write_file", "edit_file", "multi_edit", "apply_patch"})
 
 # Shell commands that materialise workspace files. A task can be completed entirely
 # through the shell (heredoc, redirect, python -c, tee ...), so these writes must be
@@ -1346,11 +1350,12 @@ class AgentRuntime:
 
         while True:
             if AGENT_MAX_RUN_SEC > 0 and time.time() - state["started_at"] > AGENT_MAX_RUN_SEC:
-                message = f"run exceeded wall-clock budget ({int(AGENT_MAX_RUN_SEC)}s)"
-                await self.emit(session_id, "error", {"message": message}, run_id)
-                await self.storage.update_session(session_id, status="error", error=message)
-                await self.storage.finish_run(run_id, "error", error=message, step_count=state["total_steps"])
-                return state
+                return await self._finalize_partial(
+                    session,
+                    run_id,
+                    state,
+                    f"run exceeded wall-clock budget ({int(AGENT_MAX_RUN_SEC)}s)",
+                )
             if state["step"] >= AGENT_MAX_STEPS:
                 if state["total_steps"] < max_total:
                     state["rollovers"] += 1
@@ -1372,21 +1377,25 @@ class AgentRuntime:
                         }
                     )
                     continue
-                await self.emit(session_id, "error", {"message": f"reached max steps ({state['total_steps']})"}, run_id)
-                await self.storage.update_session(session_id, status="error", error="max steps reached")
-                await self.storage.finish_run(run_id, "error", error="max steps reached", step_count=state["total_steps"])
-                return state
+                return await self._finalize_partial(
+                    session,
+                    run_id,
+                    state,
+                    f"reached max steps ({state['total_steps']})",
+                )
             state["step"] += 1
             state["total_steps"] += 1
 
             # Prompt-token budgets: a looping model once burned 67M prompt tokens
             # in 38 minutes without writing anything.
             if RUN_MAX_PROMPT_TOKENS and state["prompt_tokens_total"] >= RUN_MAX_PROMPT_TOKENS:
-                message = f"prompt token budget exhausted ({state['prompt_tokens_total']} tokens, {state['total_steps']} steps)"
-                await self.emit(session_id, "error", {"message": message}, run_id)
-                await self.storage.update_session(session_id, status="error", error=message[:500])
-                await self.storage.finish_run(run_id, "error", error=message, step_count=state["total_steps"])
-                return state
+                return await self._finalize_partial(
+                    session,
+                    run_id,
+                    state,
+                    f"prompt token budget exhausted ({state['prompt_tokens_total']} tokens, "
+                    f"{state['total_steps']} steps)",
+                )
             if (
                 NO_PROGRESS_GUARD
                 and write_required
@@ -1423,6 +1432,12 @@ class AgentRuntime:
                         ),
                     }
                 )
+
+            jobs = getattr(self.harness, "jobs", None)
+            if jobs is not None:
+                for note in jobs.drain(session_id):
+                    messages.append({"role": "user", "content": note})
+                    await self.emit(session_id, "job.notice", {"text": note[:400]}, run_id)
 
             cursor, injected = await self._inject_pending(session_id, messages, cursor)
             if injected:
@@ -1687,8 +1702,9 @@ class AgentRuntime:
                 if missing_outputs:
                     reason = "deliverable not created at: " + ", ".join(missing_outputs)
                     await self.emit(session_id, "error", {"message": reason}, run_id)
-                    await self.storage.update_session(session_id, status="error", error=reason[:500])
                     await self.storage.finish_run(run_id, "error", error=reason, step_count=state["total_steps"])
+                    await self.events.flush()
+                    await self.storage.update_session(session_id, status="error", error=reason[:500])
                     return state
                 if state["output_targets"]:
                     # Exists is not complete: a page with dead anchors or a
@@ -1708,8 +1724,9 @@ class AgentRuntime:
                             continue
                         reason = "deliverable incomplete: " + "; ".join(issues)[:600]
                         await self.emit(session_id, "error", {"message": reason}, run_id)
-                        await self.storage.update_session(session_id, status="error", error=reason[:500])
                         await self.storage.finish_run(run_id, "error", error=reason, step_count=state["total_steps"])
+                        await self.events.flush()
+                        await self.storage.update_session(session_id, status="error", error=reason[:500])
                         return state
                 if (
                     audit
@@ -1896,20 +1913,22 @@ class AgentRuntime:
                                     continue
                                 reason = "deliverable incomplete: " + "; ".join(issues)[:600]
                                 await self.emit(session_id, "error", {"message": reason}, run_id)
-                                await self.storage.update_session(session_id, status="error", error=reason[:500])
                                 await self.storage.finish_run(
                                     run_id, "error", error=reason, step_count=state["total_steps"]
                                 )
+                                await self.events.flush()
+                                await self.storage.update_session(session_id, status="error", error=reason[:500])
                                 return state
                             summary = "deliverable created: " + delivered_hint
                             if CHECKPOINT_ENABLED:
                                 await durability.clear_checkpoints(self.storage, session_id)
-                            await self.storage.update_session(session_id, status="done", error="")
                             await self.storage.finish_run(
                                 run_id, "done", output=summary, step_count=state["total_steps"]
                             )
                             await self.emit(session_id, "done", {"summary": summary, "text": summary}, run_id)
                             await self.emit(session_id, "session.status", {"status": "done"}, run_id)
+                            await self.events.flush()
+                            await self.storage.update_session(session_id, status="done", error="")
                             return state
                         guard_text = (
                             "[system no-progress guard] The requested deliverable already exists at: "
@@ -1973,12 +1992,7 @@ class AgentRuntime:
                             reason = f"no progress: deliverable not created at {target_hint} after repeated retries"
                         else:
                             reason = "no progress: repeated identical tool calls"
-                        await self.emit(session_id, "error", {"message": reason}, run_id)
-                        await self.storage.update_session(session_id, status="error", error=reason)
-                        await self.storage.finish_run(
-                            run_id, "error", error=reason, step_count=state["total_steps"]
-                        )
-                        return state
+                        return await self._finalize_partial(session, run_id, state, reason)
 
             if state["reference_paths"] and state["reference_outputs"]:
                 state["reference_drift"] = self._reference_drift(
@@ -2023,6 +2037,92 @@ class AgentRuntime:
         await self.storage.update_session(session_id, status="done", error="")
         return state
 
+    async def _finalize_partial(
+        self,
+        session: dict[str, Any],
+        run_id: str,
+        state: dict[str, Any],
+        reason: str,
+    ) -> dict[str, Any]:
+        """End a budget/loop stop without discarding the work already done.
+
+        A run that hits max steps, a token/wall-clock budget, or the no-progress
+        guard used to be marked ``error`` even when it had already written real
+        deliverables. That made a recoverable stop look like a total failure.
+        When anything was produced we finish as ``done`` with a partial summary
+        and leave the files/checkpoints in place so the user can reply 继续.
+        """
+        session_id = str(session.get("id") or "")
+        workspace = session.get("workspace") or ""
+        ready: list[str] = []
+        since = float(state.get("delivery_since") or state["started_at"])
+        for target in state.get("output_targets") or []:
+            try:
+                if output_target_ready(target, since):
+                    ready.append(target)
+            except OSError:
+                continue
+        if not ready and not (state.get("output_targets") or []):
+            # No explicit deliverable path was requested: any real (non-scratch)
+            # file written this run counts as partial progress. When a target was
+            # requested we never substitute a helper script for the missing file.
+            for path in state.get("written_paths") or []:
+                name = os.path.basename(str(path))
+                if deliverable_check.is_temp_file(name):
+                    continue
+                full = path if os.path.isabs(str(path)) else os.path.join(workspace, str(path))
+                if os.path.isfile(full):
+                    ready.append(str(full))
+        missing = missing_deliverables(state)
+        lines = [
+            "## 任务收尾（预算/循环保护）",
+            f"- 原因：{reason}",
+            f"- 步数：{state['total_steps']}",
+        ]
+        if ready:
+            lines.append("- 已产出：")
+            lines.extend(f"  - `{item}`" for item in ready[:8])
+        if missing:
+            lines.append("- 仍缺失：")
+            lines.extend(f"  - `{item}`" for item in missing[:8])
+        lines.append("- 可以回复“继续”沿用当前会话与检查点继续；已完成的文件不会被删除。")
+        summary = "\n".join(lines)
+        state["final_text"] = summary
+        try:
+            row = await self.storage.add_message(session_id, run_id, "assistant", summary)
+            await self.emit(
+                session_id,
+                "message.saved",
+                {"msg_id": row["id"], "role": "assistant", "content": summary, "has_tools": False},
+                run_id,
+            )
+        except Exception:
+            pass
+        if ready:
+            await self.storage.finish_run(
+                run_id, "done", output=summary, step_count=state["total_steps"]
+            )
+            await self.emit(
+                session_id, "task.summary", {"status": "partial", "text": summary}, run_id
+            )
+            await self.emit(
+                session_id, "done", {"summary": f"partial: {reason}", "text": summary}, run_id
+            )
+            await self.emit(session_id, "session.status", {"status": "done"}, run_id)
+            await self.events.flush()
+            await self.storage.update_session(session_id, status="done", error="")
+        else:
+            await self.emit(
+                session_id, "task.summary", {"status": "error", "text": summary}, run_id
+            )
+            await self.emit(session_id, "error", {"message": summary}, run_id)
+            await self.storage.update_session(session_id, status="error", error=summary[:500])
+            await self.storage.finish_run(
+                run_id, "error", error=summary, step_count=state["total_steps"]
+            )
+            await self.events.flush()
+        return state
+
     async def _execute_calls(
         self,
         session: dict[str, Any],
@@ -2049,8 +2149,28 @@ class AgentRuntime:
                     results[call.call_id] = ToolResult(call_id=call.call_id, name=call.name, ok=False, error=str(item))
                 else:
                     results[call.call_id] = item
-        for call in writes:
-            results[call.call_id] = await self._execute_one(session, call, run_id, state)
+        if writes:
+            workspace = session.get("workspace") or ""
+            paths = [_call_path(call) for call in writes]
+            can_parallel = (
+                session.get("gate_mode") == "allow_all"
+                and all(call.name in _PARALLEL_WRITE_TOOLS for call in writes)
+                and all(paths)
+                and len({_normalize_path(path, workspace) for path in paths}) == len(paths)
+            )
+            if can_parallel:
+                async def _run_one(call: ToolCall) -> None:
+                    try:
+                        results[call.call_id] = await self._execute_one(session, call, run_id, state)
+                    except Exception as exc:  # keep one bad write from killing its siblings
+                        results[call.call_id] = ToolResult(
+                            call_id=call.call_id, name=call.name, ok=False, error=str(exc)
+                        )
+
+                await asyncio.gather(*(_run_one(call) for call in writes))
+            else:
+                for call in writes:
+                    results[call.call_id] = await self._execute_one(session, call, run_id, state)
         return results
 
     async def _execute_one(self, session: dict[str, Any], call: ToolCall, run_id: str, state: dict[str, Any]) -> ToolResult:

@@ -677,14 +677,36 @@ def run_shell(ctx: ToolContext, args: dict[str, Any]) -> str:
     if _is_blocked_command(command):
         raise ValueError("command blocked by safety policy: catastrophic pattern detected")
     workspace = _workspace(ctx)
+    workdir = str(args.get("workdir") or args.get("cwd") or "").strip()
+    cwd = str(workspace.resolve(workdir)) if workdir else str(workspace.root)
     env = os.environ.copy()
     env.update(_CHILD_IO_ENV)
     timeout = _shell_timeout(args)
     adapted = normalize_shell_command(command)
+    if bool(args.get("background")):
+        harness = getattr(getattr(ctx, "runtime", None), "harness", None)
+        jobs = getattr(harness, "jobs", None)
+        if jobs is None:
+            raise ValueError("background jobs are not available in this runtime")
+        background_timeout = timeout if args.get("timeout") else None
+        info = jobs.start(
+            ctx.session,
+            adapted,
+            cwd,
+            env,
+            _shell_popen_kwargs(),
+            timeout=background_timeout,
+        )
+        return (
+            f"[background] started {info['job_id']} (pid {info['pid']})\n"
+            f"log: {info['output_path']}\n"
+            "You will be notified when it finishes. Do not poll; continue with independent "
+            "work or end the turn. Use the job tool to read output or stop it."
+        )
     process = subprocess.Popen(
         adapted,
         shell=True,
-        cwd=str(workspace.root),
+        cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
@@ -730,6 +752,29 @@ def run_shell(ctx: ToolContext, args: dict[str, Any]) -> str:
         if block:
             body += "\n" + block
     return body
+
+
+def job_tool(ctx: ToolContext, args: dict[str, Any]) -> str:
+    harness = getattr(getattr(ctx, "runtime", None), "harness", None)
+    jobs = getattr(harness, "jobs", None)
+    if jobs is None:
+        raise ValueError("background jobs are not available in this runtime")
+    action = str(args.get("action") or "list").strip().lower()
+    session_id = ctx.session_id
+    if action == "list":
+        return jobs.describe(session_id)
+    job_id = str(args.get("job_id") or "").strip()
+    if not job_id:
+        raise ValueError("job_id is required for output/stop")
+    if action == "output":
+        try:
+            max_chars = int(args.get("max_chars") or 4000)
+        except (TypeError, ValueError):
+            max_chars = 4000
+        return jobs.read_output(session_id, job_id, max_chars)
+    if action == "stop":
+        return jobs.stop(session_id, job_id)
+    raise ValueError(f"unsupported job action: {action}")
 
 
 def git_tool(ctx: ToolContext, args: dict[str, Any]) -> str:
@@ -1342,10 +1387,17 @@ def tool_specs(source: str = "coding") -> list[ToolSpec]:
             "path": {"type": "string"},
         }, source=source, readonly=True),
         _spec("project_scan", "Detect project structure, stack markers, and suggested build/test commands.", {}, source=source, readonly=True),
-        _spec("run_shell", "Run a shell command in the workspace (default 120s; dangerous commands blocked). Set timeout for legitimately slow commands such as git clone, downloads or builds (max 1800s).", {
+        _spec("run_shell", "Run a shell command in the workspace (default 120s; dangerous commands blocked). Set timeout for legitimately slow commands such as git clone, downloads or builds (max 1800s). Set background=true for long builds/training/eval; it returns a job id immediately and notifies you when it finishes.", {
             "command": {"type": "string"},
-            "timeout": {"type": "number", "description": "Optional per-command timeout in seconds (default 120, max 1800)."},
+            "timeout": {"type": "number", "description": "Optional per-command timeout in seconds (default 120, max 1800). For background jobs, the job is killed after this limit."},
+            "workdir": {"type": "string", "description": "Optional working directory inside the workspace."},
+            "background": {"type": "boolean", "description": "Run in the background and return a job id immediately. Use the job tool to read output or stop it."},
         }, ["command"], risk="high", side_effect="write", confirm=True, readonly=False, timeout_s=150, source=source),
+        _spec("job", "Manage background shell jobs started with run_shell(background=true): list jobs, read the tail of a job log, or stop a job.", {
+            "action": {"type": "string", "enum": ["list", "output", "stop"], "description": "list, output, or stop"},
+            "job_id": {"type": "string", "description": "Job id returned by run_shell(background=true)."},
+            "max_chars": {"type": "integer", "description": "For action=output, max log characters to return (default 4000, max 20000)."},
+        }, ["action"], risk="medium", side_effect="write", confirm=False, readonly=False, source=source),
         _spec("git", "Run a git read/write action (push is disabled).", {
             "action": {"type": "string"},
             "args": {"type": "string"},
@@ -1424,6 +1476,7 @@ EXECUTORS = {
     "list_dir": list_dir,
     "project_scan": project_scan,
     "run_shell": run_shell,
+    "job": job_tool,
     "git": git_tool,
     "delete_path": delete_path,
     "move_path": move_path,

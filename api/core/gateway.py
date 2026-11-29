@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
 import time
 from typing import Any, AsyncGenerator
 
 from adapters.providers.deepseek import DeepSeekProvider, ProviderHTTPError
 from adapters.providers.mock import MockProvider
 from configs import models as models_mod
+from configs.configs import (
+    PROVIDER_RETRY_ATTEMPTS,
+    PROVIDER_RETRY_BASE_SEC,
+    PROVIDER_RETRY_MAX_SEC,
+)
 from configs.models import PROVIDERS, ProviderConfig, effective_default_model, effective_models
 
 
@@ -146,7 +152,7 @@ class ModelGateway:
             if handler is None:
                 continue
             provider_tools = (tools or []) if conf.supports_tools else []
-            attempts = 2
+            attempts = max(1, PROVIDER_RETRY_ATTEMPTS)
             for attempt in range(attempts):
                 produced = False
                 try:
@@ -189,7 +195,12 @@ class ModelGateway:
                         self._cool_down(prov, mdl, 10.0)
                     if attempt + 1 >= attempts:
                         break
-                    await asyncio.sleep(0.15)
+                    delay = min(
+                        max(0.0, PROVIDER_RETRY_MAX_SEC),
+                        max(0.0, PROVIDER_RETRY_BASE_SEC) * (2 ** attempt),
+                    )
+                    delay += random.uniform(0, delay * 0.25)
+                    await asyncio.sleep(delay)
             fallbacks.append(f"{prov}/{mdl}")
         if last_error:
             detail = str(last_error)[:240]

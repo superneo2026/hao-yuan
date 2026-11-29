@@ -16,6 +16,7 @@ from core.agents import AgentRegistry
 from core.context import ContextManager
 from core.events import EventBus
 from core.gateway import ModelGateway
+from core.jobs import JobManager
 from core.plugin import PluginManager
 from core.policy import PolicyEngine
 from core.runtime import AgentRuntime
@@ -31,6 +32,7 @@ class Harness:
     def __init__(self):
         self.storage = Storage(DB_PATH)
         self.events = EventBus(self.storage)
+        self.jobs = JobManager(self)
         self.skills = SkillLibrary(SKILLS_DIR)
         self.tools = ToolRegistry()
         self.agents = AgentRegistry()
@@ -59,6 +61,7 @@ class Harness:
         await self.storage.init()
         self.skills.load_all()
         self.events.start()
+        self.jobs.bind_loop()
         await self.plugins.startup()
         try:
             await self.manager.resume_interrupted()
@@ -105,6 +108,10 @@ class Harness:
         await self.plugins.shutdown()
         try:
             await self.gateway.aclose()
+        except Exception:
+            pass
+        try:
+            await self.jobs.shutdown()
         except Exception:
             pass
         for task in list(self.manager.tasks.values()):

@@ -199,6 +199,13 @@ SUBAGENT_MAX_STEPS = int(os.getenv("HAOYUAN_SUBAGENT_MAX_STEPS", "40"))
 SUBAGENT_TIMEOUT_SEC = float(os.getenv("HAOYUAN_SUBAGENT_TIMEOUT", "900"))
 SUBAGENT_SUMMARY_CHARS = int(os.getenv("HAOYUAN_SUBAGENT_SUMMARY_CHARS", "6000"))
 
+# Provider retry: exponential backoff with jitter instead of hammering a
+# transient 5xx/timeout every 150ms. 429/4xx still short-circuit to the next
+# candidate after their cooldown.
+PROVIDER_RETRY_ATTEMPTS = int(os.getenv("HAOYUAN_PROVIDER_RETRY_ATTEMPTS", "3"))
+PROVIDER_RETRY_BASE_SEC = float(os.getenv("HAOYUAN_PROVIDER_RETRY_BASE_SEC", "0.6"))
+PROVIDER_RETRY_MAX_SEC = float(os.getenv("HAOYUAN_PROVIDER_RETRY_MAX_SEC", "8"))
+
 CHECKPOINT_ENABLED = os.getenv("HAOYUAN_CHECKPOINT", "1").strip() not in {"0", "false"}
 # Save after every step by default: a service restart during a long task must not
 # lose the last few minutes of work. Checkpoints replace the previous row, so the
