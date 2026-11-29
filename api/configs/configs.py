@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from configs.models import auto_default
@@ -36,9 +37,25 @@ CORS_ORIGIN_REGEX = os.getenv(
 
 API_DIR = Path(__file__).resolve().parent.parent
 PROJECT_DIR = API_DIR.parent
-WEB_DIST_DIR = PROJECT_DIR / "web" / "dist"
+WEB_DIST_DIR = Path(
+    os.getenv("HAOYUAN_WEB_DIST_DIR", PROJECT_DIR / "web" / "dist")
+).expanduser().resolve()
 
-DATA_DIR = Path(os.getenv("HAOYUAN_DATA_DIR", API_DIR / "data")).expanduser().resolve()
+def _default_data_dir() -> Path:
+    """Packaged shells (desktop / VS Code) must not write into the install dir."""
+    mode = os.getenv("HAOYUAN_INSTALL_MODE", "").strip().lower()
+    if mode not in {"desktop", "vscode", "packaged", "app"}:
+        return API_DIR / "data"
+    if os.name == "nt":
+        base = Path(os.getenv("APPDATA") or Path.home() / "AppData" / "Roaming")
+        return base / "HaoYuan" / "data"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "HaoYuan" / "data"
+    base = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "haoyuan"
+
+
+DATA_DIR = Path(os.getenv("HAOYUAN_DATA_DIR", str(_default_data_dir()))).expanduser().resolve()
 DB_PATH = Path(os.getenv("HAOYUAN_DB_PATH", DATA_DIR / "haoyuan.db")).expanduser().resolve()
 WORKSPACE_DIR = Path(os.getenv("HAOYUAN_WORKSPACE_DIR", DATA_DIR / "workspaces")).expanduser().resolve()
 ARTIFACTS_DIR = Path(os.getenv("HAOYUAN_ARTIFACTS_DIR", DATA_DIR / "artifacts")).expanduser().resolve()
@@ -49,7 +66,10 @@ PLUGINS_DIR = Path(os.getenv("HAOYUAN_PLUGINS_DIR", API_DIR / "plugins")).expand
 GITIGNORE_PLUGINS_DIR = Path(
     os.getenv("HAOYUAN_GITIGNORE_PLUGINS_DIR", API_DIR / "gitignore_plugins")
 ).expanduser().resolve()
-PLUGIN_DIRS = (PLUGINS_DIR, GITIGNORE_PLUGINS_DIR)
+USER_PLUGINS_DIR = Path(
+    os.getenv("HAOYUAN_USER_PLUGINS_DIR", DATA_DIR / "plugins")
+).expanduser().resolve()
+PLUGIN_DIRS = (PLUGINS_DIR, GITIGNORE_PLUGINS_DIR, USER_PLUGINS_DIR)
 # 插件中心地址：默认指向豪源统计云端站点；自建部署可用 HAOYUAN_PLUGIN_CENTER_URL 覆盖
 PLUGIN_CENTER_URL = os.getenv("HAOYUAN_PLUGIN_CENTER_URL", "https://hao-yuan.conductorer.com").rstrip("/")
 PLUGIN_PACKAGE_MAX_BYTES = int(os.getenv("HAOYUAN_PLUGIN_PACKAGE_MAX_BYTES", str(20 * 1024 * 1024)))

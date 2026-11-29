@@ -2,17 +2,25 @@
 
 ## Project commands
 
-- Backend tests: `cd api && python -m pytest -q`
+- Unified engine: `python api/haoyuan_engine.py serve|status|stop|setup|doctor|version`
+- Engine smoke: `python api/haoyuan_engine.py serve --port 8199 --detach --no-web --data-dir <tmp>` then `status --data-dir <tmp>` and `stop --data-dir <tmp>`
+- Cross-platform engine shim: `node bin/haoyuan-engine.js <command>`
+- Backend tests: `cd api && python -m pytest -q` (includes `tests/test_engine.py`)
 - Backend run: `cd api && python main.py` (base port 8030, env `HAOYUAN_PORT`; auto +1 when busy, actual port written to `api/data/runtime.json`)
 - Frontend dev: `cd web && npm run dev` (base port 8130, env `HAOYUAN_WEB_PORT`; auto +1 when busy, proxies `/api`, `/docs` and `/ws` to `HAOYUAN_API_PORT` or `runtime.json` `api_port`)
 - Frontend build: `cd web && npm run build`
 - Production: build the frontend, then run the API; the API serves `web/dist` at `/`.
 - Plugin center (separate repo `../hao-yuan-plugin-center`): `cd ../hao-yuan-plugin-center && python main.py` (base port 8180, env `PLUGIN_CENTER_PORT`). The API connects to it via `HAOYUAN_PLUGIN_CENTER_URL` (default `https://hao-yuan.conductorer.com`).
-- `desktop.exe` (source `desktop/desktop.cs`, build `desktop\build.bat`): can override base ports via `api_port_config` / `web_port_config` in `api/data/runtime.json` and restart services.
 
 ## Architecture invariants
 
+- Client shells live in the sibling `../hao-yuan-clients` repo (desktop-tauri, vscode). They consume this repo's `api/`, `web/dist` and `package.json` at build time; never copy engine source into the clients repo. Build the engine here first, then run the client build with the sibling default or `HAOYUAN_ENGINE_DIR`.
+- Client ownership: this repo owns exactly two clients — web (`web/`) and terminal (`bin/`). Desktop (Tauri) and VS Code clients belong to `../hao-yuan-clients`; never add desktop/vscode code here.
+- Unified heartbeat: `api/core/telemetry.py` is the single heartbeat implementation for web, terminal, desktop and VS Code. It reports to `HAOYUAN_PLUGIN_CENTER_URL` (default `https://hao-yuan.conductorer.com`) and tags the source with `client=web|terminal|desktop|vscode`. Launchers set `HAOYUAN_CLIENT` (`bin/haoyuan.js` sets terminal/web; packaged shells set desktop/vscode). Do not add separate per-client heartbeat code. Set `HAOYUAN_TELEMETRY=0` to disable.
 - `core/` is the kernel. It must not import from `plugins/`.
+- `api/haoyuan_engine.py` is the only runtime/launcher implementation. npm CLI, `start.*`, `dev.bat`, desktop and VS Code are thin shells; they must delegate venv/pip/npm/port/health/lifecycle to it instead of re-implementing. The stable shell contract is the `HAOYUAN_READY {json}` line plus `runtime.json`.
+- Packaged shells set `HAOYUAN_INSTALL_MODE=desktop|vscode` (or pass `--data-dir`) so data, config and user plugins live in user-writable directories; bundled plugins/skills stay read-only.
+- `HAOYUAN_PORT_STRICT=1` means the API must bind exactly `HAOYUAN_PORT` (the engine has already allocated it). Do not silently fall back to another port in that mode.
 - Business capabilities belong in `plugins/<name>/` and register through `register(ctx)`.
 - Plugins may add routers, tools, agents, skills and middlewares through `PluginContext` (`add_router`, `add_middleware`, `on`). Toggle hooks receive `(name, enabled)`.
 - Tool handlers receive `(ctx: ToolContext, args: dict)` and must respect `ctx.workspace`.
@@ -23,7 +31,9 @@
 
 ## Verification discipline
 
+- After client-related changes: validate in `../hao-yuan-clients` (see its `AGENTS.md`). This repo only needs the engine/frontend gates below.
 - After backend changes: run `python -m pytest -q` in `api/`.
 - After frontend changes: run `npm run build` in `web/`.
+- After engine/launcher changes: run `python api/haoyuan_engine.py doctor` and a temp-data smoke test (`serve --detach --no-web --port 0 --data-dir <tmp>` → `status` → `stop`).
 - For UI changes, take Playwright screenshots at 1440x900 and 430x900 with the local Chrome executable, and verify there are no console errors or 404 resources.
 - Never claim live-model verification without a configured API key; use mock-mode tests and state that limitation explicitly.

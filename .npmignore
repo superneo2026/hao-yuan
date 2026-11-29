@@ -8,6 +8,9 @@ api/gitignore_plugins/
 web/node_modules/
 web/.vite/
 web/.vite-temp/
+web/**/*.log
+api/tests/
+api/test/
 test/
 patches/
 *.bundle
