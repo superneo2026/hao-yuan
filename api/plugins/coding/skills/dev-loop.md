@@ -20,7 +20,7 @@ Use plan_task for multi-file or multi-stage work. Keep 3-7 steps. Update the pla
 Prefer apply_patch or edit_file. Use multi_edit for related edits across files. Use write_file only for new files or complete rewrites that were explicitly requested.
 
 ## 5. Verify
-Run the repository's own command once: pytest, npm test, npm run build, tsc, ruff, etc. If it fails, fix the root cause. Do not loop on the same failing strategy.
+Run the repository's own command once: pytest, npm test, npm run build, tsc, ruff, etc. If it fails, fix the root cause. Do not loop on the same failing strategy. Run the verifier at most twice and stop as soon as it passes. Do not create scratch/debug files in the workspace; if you must, delete them before finishing. On Windows avoid POSIX heredocs (`python - <<EOF`) and bash-only syntax — write a temporary script and run it instead.
 
 ## 6. Report
 List changed files, the verification command/result, and any remaining risk. No filler.

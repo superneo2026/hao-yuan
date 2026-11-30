@@ -20,9 +20,13 @@ def register(ctx) -> None:
                 "preserve its style, structure and section order one-to-one and change only the requested content; never "
                 "redesign or add unrequested sections (interview Q&A, JD mapping, internal notes). When a decision or "
                 "missing detail blocks progress: in an unattended/auto-approved run, make the most reasonable assumption "
-                "and continue (never ask); otherwise call ask_user mid-task instead of ending the turn. Before finishing, "
-                "enumerate every artifact the task asked for, confirm each exists with the requested schema, and run the "
-                "project's tests or the provided verifier."
+                "and continue (never ask); otherwise call ask_user mid-task instead of ending the turn. Be decisive and "
+                "economical: make the minimal correct edit in one pass, run the project's verifier at most twice and stop "
+                "as soon as it passes, and do not leave scratch/debug files in the workspace (write a temporary script "
+                "only when truly needed and delete it before finishing). Prefer portable shell commands; on Windows avoid "
+                "POSIX heredocs (e.g. `python - <<EOF`) and bash-only syntax. Before finishing, enumerate every artifact "
+                "the task asked for, confirm each exists with the requested schema, and run the project's tests or the "
+                "provided verifier."
             ),
             tools=tool_names,
             auto_skills=True,

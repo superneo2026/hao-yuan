@@ -591,6 +591,7 @@ def _is_blocked_command(command: str) -> bool:
         return True
     return bool(_CRITICAL_DELETE_RE.search(command) or _ROOT_WIPE_RE.search(command))
 
+_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?[A-Za-z_][A-Za-z0-9_]*['\"]?\s*\r?\n")
 _TAIL_PIPE_RE = re.compile(r"(?is)^(.*?)\|\s*tail\s+(?:-n\s*|-)?(\d+)\s*$")
 _HEAD_PIPE_RE = re.compile(r"(?is)^(.*?)\|\s*head\s+(?:-n\s*|-)?(\d+)\s*$")
 _CAT_RE = re.compile(r"(?is)^\s*cat\s+([^\s|&<>]+)\s*$")
@@ -604,6 +605,14 @@ def normalize_shell_command(command: str) -> str:
     """
     if os.name != "nt":
         return command
+    if _HEREDOC_RE.search(command):
+        # cmd.exe cannot parse POSIX heredocs; fail fast with an actionable
+        # message instead of a cryptic "syntax of the command is incorrect".
+        raise ValueError(
+            "POSIX heredocs (`<<EOF`) are not supported by the Windows shell. "
+            "Write the script to a file (write_file) and run it, or use a single "
+            "inline command; delete any temporary script when you are done."
+        )
     for pattern, selector in ((_TAIL_PIPE_RE, "Last"), (_HEAD_PIPE_RE, "First")):
         match = pattern.match(command)
         if match:
