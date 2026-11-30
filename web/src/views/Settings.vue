@@ -877,17 +877,6 @@ onMounted(async () => {
           <div><span>{{ t('settings.plugins') }}</span><b>{{ state.health?.plugins?.length || 0 }}</b></div>
           <div><span>{{ t('settings.api') }}</span><b class="mono">{{ apiAddress }}</b></div>
         </div>
-        <div class="update-box">
-          <div class="update-copy">
-            <b>{{ t('settings.updateTitle', {}, '版本更新') }}</b>
-            <span>{{ t('settings.updateHint', {}, '从 Gitee 检查最新版本；更新会备份后在后台构建并重启服务。') }}</span>
-            <span v-if="updateError" class="update-error">{{ updateError }}</span>
-          </div>
-          <button class="btn sm primary" :disabled="updateChecking || updateApplying" @click="checkUpdates">
-            <Icon name="refresh" :size="14" />
-            {{ updateChecking ? t('settings.updateChecking', {}, '检查中…') : t('settings.updateCheck', {}, '检查更新') }}
-          </button>
-        </div>
         <div class="row" style="margin-top: 12px">
           <a class="btn sm" :href="docsUrl" target="_blank" rel="noopener">{{ t('settings.docs') }}</a>
           <span class="tiny faint">{{ t('settings.footer', { version: state.health?.version }) }}</span>
@@ -984,14 +973,10 @@ onMounted(async () => {
 .about-grid div { padding: 9px 10px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px; }
 .about-grid span { display: block; font-size: 9.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); }
 .about-grid b { font-size: 12px; font-weight: 560; }
-@media (max-width: 860px) { .settings-grid { grid-template-columns: 1fr; } .about-grid { grid-template-columns: 1fr 1fr; } .update-box { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 860px) { .settings-grid { grid-template-columns: 1fr; } .about-grid { grid-template-columns: 1fr 1fr; } }
 
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .update-hero-btn { min-height: 34px; padding: 0 14px; }
-.update-box { margin-top: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); display: flex; align-items: center; gap: 12px; }
-.update-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
-.update-copy b { font-size: 12px; }
-.update-copy span { font-size: 10.5px; color: var(--faint); line-height: 1.5; }
 .update-error { color: var(--bad, #d33) !important; }
 .update-dialog { display: flex; flex-direction: column; gap: 12px; }
 .update-versions { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
