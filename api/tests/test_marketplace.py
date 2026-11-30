@@ -180,12 +180,25 @@ def test_extract_package_rejects_symlink_entries(tmp_path, monkeypatch):
         marketplace._extract_package(buffer.getvalue())
 
 
-def test_extract_package_rejects_core_plugin_names(tmp_path, monkeypatch):
-    monkeypatch.setattr(marketplace, "PLUGINS_DIR", tmp_path / "plugins")
+def test_extract_package_rejects_installed_core_plugin_names(tmp_path, monkeypatch):
+    plugins = tmp_path / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "coding").mkdir()
+    (plugins / "coding" / "plugin.json").write_text(_manifest("coding"), encoding="utf-8")
+    monkeypatch.setattr(marketplace, "PLUGINS_DIR", plugins)
     monkeypatch.setattr(marketplace, "GITIGNORE_PLUGINS_DIR", tmp_path / "gitignore_plugins")
     data = _package({"plugin.json": _manifest("coding"), "plugin.py": "def register(ctx):\n    pass\n"})
-    with pytest.raises(ValueError):
+    with pytest.raises(FileExistsError):
         marketplace._extract_package(data)
+
+
+def test_extract_package_restores_missing_core_plugin(tmp_path, monkeypatch):
+    monkeypatch.setattr(marketplace, "PLUGINS_DIR", tmp_path / "plugins")
+    monkeypatch.setattr(marketplace, "GITIGNORE_PLUGINS_DIR", tmp_path / "gitignore_plugins")
+    data = _package({"plugin.json": _manifest("builder"), "plugin.py": "def register(ctx):\n    pass\n"})
+    result = marketplace._extract_package(data)
+    assert result["name"] == "builder"
+    assert (tmp_path / "plugins" / "builder" / "plugin.json").is_file()
 
 
 def test_center_and_download_urls_are_restricted():

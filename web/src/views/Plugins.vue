@@ -17,6 +17,7 @@ import { pluginDescription, t } from '../i18n'
 import AiBuildModal from '../components/AiBuildModal.vue'
 import BuildHistoryModal from '../components/BuildHistoryModal.vue'
 import Icon from '../components/Icon.vue'
+import Modal from '../components/Modal.vue'
 
 const icons = {
   coding: 'terminal',
@@ -49,6 +50,20 @@ const dragOver = ref(false)
 const fileInput = ref(null)
 const aiOpen = ref(false)
 const historyPlugin = ref(null)
+const guideOpen = ref(false)
+
+const builderReady = computed(() => {
+  const plugin = state.plugins.find((item) => item.name === 'builder')
+  return !!(plugin && plugin.enabled && plugin.loaded && !plugin.error)
+})
+
+function openAi() {
+  if (!builderReady.value) {
+    toast(t('builder.unavailable', {}, 'AI Builder 插件未启用，请先在插件列表启用后再使用。'), 'warn')
+    return
+  }
+  aiOpen.value = true
+}
 
 const enabledCount = computed(() => state.plugins.filter((plugin) => plugin.enabled).length)
 const accountPlugin = computed(() => state.plugins.find((plugin) => plugin.name === 'user-account'))
@@ -325,7 +340,7 @@ onMounted(() => {
         <button class="btn hero-btn" @click="refresh">
           <Icon name="refresh" :size="15" /> {{ t('common.refresh') }}
         </button>
-        <button v-if="tab === 'installed'" class="btn ai-build-btn hero-btn" @click="aiOpen = true">
+        <button v-if="tab === 'installed' && builderReady" class="btn ai-build-btn hero-btn" @click="openAi">
           <Icon name="sparkles" :size="15" /> {{ t('builder.aiPlugin') }}
         </button>
         <button v-if="tab === 'installed'" class="btn primary hero-btn" @click="openUpload">
@@ -378,41 +393,12 @@ onMounted(() => {
             <span class="source-tooltip" role="tooltip">{{ option.hint }}</span>
           </button>
         </div>
+        <span class="spacer" />
+        <button class="btn sm guide-btn" @click="guideOpen = true">
+          <Icon name="folder" :size="13" />
+          {{ t('builder.guideButton', {}, '插件说明') }}
+        </button>
       </div>
-
-      <section class="dir-guide">
-        <div class="dir-guide-head">
-          <span class="dir-guide-icon"><Icon name="folder" :size="16" /></span>
-          <div>
-            <b>{{ t('builder.source', {}, '插件分类') }}</b>
-            <span>{{ t('builder.dirGuideDesc', {}, '仓库目录随 Git 共享；本地目录仅存本机，AI 新插件默认写入本地。') }}</span>
-          </div>
-          <span class="spacer" />
-          <button class="btn sm ai-build-btn" @click="aiOpen = true"><Icon name="sparkles" :size="13" /> {{ t('builder.aiPlugin') }}</button>
-        </div>
-        <div class="dir-guide-grid">
-          <div class="dir-item tracked">
-            <span class="dir-item-ico"><Icon name="git" :size="15" /></span>
-            <div class="dir-item-copy">
-              <b>{{ t('builder.sourceTracked') }}</b>
-              <code class="mono">{{ t('builder.sourceTrackedPath') }}</code>
-              <span>{{ t('builder.sourceTrackedDesc') }}</span>
-            </div>
-          </div>
-          <div class="dir-item local">
-            <span class="dir-item-ico"><Icon name="eye-off" :size="15" /></span>
-            <div class="dir-item-copy">
-              <b>{{ t('builder.sourceGitignored') }}</b>
-              <code class="mono">{{ t('builder.sourceGitignoredPath') }}</code>
-              <span>{{ t('builder.sourceGitignoredDesc') }}</span>
-            </div>
-          </div>
-        </div>
-        <div class="dir-fence">
-          <Icon name="shield" :size="13" />
-          <span>{{ t('builder.safetyWorkspace') }} · {{ t('builder.safetyPlugin') }} · {{ t('builder.safetyRollback') }}</span>
-        </div>
-      </section>
 
       <section v-if="showAccountStrip" class="account-strip" :class="accountState">
         <span class="account-strip-icon"><Icon name="shield" :size="20" /></span>
@@ -733,8 +719,39 @@ onMounted(() => {
         </div>
       </div>
     </div>
-    <AiBuildModal v-if="aiOpen" mode="plugin" @close="aiOpen = false" @done="onAiDone" />
-    <BuildHistoryModal v-if="historyPlugin" mode="plugin" :target="historyPlugin.name" @close="historyPlugin = null" @reverted="onAiReverted" />
+    <Modal v-if="guideOpen" :title="t('builder.guideTitle', {}, '插件目录与说明')" width="640px" @close="guideOpen = false">
+      <div class="dir-guide-grid">
+        <div class="dir-item tracked">
+          <span class="dir-item-ico"><Icon name="git" :size="15" /></span>
+          <div class="dir-item-copy">
+            <b>{{ t('builder.sourceTracked') }}</b>
+            <code class="mono">{{ t('builder.sourceTrackedPath') }}</code>
+            <span>{{ t('builder.sourceTrackedDesc') }}</span>
+          </div>
+        </div>
+        <div class="dir-item local">
+          <span class="dir-item-ico"><Icon name="eye-off" :size="15" /></span>
+          <div class="dir-item-copy">
+            <b>{{ t('builder.sourceGitignored') }}</b>
+            <code class="mono">{{ t('builder.sourceGitignoredPath') }}</code>
+            <span>{{ t('builder.sourceGitignoredDesc') }}</span>
+          </div>
+        </div>
+      </div>
+      <div class="dir-fence">
+        <Icon name="shield" :size="13" />
+        <span>{{ t('builder.safetyWorkspace') }} · {{ t('builder.safetyPlugin') }} · {{ t('builder.safetyRollback') }}</span>
+      </div>
+      <p class="guide-desc">{{ t('builder.dirGuideDesc', {}, '仓库目录随 Git 共享；本地目录仅存本机，AI 新插件默认写入本地。') }}</p>
+      <template #footer>
+        <button v-if="builderReady" class="btn sm ai-build-btn" style="margin-right: auto" @click="guideOpen = false; openAi()">
+          <Icon name="sparkles" :size="13" /> {{ t('builder.aiPlugin') }}
+        </button>
+        <button class="btn" @click="guideOpen = false">{{ t('common.close') }}</button>
+      </template>
+    </Modal>
+    <AiBuildModal v-if="aiOpen && builderReady" mode="plugin" @close="aiOpen = false" @done="onAiDone" />
+    <BuildHistoryModal v-if="historyPlugin && builderReady" mode="plugin" :target="historyPlugin.name" @close="historyPlugin = null" @reverted="onAiReverted" />
   </div>
 </template>
 
@@ -817,6 +834,7 @@ onMounted(() => {
 .dir-item-copy span { color: var(--muted); font-size: 10.5px; line-height: 1.45; }
 .dir-fence { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 10.5px; }
 .dir-fence .icon { color: var(--good); flex: 0 0 auto; }
+.guide-desc { margin: 12px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
 .ai-history-btn { color: var(--brand); border-color: var(--brand-line); background: color-mix(in srgb, var(--brand) 8%, transparent); }
 .ai-history-btn:hover { background: var(--brand-soft); border-color: var(--brand); }
 

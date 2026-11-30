@@ -14,6 +14,11 @@ const saving = ref(false)
 const aiOpen = ref(false)
 const historyTarget = ref(null)
 
+const builderReady = computed(() => {
+  const plugin = state.plugins.find((item) => item.name === 'builder')
+  return !!(plugin && plugin.enabled && plugin.loaded && !plugin.error)
+})
+
 const filtered = computed(() => {
   const search = query.value.trim().toLowerCase()
   return state.skills.filter((skill) => {
@@ -113,7 +118,7 @@ onMounted(() => loadSkills())
         <p>{{ t('skills.subtitle') }}</p>
       </div>
       <div class="row" style="gap: 8px; flex-wrap: wrap">
-        <button class="btn ai-build-btn" @click="aiOpen = true"><Icon name="sparkles" :size="15" /> {{ t('builder.aiSkill') }}</button>
+        <button v-if="builderReady" class="btn ai-build-btn" @click="aiOpen = true"><Icon name="sparkles" :size="15" /> {{ t('builder.aiSkill') }}</button>
         <button class="btn primary" @click="openNew"><Icon name="plus" :size="15" /> {{ t('skills.new') }}</button>
       </div>
     </header>
@@ -139,7 +144,7 @@ onMounted(() => loadSkills())
           </div>
           <div class="skill-side">
             <span class="badge" :class="skill.source === 'ai' ? 'good' : skill.source === 'core' ? 'brand' : ''">{{ t(`source.${skill.source}`, {}, skill.source) }}</span>
-            <button v-if="skill.source === 'ai'" class="icon-btn skill-history" :title="t('builder.history')" @click.stop="historyTarget = skill">
+            <button v-if="builderReady && skill.source === 'ai'" class="icon-btn skill-history" :title="t('builder.history')" @click.stop="historyTarget = skill">
               <Icon name="clock" :size="13" />
             </button>
           </div>
@@ -158,7 +163,7 @@ onMounted(() => loadSkills())
         <b>{{ t('skills.create') }}</b>
         <span>{{ t('skills.createDesc') }}</span>
       </button>
-      <button class="skill-card add-card ai-add-card" @click="aiOpen = true">
+      <button v-if="builderReady" class="skill-card add-card ai-add-card" @click="aiOpen = true">
         <Icon name="sparkles" :size="20" />
         <b>{{ t('builder.aiSkill') }}</b>
         <span>{{ t('builder.tipSkill') }}</span>
@@ -198,8 +203,8 @@ onMounted(() => loadSkills())
       </template>
     </Modal>
 
-    <AiBuildModal v-if="aiOpen" mode="skill" @close="aiOpen = false" @done="onBuildDone" />
-    <BuildHistoryModal v-if="historyTarget" mode="skill" :target="historyTarget.name" @close="historyTarget = null" @reverted="onReverted" />
+    <AiBuildModal v-if="aiOpen && builderReady" mode="skill" @close="aiOpen = false" @done="onBuildDone" />
+    <BuildHistoryModal v-if="historyTarget && builderReady" mode="skill" :target="historyTarget.name" @close="historyTarget = null" @reverted="onReverted" />
   </div>
 </template>
 

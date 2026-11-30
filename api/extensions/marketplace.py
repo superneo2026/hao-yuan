@@ -226,7 +226,10 @@ def _extract_package(data: bytes, target_dir: Path | None = None) -> dict:
         if not NAME_RE.match(name):
             raise ValueError("plugin.json 中的 name 不合法")
         if name in CORE_PLUGINS:
-            raise ValueError("核心插件名称不可覆盖")
+            # 核心插件随应用内置；允许在插件缺失时从插件中心重新安装（例如
+            # 用户误删 AI Builder 后恢复），但绝不覆盖已存在的核心插件。
+            if any((directory / name).is_dir() for directory in _plugin_dirs()):
+                raise FileExistsError(f"核心插件 {name} 已安装，不可覆盖")
         for key, limit in (("title", 200), ("version", 64)):
             value = manifest.get(key)
             if not isinstance(value, str) or not value.strip() or len(value) > limit:
