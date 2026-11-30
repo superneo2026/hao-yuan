@@ -6,6 +6,7 @@ import { t } from '../i18n'
 import AccountMenu from './AccountMenu.vue'
 import Icon from './Icon.vue'
 import LanguageSelect from './LanguageSelect.vue'
+import PwaInstallButton from './PwaInstallButton.vue'
 
 const route = useRoute()
 
@@ -45,6 +46,7 @@ const connectionLabel = computed(() => {
     </button>
 
     <div class="top-actions">
+      <PwaInstallButton />
       <span class="conn-pill">
         <span class="status-dot" :class="state.connection === 'connected' ? 'done' : state.connection === 'connecting' ? 'running' : 'error'" />
         {{ connectionLabel }}

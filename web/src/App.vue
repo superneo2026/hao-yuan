@@ -28,6 +28,7 @@ import LanguageSelect from './components/LanguageSelect.vue'
 import Modal from './components/Modal.vue'
 import NewTaskModal from './components/NewTaskModal.vue'
 import NotesDrawer from './components/NotesDrawer.vue'
+import PullToRefresh from './components/PullToRefresh.vue'
 import SessionList from './components/SessionList.vue'
 import SupervisorDock from './components/SupervisorDock.vue'
 import ToastStack from './components/ToastStack.vue'
@@ -349,6 +350,7 @@ onBeforeUnmount(() => {
   <div v-if="state.mobileNavOpen" class="mobile-backdrop" @click="state.mobileNavOpen = false" />
 
   <CommandPalette />
+  <PullToRefresh />
   <ToastStack />
   <NotesDrawer v-if="!authBlocked && !state.authSetupOpen" />
   <NewTaskModal v-if="state.newTaskOpen" @close="state.newTaskOpen = false" />

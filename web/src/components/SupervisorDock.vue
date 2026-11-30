@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, supervisorChatStream } from '../api/client'
 import { state, toast } from '../stores/app'
@@ -31,6 +31,144 @@ const copiedMessage = ref(-1)
 const historyLoading = ref(false)
 let timer = null
 let copyTimer = null
+
+const DOCK_POS_KEY = 'hy.supervisorDock.v1'
+const DOCK_SIZE = 52
+const DOCK_MARGIN = 8
+const MOBILE_BREAKPOINT = 640
+const MOBILE_BOTTOM = 140
+const DESKTOP_BOTTOM = 22
+const viewport = reactive({ w: window.innerWidth, h: window.innerHeight })
+const dockPos = reactive({ x: 0, y: 0 })
+const dragging = ref(false)
+let dockMoved = false
+let dragState = null
+let ignoreClick = false
+let ignoreClickTimer = null
+
+const isMobileViewport = () => viewport.w <= MOBILE_BREAKPOINT
+
+function defaultDockPos() {
+  const side = isMobileViewport() ? 14 : DESKTOP_BOTTOM
+  const bottom = isMobileViewport() ? MOBILE_BOTTOM : DESKTOP_BOTTOM
+  return { x: viewport.w - side - DOCK_SIZE, y: viewport.h - bottom - DOCK_SIZE }
+}
+
+function clampDockPos(pos) {
+  const maxX = Math.max(DOCK_MARGIN, viewport.w - DOCK_SIZE - DOCK_MARGIN)
+  const maxY = Math.max(DOCK_MARGIN, viewport.h - DOCK_SIZE - DOCK_MARGIN)
+  return {
+    x: Math.min(Math.max(pos.x, DOCK_MARGIN), maxX),
+    y: Math.min(Math.max(pos.y, DOCK_MARGIN), maxY)
+  }
+}
+
+function applyDockPos(pos) {
+  const next = clampDockPos(pos)
+  dockPos.x = next.x
+  dockPos.y = next.y
+}
+
+function loadDockPos() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DOCK_POS_KEY) || '')
+    if (Number.isFinite(parsed?.x) && Number.isFinite(parsed?.y)) {
+      dockMoved = true
+      applyDockPos(parsed)
+      return
+    }
+  } catch {
+    /* fall back to the default position */
+  }
+  dockMoved = false
+  applyDockPos(defaultDockPos())
+}
+
+function saveDockPos() {
+  try {
+    localStorage.setItem(DOCK_POS_KEY, JSON.stringify({ x: dockPos.x, y: dockPos.y }))
+  } catch {
+    /* storage is best-effort */
+  }
+}
+
+function onViewportResize() {
+  viewport.w = window.innerWidth
+  viewport.h = window.innerHeight
+  applyDockPos(dockMoved ? dockPos : defaultDockPos())
+}
+
+const dockStyle = computed(() => ({ left: `${dockPos.x}px`, top: `${dockPos.y}px` }))
+const panelBelow = computed(() => {
+  if (isMobileViewport()) return false
+  const panelHeight = Math.min(600, viewport.h - 130)
+  const roomAbove = dockPos.y - 66
+  const roomBelow = viewport.h - (dockPos.y + DOCK_SIZE) - 66
+  return roomAbove < panelHeight && roomBelow > roomAbove
+})
+const panelLeft = computed(() => !isMobileViewport() && dockPos.x < viewport.w / 2)
+
+function onFabPointerDown(event) {
+  if (expanded.value) return
+  if (event.button !== undefined && event.button !== 0) return
+  dragState = {
+    id: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    x: dockPos.x,
+    y: dockPos.y,
+    moved: false
+  }
+  ignoreClick = false
+  dragging.value = false
+  try {
+    event.currentTarget.setPointerCapture(event.pointerId)
+  } catch {
+    /* pointer capture is optional */
+  }
+}
+
+function onFabPointerMove(event) {
+  if (!dragState || event.pointerId !== dragState.id) return
+  const dx = event.clientX - dragState.startX
+  const dy = event.clientY - dragState.startY
+  if (!dragState.moved && Math.hypot(dx, dy) < 5) return
+  dragState.moved = true
+  dragging.value = true
+  if (event.cancelable) event.preventDefault()
+  applyDockPos({ x: dragState.x + dx, y: dragState.y + dy })
+}
+
+function finishFabDrag(event) {
+  if (!dragState) return
+  const moved = dragState.moved
+  dragState = null
+  dragging.value = false
+  try {
+    event.currentTarget.releasePointerCapture(event.pointerId)
+  } catch {
+    /* ignore */
+  }
+  if (moved) {
+    dockMoved = true
+    saveDockPos()
+    ignoreClick = true
+    if (ignoreClickTimer) clearTimeout(ignoreClickTimer)
+    ignoreClickTimer = window.setTimeout(() => {
+      ignoreClick = false
+    }, 350)
+  }
+}
+
+function onFabClick() {
+  if (ignoreClick) {
+    ignoreClick = false
+    return
+  }
+  toggle()
+}
+
+loadDockPos()
 
 const summary = computed(() => snapshot.value?.summary || {})
 const alerts = computed(() => Number(summary.value.alerts || 0))
@@ -379,18 +517,29 @@ onMounted(() => {
   loadSnapshot()
   loadModels()
   applyShareParams()
+  window.addEventListener('resize', onViewportResize)
+  window.visualViewport?.addEventListener('resize', onViewportResize)
   timer = setInterval(loadSnapshot, 30000)
 })
 onBeforeUnmount(() => {
   clearInterval(timer)
   if (copyTimer) clearTimeout(copyTimer)
+  if (ignoreClickTimer) clearTimeout(ignoreClickTimer)
+  window.removeEventListener('resize', onViewportResize)
+  window.visualViewport?.removeEventListener('resize', onViewportResize)
 })
 </script>
 
 <template>
-  <div class="sup-dock" :class="{ open, expanded, collapsed: state.sidebarCollapsed }">
+  <div class="sup-dock" :class="{ open, expanded, collapsed: state.sidebarCollapsed }" :style="dockStyle">
     <transition name="sup-pop">
-      <section v-show="open" class="sup-panel" role="dialog" aria-label="AI Supervisor">
+      <section
+        v-show="open"
+        class="sup-panel"
+        :class="{ 'panel-below': panelBelow, 'panel-left': panelLeft }"
+        role="dialog"
+        aria-label="AI Supervisor"
+      >
         <header class="sup-head">
           <span class="sup-avatar">S</span>
           <div class="sup-title">
@@ -518,7 +667,16 @@ onBeforeUnmount(() => {
       </section>
     </transition>
 
-    <button class="sup-fab" :class="{ active: open }" :title="t('console.askSupervisor')" @click="toggle">
+    <button
+      class="sup-fab"
+      :class="{ active: open, dragging }"
+      :title="t('console.askSupervisor')"
+      @pointerdown="onFabPointerDown"
+      @pointermove="onFabPointerMove"
+      @pointerup="finishFabDrag"
+      @pointercancel="finishFabDrag"
+      @click="onFabClick"
+    >
       <Icon :name="open ? 'close' : 'brain'" :size="20" />
       <span v-if="alerts && !open" class="sup-badge">{{ alerts > 99 ? '99+' : alerts }}</span>
     </button>
@@ -526,7 +684,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.sup-dock { position: fixed; right: 22px; bottom: 22px; z-index: 60; }
+.sup-dock { position: fixed; left: 0; top: 0; z-index: 60; }
 .sup-fab {
   position: relative;
   width: 52px;
@@ -538,10 +696,15 @@ onBeforeUnmount(() => {
   background: linear-gradient(140deg, var(--brand), var(--brand-2));
   border: 1px solid color-mix(in srgb, var(--brand) 40%, transparent);
   box-shadow: 0 16px 36px color-mix(in srgb, var(--brand) 42%, transparent);
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: transform .18s var(--ease), box-shadow .18s var(--ease);
 }
 .sup-fab:hover { transform: translateY(-2px) scale(1.04); }
+.sup-fab.dragging { cursor: grabbing; transition: box-shadow .18s var(--ease); }
+.sup-fab.dragging:hover { transform: none; }
 .sup-badge {
   position: absolute;
   top: -3px;
@@ -573,6 +736,8 @@ onBeforeUnmount(() => {
   overflow: hidden;
   backdrop-filter: blur(14px);
 }
+.sup-panel.panel-below { top: 66px; bottom: auto; }
+.sup-panel.panel-left { left: 0; right: auto; }
 .sup-dock.expanded { z-index: 79; }
 .sup-dock.expanded .sup-fab { display: none; }
 .sup-dock.expanded .sup-panel {
@@ -769,8 +934,24 @@ onBeforeUnmount(() => {
   .sup-dock.expanded .sup-panel { left: 76px; }
 }
 @media (max-width: 640px) {
-  .sup-dock { right: 14px; bottom: 14px; }
-  .sup-panel { width: calc(100vw - 28px); height: min(72vh, calc(100vh - 110px)); }
-  .sup-dock.expanded .sup-panel { left: 0; width: 100vw; height: 100vh; border: none; }
+  .sup-dock.open .sup-fab { display: none; }
+  .sup-panel {
+    position: fixed;
+    left: 14px;
+    right: 14px;
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+    width: auto;
+    height: min(76vh, calc(100vh - 28px));
+  }
+  .sup-dock.expanded .sup-panel {
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: 100vw;
+    height: 100vh;
+    border: none;
+  }
 }
 </style>

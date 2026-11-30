@@ -9,6 +9,7 @@ import ChatTimeline from '../components/ChatTimeline.vue'
 import Composer from '../components/Composer.vue'
 import Icon from '../components/Icon.vue'
 import LanguageSelect from '../components/LanguageSelect.vue'
+import PwaInstallButton from '../components/PwaInstallButton.vue'
 import RightPanel from '../components/RightPanel.vue'
 import StatusPill from '../components/StatusPill.vue'
 
@@ -266,6 +267,7 @@ function goConsole() {
       </div>
       <div class="spacer" />
       <div class="topbar-actions">
+        <PwaInstallButton />
         <LanguageSelect />
         <button class="btn sm" :title="t('nav.newTask')" @click="openNew"><Icon name="plus" :size="14" /><span class="hide-sm">{{ t('nav.newTask') }}</span></button>
         <button class="icon-btn" :class="{ active: state.notesOpen }" :title="`${t('notes.button')} (Ctrl/⌘ + Alt + N)`" @click="toggleNotes"><Icon name="document" :size="17" /></button>
