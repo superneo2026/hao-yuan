@@ -294,7 +294,9 @@ def _npm_build(web_dir: Path, data_dir: Path) -> None:
         _append_log(data_dir, "未找到 npm，保留现有前端界面")
         return
     _append_log(data_dir, "安装前端依赖")
-    install = _run([npm, "install", "--no-audit", "--no-fund"], cwd=web_dir, timeout=900)
+    install = _run([npm, "ci", "--no-audit", "--no-fund"], cwd=web_dir, timeout=900)
+    if not install["ok"]:
+        install = _run([npm, "install", "--no-audit", "--no-fund"], cwd=web_dir, timeout=900)
     if not install["ok"]:
         raise RuntimeError(f"npm install 失败: {install['err'] or install['out']}")
     _append_log(data_dir, "构建前端")
