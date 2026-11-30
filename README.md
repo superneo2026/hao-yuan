@@ -187,7 +187,7 @@ start.bat
 
 **端口自动顺延**：后端默认 `8030`、前端默认 `8130`；启动时若端口被占用会自动 +1（8031、8032…）直到绑定成功。实际端口写入 `api/data/runtime.json`，启动脚本会读取后直接打开正确地址。也可用环境变量 `HAOYUAN_PORT` / `HAOYUAN_WEB_PORT`（前端）、`HAOYUAN_API_PORT`（前端代理目标）显式指定基准端口。
 
-**多实例部署**：`start.sh` / `start.bat` 默认启用多实例模式（等价于引擎 `serve --multi`）。当 `8030` 上已有豪源在运行时，再次执行 `start.sh` 会自动在下一个空闲端口（`8031`、`8032`…）启动一个**独立实例**：数据写入 `api/data-<端口>`（各自独立的数据库、会话与用户插件），但共享全局配置与模型密钥（`~/.config/haoyuan`）。停止某个附加实例：`python api/haoyuan_engine.py stop --data-dir api/data-8031`；重启主实例：`bash start.sh --restart`（或先 `bash stop.sh` 再 `bash start.sh`）。
+**多实例部署**：`start.sh` / `start.bat` 默认启用多实例模式（等价于引擎 `serve --multi`）。当 `8030` 上已有豪源在运行时，再次执行 `start.sh` 会自动在下一个空闲端口（`8031`、`8032`…）启动一个**独立实例**：数据写入 `api/data-<端口>`（各自独立的数据库、会话与用户插件），但共享全局配置与模型密钥（`~/.config/haoyuan`）。停止某个附加实例：`python api/haoyuan_engine.py stop --data-dir api/data-8031`；重启主实例：`bash start.sh --restart`（或先 `bash stop.sh` 再 `bash start.sh`）。引擎会校验锁持有者是否为真实豪源进程：进程退出或 PID 被系统复用给无关进程时，残留的 `engine.lock` 会被自动回收，无需手动删除；若旧引擎卡住一直不健康，会在下一个端口启动独立实例保证可用，`bash stop.sh` 可清理卡住的旧引擎。
 
 停止：
 

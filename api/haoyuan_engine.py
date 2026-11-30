@@ -396,20 +396,83 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+def _pid_cmdline(pid: int) -> str:
+    if pid <= 0:
+        return ""
+    if IS_WINDOWS:
+        try:
+            result = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            return (result.stdout or "").strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    try:
+        if proc_cmdline.exists():
+            raw = proc_cmdline.read_bytes()
+            return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+    except OSError:
+        pass
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        return (result.stdout or "").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _pid_is_engine(pid: int) -> bool | None:
+    """Best-effort check that ``pid`` is a HaoYuan engine process.
+
+    Returns ``None`` when the platform cannot expose the command line (callers
+    should then treat a live PID as the lock owner to stay conservative).
+    """
+    cmdline = _pid_cmdline(pid).lower()
+    if not cmdline:
+        return None
+    return "haoyuan_engine" in cmdline
+
+
+def _lock_owner_status(path: Path) -> str:
+    """Return ``absent`` / ``live`` / ``stale`` for an engine lock file."""
+    if not path.exists():
+        return "absent"
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        return "stale"
+    if pid <= 0 or not _pid_alive(pid):
+        return "stale"
+    # A live PID that is clearly not a HaoYuan engine is a reused PID: the
+    # lock is stale and must be reclaimed, otherwise startup blocks forever.
+    if _pid_is_engine(pid) is False:
+        return "stale"
+    return "live"
+
+
 def _acquire_lock(path: Path) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
+    for _ in range(3):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.write(fd, str(os.getpid()).encode("ascii"))
             os.close(fd)
             return True
         except FileExistsError:
-            try:
-                pid = int(path.read_text(encoding="utf-8").strip() or "0")
-            except (OSError, ValueError):
-                pid = 0
-            if pid and _pid_alive(pid):
+            if _lock_owner_status(path) == "live":
                 return False
             try:
                 path.unlink()
@@ -426,11 +489,14 @@ def _release_lock(path: Path) -> None:
 
 
 def _lock_is_held(path: Path) -> bool:
+    return _lock_owner_status(path) == "live"
+
+
+def _lock_owner_pid(path: Path) -> int:
     try:
-        pid = int(path.read_text(encoding="utf-8").strip() or "0")
+        return int(path.read_text(encoding="utf-8").strip() or "0")
     except (OSError, ValueError):
-        return False
-    return bool(pid) and _pid_alive(pid)
+        return 0
 
 
 def _kill_pid(pid: int, *, force: bool = True) -> None:
@@ -896,49 +962,17 @@ def _serve_single(args: argparse.Namespace) -> int:
     )
 
 
-def _serve_multi(args: argparse.Namespace) -> int:
-    base_data_dir = _resolve_data_dir(args)
-    runtime_file = _resolve_runtime_file(args, base_data_dir)
-    lock_file = base_data_dir / "engine.lock"
-    host = _base_host(args)
-    base_port = _base_port(args)
-
-    existing = _read_json(runtime_file)
-    existing_host = str(existing.get("host") or host)
-    existing_port = int(existing.get("api_port") or 0)
-    default_running = bool(existing_port) and _is_healthy(existing_host, existing_port)
-
-    # If the primary instance is still booting, give it a moment to become
-    # ready instead of failing on the engine lock.
-    if not default_running and not args.restart and _lock_is_held(lock_file):
-        _log("检测到豪源实例正在启动，等待其就绪 ...")
-        deadline = time.time() + min(120.0, float(args.timeout))
-        while time.time() < deadline:
-            data = _read_json(runtime_file)
-            port = int(data.get("api_port") or 0)
-            if port and _is_healthy(str(data.get("host") or host), port):
-                default_running = True
-                break
-            if not _lock_is_held(lock_file):
-                break
-            time.sleep(1.0)
-
-    if not default_running or bool(args.restart):
-        return _run_serve(
-            args,
-            data_dir=base_data_dir,
-            runtime_file=runtime_file,
-            lock_file=lock_file,
-            host=host,
-            port_base=base_port,
-            restart=bool(args.restart),
-            strict_port=bool(getattr(args, "strict_port", False)),
-        )
-
+def _start_additional_instance(
+    args: argparse.Namespace,
+    *,
+    host: str,
+    base_port: int,
+    base_data_dir: Path,
+) -> int:
     port, data_dir, instance_runtime, instance_lock = _allocate_additional_instance(
         host, base_port, base_data_dir
     )
-    _log(f"检测到已有豪源实例，启动附加实例：端口 {port}，数据目录 {data_dir}")
+    _log(f"启动独立附加实例：端口 {port}，数据目录 {data_dir}")
     try:
         return _run_serve(
             args,
@@ -953,6 +987,82 @@ def _serve_multi(args: argparse.Namespace) -> int:
         )
     finally:
         _release_lock(instance_lock)
+
+
+def _serve_multi(args: argparse.Namespace) -> int:
+    base_data_dir = _resolve_data_dir(args)
+    runtime_file = _resolve_runtime_file(args, base_data_dir)
+    lock_file = base_data_dir / "engine.lock"
+    host = _base_host(args)
+    base_port = _base_port(args)
+
+    def primary_health() -> int:
+        data = _read_json(runtime_file)
+        port = int(data.get("api_port") or 0)
+        if port and _is_healthy(str(data.get("host") or host), port):
+            return port
+        return 0
+
+    default_running = bool(primary_health())
+
+    if bool(args.restart):
+        return _run_serve(
+            args,
+            data_dir=base_data_dir,
+            runtime_file=runtime_file,
+            lock_file=lock_file,
+            host=host,
+            port_base=base_port,
+            restart=True,
+            strict_port=bool(getattr(args, "strict_port", False)),
+        )
+
+    if default_running:
+        return _start_additional_instance(
+            args, host=host, base_port=base_port, base_data_dir=base_data_dir
+        )
+
+    # Primary is not healthy. If an engine holds the lock it is still booting:
+    # wait for it, then reuse it instead of spawning a duplicate.
+    if _lock_is_held(lock_file):
+        _log("检测到豪源实例正在启动，等待其就绪 ...")
+        deadline = time.time() + min(120.0, float(args.timeout))
+        while time.time() < deadline:
+            port = primary_health()
+            if port:
+                data = _read_json(runtime_file)
+                url = f"http://{_health_host(str(data.get('host') or host))}:{port}"
+                _log(f"豪源已就绪: {url}")
+                _print_ready({**data, "ready": True, "url": url})
+                if args.open:
+                    _open_url(url)
+                return 0
+            if not _lock_is_held(lock_file):
+                break
+            time.sleep(1.0)
+        if _lock_is_held(lock_file):
+            # A live engine still holds the lock but never became healthy. Keep
+            # the base port reserved for it and start an isolated instance so the
+            # user still gets a working service.
+            pid = _lock_owner_pid(lock_file)
+            _warn(
+                f"已有豪源引擎（PID {pid}）长时间未就绪，改为启动独立附加实例。"
+                "如需清理旧实例可运行 bash stop.sh。"
+            )
+            return _start_additional_instance(
+                args, host=host, base_port=base_port + 1, base_data_dir=base_data_dir
+            )
+
+    return _run_serve(
+        args,
+        data_dir=base_data_dir,
+        runtime_file=runtime_file,
+        lock_file=lock_file,
+        host=host,
+        port_base=base_port,
+        restart=False,
+        strict_port=bool(getattr(args, "strict_port", False)),
+    )
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -1008,6 +1118,16 @@ def cmd_stop(args: argparse.Namespace) -> int:
                 pids.add(pid)
     if port:
         pids.update(_pids_on_port(port))
+    # A stuck engine can hold the lock without ever writing a ready runtime;
+    # include the live lock owner so `stop` reliably recovers that state.
+    lock_candidates = [data_dir / "engine.lock"]
+    if port:
+        lock_candidates.append(_instance_data_dir(data_dir, port) / "engine.lock")
+    for lock_path in lock_candidates:
+        if _lock_owner_status(lock_path) == "live":
+            owner = _lock_owner_pid(lock_path)
+            if owner > 0:
+                pids.add(owner)
     for pid in sorted(pids):
         _kill_pid(pid)
     try:

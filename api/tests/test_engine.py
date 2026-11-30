@@ -72,7 +72,8 @@ def test_runtime_file_env_override(monkeypatch, tmp_path):
     assert engine._resolve_runtime_file(_args(), tmp_path) == target.resolve()
 
 
-def test_acquire_lock_rejects_live_owner(tmp_path):
+def test_acquire_lock_rejects_live_engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "_pid_is_engine", lambda pid: True)
     lock = tmp_path / "engine.lock"
     assert engine._acquire_lock(lock)
     try:
@@ -80,6 +81,31 @@ def test_acquire_lock_rejects_live_owner(tmp_path):
     finally:
         engine._release_lock(lock)
     assert engine._acquire_lock(lock)
+    engine._release_lock(lock)
+
+
+def test_acquire_lock_reclaims_reused_pid(tmp_path, monkeypatch):
+    # A live PID that is not a HaoYuan engine means a stale lock (PID reused).
+    monkeypatch.setattr(engine, "_pid_is_engine", lambda pid: False)
+    lock = tmp_path / "engine.lock"
+    lock.write_text(str(os.getpid()), encoding="utf-8")
+    try:
+        assert engine._acquire_lock(lock)
+    finally:
+        engine._release_lock(lock)
+
+
+def test_lock_owner_status(tmp_path, monkeypatch):
+    lock = tmp_path / "engine.lock"
+    assert engine._lock_owner_status(lock) == "absent"
+    monkeypatch.setattr(engine, "_pid_is_engine", lambda pid: True)
+    engine._acquire_lock(lock)
+    try:
+        assert engine._lock_owner_status(lock) == "live"
+    finally:
+        engine._release_lock(lock)
+    lock.write_text("999999999", encoding="utf-8")
+    assert engine._lock_owner_status(lock) == "stale"
     engine._release_lock(lock)
 
 
@@ -111,7 +137,8 @@ def test_instance_data_dir_is_sibling_named_by_port(tmp_path):
     assert engine._instance_data_dir(base, 8031) == tmp_path / "data-8031"
 
 
-def test_lock_is_held_tracks_live_owner(tmp_path):
+def test_lock_is_held_tracks_live_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "_pid_is_engine", lambda pid: True)
     lock = tmp_path / "engine.lock"
     assert not engine._lock_is_held(lock)
     assert engine._acquire_lock(lock)
@@ -141,6 +168,7 @@ def test_allocate_additional_instance_isolated_and_increments(tmp_path, monkeypa
 def test_allocate_additional_instance_skips_occupied_and_reserved(tmp_path, monkeypatch):
     occupied = {18030}
     monkeypatch.setattr(engine, "_port_in_use", lambda host, port: port in occupied)
+    monkeypatch.setattr(engine, "_pid_is_engine", lambda pid: True)
     base_data = tmp_path / "data"
     first_port, _, _, first_lock = engine._allocate_additional_instance(
         "127.0.0.1", 18030, base_data
