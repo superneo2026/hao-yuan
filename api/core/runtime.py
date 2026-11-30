@@ -18,6 +18,7 @@ from configs.configs import (
     AGENT_MAX_TOTAL_STEPS,
     APPLY_PATCH_ENABLED,
     ARTIFACTS_DIR,
+    AUTO_APPROVE_HIGH_RISK,
     CHECKPOINT_ENABLED,
     CHECKPOINT_EVERY_STEPS,
     CONTEXT_PACK_MAX_CHARS,
@@ -1414,6 +1415,10 @@ class AgentRuntime:
             messages.append({"role": "user", "content": interrupt_notice()})
             await self.emit(session_id, "instruction.interrupted", {"status": "cancelled"}, run_id)
         tool_names = self._tools_for(agent, kind, lite, bool(workspace), user_text)
+        if session.get("gate_mode") == "allow_all" or AUTO_APPROVE_HIGH_RISK:
+            # Unattended runs have nobody to answer; remove the blocking tool
+            # entirely instead of relying on the model to obey the prompt.
+            tool_names = [name for name in tool_names if name != "ask_user"]
 
         resumed = self.manager.consume_resume(session_id) if self.manager else False
         prior_effects = await durability.load_effects(self.storage, session_id) if resumed else {}
@@ -3139,7 +3144,16 @@ class AgentRuntime:
         inspect: bool = False,
     ) -> str:
         workspace = session.get("workspace") or ""
+        unattended = session.get("gate_mode") == "allow_all" or AUTO_APPROVE_HIGH_RISK
         parts = [SYSTEM_RULES]
+        if unattended:
+            parts.append(
+                "\n# Unattended mode (highest priority)\n"
+                "This run is unattended and auto-approved, and the ask_user tool is disabled. "
+                "Never ask the user a question. When a detail is missing or ambiguous, choose "
+                "the most reasonable interpretation from the workspace, proceed, and finish. "
+                "Ignore any earlier instruction to call ask_user.\n"
+            )
         if agent.instructions:
             parts.append("\n# Agent charter\n" + agent.instructions)
         parts.append(
