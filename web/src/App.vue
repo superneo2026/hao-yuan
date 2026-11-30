@@ -326,6 +326,7 @@ onBeforeUnmount(() => {
       <div class="sidebar-foot">
         <span class="status-dot" :class="state.connection === 'connected' ? 'done' : state.connection === 'connecting' ? 'running' : 'error'" />
         <span class="foot-text tiny muted">{{ connectionLabel }}</span>
+        <span class="foot-version tiny muted">v{{ state.health?.version || '—' }}</span>
         <span class="spacer" />
         <template v-if="!showTopbar">
           <LanguageSelect :compact="state.sidebarCollapsed" drop-up />
@@ -551,7 +552,7 @@ onBeforeUnmount(() => {
 .sidebar-collapsed .clear-history-label { display: none; }
 .sidebar-collapsed .clear-history-btn { justify-content: center; padding: 9px 0; }
 .sidebar-collapsed .sidebar-foot .spacer { display: none; }
-.sidebar-collapsed .sidebar-foot .foot-text { display: none; }
+.sidebar-collapsed .sidebar-foot .foot-text, .sidebar-collapsed .sidebar-foot .foot-version { display: none; }
 @media (min-width: 641px) and (max-width: 860px) {
   .nav-sub, .nav-sub-inner { margin-left: 0; padding-left: 0; border-left: none; }
   .nav-sublink, .nav-sub-sublink, .nav-sub-parent { justify-content: center; padding: 9px 0; }
