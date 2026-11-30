@@ -1122,14 +1122,39 @@ export async function answerQuestion(answer) {
 
 export async function approveCurrent(approved, reason = '') {
   const approval = activeApproval.value
-  if (!approval) return
+  if (!approval) return false
+  const approvalId = approval.approval_id
+  const sessionId = approval.session_id || state.currentId
   try {
-    await api.resolveApproval(approval.approval_id, approved, reason)
-    state.live.approvals = state.live.approvals.filter((item) => item.approval_id !== approval.approval_id)
-    if (state.session) state.session.pending = null
+    await api.resolveApproval(approvalId, approved, reason)
   } catch (error) {
-    toast(error.message, 'bad')
+    // A 409 means another tab/device already answered. Do not keep a dead card
+    // on screen; reconcile with the server instead of surfacing an error.
+    if (error.code !== 409) {
+      toast(error.message, 'bad')
+      return false
+    }
   }
+  state.live.approvals = state.live.approvals.filter((item) => item.approval_id !== approvalId)
+  if (state.session && (!sessionId || state.session.id === sessionId)) {
+    // Unlock the composer immediately; the server flips to running right after
+    // the future resolves and then streams the continuation.
+    state.session = { ...state.session, pending: null, status: 'running' }
+    updateSessionInList({ id: state.session.id, status: 'running', pending: null })
+  }
+  if (sessionId && state.currentId === sessionId) {
+    // Mobile browsers suspend the SSE connection while the phone is locked or
+    // the tab is backgrounded; if it was dropped while waiting, resolving the
+    // approval alone would never paint the next step. Re-open the stream from
+    // the last delivered event so the continuation is replayed, then refresh as
+    // a fallback for the case where the run was restarted server-side.
+    startSessionStream(sessionId, state.session?.last_event_id || 0)
+    scheduleRefresh()
+    setTimeout(() => {
+      if (state.currentId === sessionId) refreshCurrent()
+    }, 1200)
+  }
+  return true
 }
 
 export async function hideSession(id) {

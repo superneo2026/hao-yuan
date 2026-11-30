@@ -49,20 +49,30 @@ async function answer(value) {
   }
 }
 
+async function decide(approved) {
+  if (submitting.value) return
+  submitting.value = true
+  try {
+    await approveCurrent(approved, approved ? '' : 'rejected from UI')
+  } finally {
+    submitting.value = false
+  }
+}
+
 function skipQuestion() {
   answer(t('approval.skipAnswer', {}, '用户跳过，请按最佳判断继续。'))
 }
 
 function onKey(event) {
-  if (!approval.value || isQuestion.value) return
+  if (!approval.value || isQuestion.value || submitting.value) return
   const tag = (event.target?.tagName || '').toLowerCase()
   if (tag === 'input' || tag === 'textarea' || event.target?.isContentEditable) return
   if (event.key.toLowerCase() === 'a') {
     event.preventDefault()
-    approveCurrent(true)
+    decide(true)
   } else if (event.key.toLowerCase() === 'r') {
     event.preventDefault()
-    approveCurrent(false, 'rejected by keyboard')
+    decide(false)
   }
 }
 
@@ -130,8 +140,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <div v-else class="approval-foot">
       <span class="tiny faint"><span class="kbd">A</span> {{ t('approval.shortApprove') }} · <span class="kbd">R</span> {{ t('approval.shortReject') }}</span>
       <span class="spacer" />
-      <button class="btn" @click="approveCurrent(false, 'rejected from UI')"><Icon name="x" :size="14" /> {{ t('approval.reject') }}</button>
-      <button class="btn primary" @click="approveCurrent(true)"><Icon name="check" :size="14" /> {{ t('approval.approve') }}</button>
+      <button class="btn" :disabled="submitting" @click="decide(false)"><Icon name="x" :size="14" /> {{ t('approval.reject') }}</button>
+      <button class="btn primary" :disabled="submitting" @click="decide(true)"><Icon name="check" :size="14" /> {{ submitting ? t('approval.resolving', {}, '正在继续…') : t('approval.approve') }}</button>
     </div>
   </div>
 </template>
@@ -197,4 +207,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 .question-input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent); }
 .question-input:disabled { opacity: .6; }
+
+@media (max-width: 720px) {
+  .approval-card { margin: 0 12px 10px; border-radius: 13px; }
+  .approval-head { padding: 11px 12px; gap: 9px; flex-wrap: wrap; }
+  .approval-copy { min-width: 0; }
+  .approval-copy b { font-size: 13px; }
+  .approval-copy span { font-size: 11.5px; }
+  .approval-head .badge { margin-left: auto; }
+  .approval-body { padding: 0 12px 10px; }
+  .diff-preview { max-height: 42vh; padding: 9px 10px; font-size: 11px; }
+  .approval-foot, .question-foot { flex-wrap: wrap; padding: 10px 12px; gap: 8px; }
+  .approval-foot .tiny, .question-foot .spacer { display: none; }
+  .question-options { flex-direction: column; }
+  .question-option { width: 100%; white-space: normal; text-align: left; }
+  .question-input { order: -1; flex: 1 1 100%; min-width: 0; }
+  .approval-foot .btn, .question-foot .btn { flex: 1 1 auto; justify-content: center; min-height: 38px; }
+}
+@media (max-width: 420px) {
+  .approval-card { margin: 0 8px 8px; }
+  .approval-icon { width: 30px; height: 30px; flex-basis: 30px; }
+  .question-text { font-size: 13px; }
+}
 </style>

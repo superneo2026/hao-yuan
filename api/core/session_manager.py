@@ -187,6 +187,14 @@ class SessionManager:
         )
         for row in rows:
             session_id = row["id"]
+            # In-memory approval futures die with the process. Clear their rows
+            # so the UI does not keep showing a card whose answer can no longer
+            # resume the (now re-created) run.
+            for approval in await self.storage.list_approvals(status="pending", session_id=session_id):
+                await self.storage.resolve_approval(
+                    approval["id"], False, "service restarted", "system"
+                )
+            self.pending.pop(session_id, None)
             if row["status"] == "queued":
                 self.enqueue(session_id)
                 continue

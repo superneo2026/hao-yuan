@@ -7,6 +7,7 @@ from core.runtime import (
     detect_kind,
     is_casual_chat,
     is_data_query,
+    is_information_request,
     is_question,
     is_smalltalk,
     needs_write,
@@ -189,3 +190,60 @@ def test_casual_prompt_skips_workspace_memory(tmp_path):
     assert "WORKSPACE MEMORY" not in prompt
     assert "Current plan" not in prompt
 
+
+
+def test_inspection_questions_are_read_only():
+    for text in (
+        "当前服务器有什么站点",
+        "服务器现在什么情况",
+        "看一下服务器状态",
+        "帮我看看 nginx 配置",
+        "检查一下磁盘占用",
+        "分析一下为什么训练失败",
+        "介绍一下这个仓库的架构",
+        "跑一下测试看看结果",
+        "看看日志有没有报错",
+        "不要修改代码，我只是问一下",
+        "不要修改，只分析服务器情况",
+    ):
+        assert is_information_request(text), text
+        assert not needs_write(text, False, "dev", True), text
+
+
+def test_explicit_change_wins_over_inspection():
+    for text in (
+        "修复服务器上的 nginx 配置",
+        "在服务器上创建一个页面",
+        "分析这个项目并写一份报告",
+        "查看并修复登录 bug",
+        "看看代码然后改一下",
+        "把日志清理一下",
+    ):
+        assert not is_information_request(text), text
+        assert needs_write(text, False, "dev", True), text
+
+
+def test_inspection_prompt_forbids_writes():
+    runtime = AgentRuntime.__new__(AgentRuntime)
+    prompt = runtime._system_prompt(
+        {"workspace": "/tmp/repo", "plan": ""},
+        _DummyAgent(),
+        "dev",
+        "mock",
+        "mock-deterministic",
+        "dev",
+        False,
+        False,
+        [],
+        "",
+        "",
+        False,
+        "",
+        "",
+        False,
+        False,
+        True,
+    )
+    assert "Read-only inspection mode" in prompt
+    assert "Coding protocol" not in prompt
+    assert "never call ask_user" in prompt

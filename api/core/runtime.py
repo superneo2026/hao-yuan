@@ -310,6 +310,7 @@ SYSTEM_RULES = """You are HaoYuan (豪源), an autonomous AI coding agent. You w
 
 # Operating rules
 - Work autonomously. Do not ask for permission for read-only actions. For writes or commands, the system shows a preview and asks the user.
+- Judge intent the way a careful human would. If the user is asking, inspecting, explaining, reviewing, diagnosing or just trying to understand (server status, what a system does, why something fails), gather evidence with read-only tools, answer, and stop. Do not invent a code change, do not write files, and do not ask what to modify.
 - Locate before editing: use search_symbol, grep, read_range, then apply the smallest possible patch.
 - Inspect files with the dedicated tools (read_file/read_range/grep/glob/list_dir/search_symbol), not with shell cat/grep/find/head: they are faster, stay inside the workspace, and return cleaner context. Use run_shell mainly for builds, tests, git and commands that have no dedicated tool, and avoid scanning large binaries or sleeping to poll.
 - Prefer apply_patch / edit_file / multi_edit over write_file. Never rewrite a whole file for a small change.
@@ -330,11 +331,12 @@ SYSTEM_RULES = """You are HaoYuan (豪源), an autonomous AI coding agent. You w
 - Never fabricate results. If something cannot be verified, say exactly what is unverified and why.
 - Answer in the user's language. Be concise and outcome-oriented.
 - If the user only greets you or makes casual conversation, reply naturally and do not inspect the workspace, call tools, or start a task.
+- Before modifying anything, confirm the user actually asked for a change. A request to look, check, explain, summarize or understand is read-only: answer it and do not edit files.
 - Do not run destructive commands, do not push to git, and do not touch files outside the workspace.
 - When the user points at an existing file/page as the format or style source, treat it as a hard reference: call reference_digest, then reuse its palette, typography, layout width, breakpoints, components and interactions. Do not substitute a different built-in template. If a file path is given, never assume you already know its contents from memory.
 - Preserve the existing artifact unless the user explicitly asks for a redesign. When a target file already exists, edit it in place and keep its markup, CSS, layout system, section order and naming exactly as they are except for the diff the request requires. Never re-theme, restructure, renumber or "polish" on your own initiative; style/format changes require an explicit user request.
 - Deliver only what was asked. Do not add unrequested sections, scaffolding, commentary, checklists, FAQs, interview prep or meta-analysis. For outward-facing documents (resume/CV, cover letter, proposal, report), match the stated audience and keep internal notes, job-description mapping and Q&A material out unless the user explicitly asks for them. For analytical or evaluation deliverables (feasibility study, audit, benchmark report), completeness is part of the request: include assumptions, risks, alternatives, acceptance gates and a summary, but no off-topic padding.
-- When a decision, missing detail, or risk check blocks safe progress mid-task, call ask_user with one clear question and 2-4 short options instead of ending your turn. Execution pauses, the user answers, and you continue the same task with that answer. Do not ask for confirmation you do not need.
+- When a decision, missing detail, or risk check blocks safe progress mid-task, call ask_user with one clear question and 2-4 short options instead of ending your turn. Execution pauses, the user answers, and you continue the same task with that answer. Do not ask for confirmation you do not need, and never use ask_user to fish for a task during a read-only/informational request.
 
 # Mid-task additions
 The user may send new requirements while you are still working. Treat them as parallel workstreams:
@@ -507,6 +509,62 @@ _READ_ONLY_HINTS_EN = re.compile(
 # never count as intent.
 _PATH_TOKEN_RE = re.compile(r"[^\s\"'<>|，。；、）】]*[\\/][^\s\"'<>|，。；、）】]*")
 
+# Strong, explicit change intent. If any of these appear, the user is asking for
+# a modification even when the sentence also mentions "看看/分析/服务器".
+_MUTATION_INTENT_RE = re.compile(
+    r"修复|修好|修一下|调试|定位问题|解决|"
+    r"创建|新建|新增|添加|增加|加上|补上|写入|写个|写一个|写一下|写一份|写一篇|写进|写成|编写|"
+    r"修改|改成|改一下|改下|改动|调整|替换|换成|更新|升级|重构|实现|开发|制作|做个|做一个|生成|设计|"
+    r"删除|删掉|移除|去掉|清理|清除|重命名|移动|复制|"
+    r"安装|部署|配置一下|设置一下|启动|停止|重启|迁移|回滚|提交|推送|合并|拉取|"
+    r"\b(?:fix|create|write|add|implement|refactor|update|modify|delete|remove|rename|move|copy|"
+    r"generate|build|deploy|install|configure|migrate|upgrade|change|adjust|replace|edit|patch|save|export)\b",
+    re.I,
+)
+# Read/understand/observe verbs and question shapes. These dominate a noun such
+# as "配置" (which can be an object being inspected, not an action).
+_READ_INTENT_RE = re.compile(
+    r"了解|知道|告诉我|介绍|说明|解释|讲一下|讲讲|说说|"
+    r"什么|哪些|哪个|哪里|多少|是否|有没有|怎么样|如何|为什么|为啥|"
+    r"情况|状态|清单|列表|详情|概况|结构|架构|原理|用法|区别|"
+    r"看看|看一下|看一看|查看|查询|检查|排查|确认|分析|审查|评审|评估|诊断|"
+    r"列出|列举|搜索|查找|读取|打开|跑一下|运行一下|执行一下|"
+    r"跑.{0,4}测试|运行.{0,4}测试|执行.{0,4}测试|测试.{0,2}一下|"
+    r"\b(?:status|list|show|check|inspect|explain|describe|overview|what|which|how|why|any|review|analy[sz]e)\b",
+    re.I,
+)
+# Subject nouns that make an otherwise short sentence an information request.
+_INFO_SUBJECT_RE = re.compile(
+    r"服务器|主机|系统|站点|网站|服务|进程|端口|磁盘|内存|cpu|负载|日志|配置|环境|证书|域名|"
+    r"项目|仓库|代码|文件|目录|模块|依赖|版本|"
+    r"\b(?:server|host|system|site|service|process|port|disk|memory|cpu|load|log|config|"
+    r"environment|certificate|domain|project|repo|code|file|directory|module|dependency|version)\b",
+    re.I,
+)
+
+
+def is_information_request(text: str) -> bool:
+    """True when the user wants to learn/inspect something, not change it.
+
+    This is the human-intent distinction the agent kept missing: "服务器有什么
+    站点", "看看日志", "分析一下为什么失败" are read-only questions, while
+    "修复服务器配置", "生成报告", "看看并修掉这个 bug" are change requests.
+    Explicit change verbs win, unless the sentence only contains a read verb and
+    a noun that happens to double as an action ("查看服务器配置").
+    """
+    value = _PATH_TOKEN_RE.sub(" ", text or "").strip()
+    if not value or is_data_query(value):
+        return False
+    if is_smalltalk(value) or is_question(value):
+        return True
+    read = bool(_READ_INTENT_RE.search(value))
+    change = bool(_MUTATION_INTENT_RE.search(_NEGATION_RE.sub("", value)))
+    if change:
+        return False
+    if read:
+        return True
+    return bool(_INFO_SUBJECT_RE.search(value))
+
 
 def read_only_requested(text: str) -> bool:
     value = _PATH_TOKEN_RE.sub(" ", text or "")
@@ -524,6 +582,11 @@ def needs_write(text: str, qa: bool, kind: str, workspace: bool) -> bool:
         return True
     # A pure data/compute question is research, not a code change.
     if is_data_query(text):
+        return False
+    # Inspecting/understanding the server, repo or logs is read-only even though
+    # it may need shell/file reads. Without this, the write gate kept nudging the
+    # model to invent a code change after it had already answered the question.
+    if is_information_request(text):
         return False
     return not read_only_requested(text)
 
@@ -1027,15 +1090,16 @@ class AgentRuntime:
         # A data/compute question is answered by using tools, so it must not take
         # the "question mode" path that discourages a task loop.
         qa = False if builder_session else (is_question(text) and not is_data_query(text))
+        inspect = False if builder_session else (is_information_request(text) and not is_data_query(text))
         audit = False if builder_session else needs_spec_audit(text, level, bool(session.get("workspace")), requested, qa)
         write_required = True if builder_session else (
             level != "simple" and needs_write(text, qa, requested, bool(session.get("workspace")))
         )
-        thinking = self._thinking(session, provider, lite, level, qa or casual)
+        thinking = self._thinking(session, provider, lite, level, qa or casual or inspect)
         run = await self.storage.create_run(session_id, provider, model, text)
         run_id = run["id"]
 
-        matched, skill_how = ([], "no skills") if (qa or casual) and not session.get("skills") else self.skills.match(
+        matched, skill_how = ([], "no skills") if (qa or casual or inspect) and not session.get("skills") else self.skills.match(
             requested, text, self._selected_skills(session)
         )
         matched = relevant_skills(matched, text)
@@ -1055,6 +1119,7 @@ class AgentRuntime:
                 "kind": requested,
                 "agent": agent.name,
                 "qa": qa,
+                "inspect": inspect,
                 "casual": casual,
                 "strict": strict,
             },
@@ -1081,6 +1146,7 @@ class AgentRuntime:
                 write_required,
                 casual,
                 strict,
+                inspect,
             )
             await self._ensure_task_summary(session_id, run_id, session, state)
         except asyncio.CancelledError:
@@ -1255,6 +1321,7 @@ class AgentRuntime:
         write_required: bool = False,
         casual: bool = False,
         strict: bool = False,
+        inspect: bool = False,
     ) -> dict[str, Any]:
         session_id = session["id"]
         workspace = session.get("workspace") or ""
@@ -1267,7 +1334,7 @@ class AgentRuntime:
         repo_map_text = ""
         context_pack_text = ""
         broad_root = _is_broad_root(workspace)
-        if REPO_MAP_ENABLED and workspace and not broad_root and kind in ("dev", "coding") and not lite and not qa:
+        if REPO_MAP_ENABLED and workspace and not broad_root and kind in ("dev", "coding") and not lite and not qa and not inspect:
             try:
                 repo_map_text = await asyncio.to_thread(repoindex.repo_map, workspace, None, user_text)
             except Exception:
@@ -1280,7 +1347,7 @@ class AgentRuntime:
                 context_pack_text = ""
         reference_text = ""
         reference_paths: list[str] = []
-        if workspace and not casual and not qa:
+        if workspace and not casual and not qa and not inspect:
             try:
                 reference_paths = reference.resolve_reference_paths(workspace, user_text)
                 blocks = [reference.digest(rel, 14000) for rel in reference_paths[:2]]
@@ -1311,6 +1378,7 @@ class AgentRuntime:
             reference_text,
             research=bool(_RESEARCH_HINTS.search(user_text)),
             doc_mode=doc_mode,
+            inspect=inspect,
         )
         contract = budget_contract(user_text)
         if contract:
@@ -3051,6 +3119,7 @@ class AgentRuntime:
         reference_text: str = "",
         research: bool = False,
         doc_mode: bool = False,
+        inspect: bool = False,
     ) -> str:
         workspace = session.get("workspace") or ""
         parts = [SYSTEM_RULES]
@@ -3076,6 +3145,17 @@ class AgentRuntime:
                 "\n# Question mode\nThe user is asking a question, not requesting execution. Answer clearly without starting a task loop. "
                 "If the question is about this machine's OS, CPU, memory, disk or uptime, use system_info or the live host information below.\n"
             )
+        if inspect:
+            parts.append(
+                "\n# Read-only inspection mode\n"
+                "The user wants information or understanding, not a change. Gather evidence with read-only tools "
+                "(system_info, list_dir, read_file/read_range, grep/glob, search_symbol, web_fetch) and read-only "
+                "shell commands such as ls, df, free, ps, systemctl status, nginx -t or curl. "
+                "Answer the question directly and stop when the evidence is enough. "
+                "Do not create, edit, delete or rename files and do not run commands that mutate state. "
+                "Do not invent a code change, do not propose unrequested modifications, and never call ask_user to ask what to change. "
+                "Only switch to a write task if the user explicitly asks for one in their next message.\n"
+            )
         if casual:
             parts.append(
                 "\n# Conversation mode\nThis is casual conversation or a general question, not a workspace task. "
@@ -3092,7 +3172,7 @@ class AgentRuntime:
             )
         if doc_mode:
             parts.append("\n" + DOCUMENT_RULES)
-        if kind in ("dev", "coding") and workspace and not qa:
+        if kind in ("dev", "coding") and workspace and not qa and not inspect:
             if not doc_mode:
                 parts.append(
                     "\n# Coding protocol\n"
@@ -3107,7 +3187,7 @@ class AgentRuntime:
                 "- If the task ships a checker or test entry (e.g. /app/check_*.py, /app/tests, run-tests.sh, *_test.py, pytest), run it and keep iterating until it passes before you finish.\n"
                 "- Produce every deliverable at the exact path/format the task names; re-read the requirement before writing the final file.\n"
                 "- Numeric deliverables: re-read the requested precision and units; write full precision by default and confirm the value with a second method or an independent calculation before finishing.\n"
-                "- You are running unattended: never ask the user questions. If something is ambiguous, choose the most literal reading and proceed.\n"
+                "- For an explicit deliverable task you are running unattended: do not ask the user to confirm the deliverable; if a detail is ambiguous, take the most literal reading and proceed.\n"
                 "- Do not end the turn with a plan or an apology: end only after the artifacts exist and (if available) the checker passes.\n"
             )
             if lite:
@@ -3140,20 +3220,21 @@ class AgentRuntime:
                 + reference_text
             )
         if not casual:
-            if context_pack_text:
-                parts.append(
-                    "\n\n# Preloaded relevant source (current at task start)\n"
-                    "These files are already in context. Do not re-read them in full; use read_range only for a "
-                    "specific area you still need, or after you have edited the file.\n\n"
-                    + context_pack_text
-                )
-            if repo_map_text:
-                parts.append("\n\n# Repository map (paths and key symbols)\n" + repo_map_text)
-            project_memory = self._read_project_memory(workspace)
-            if project_memory:
-                parts.append("\n\n# Project memory (PROJECT.md / AGENTS.md)\n" + project_memory)
+            if not inspect:
+                if context_pack_text:
+                    parts.append(
+                        "\n\n# Preloaded relevant source (current at task start)\n"
+                        "These files are already in context. Do not re-read them in full; use read_range only for a "
+                        "specific area you still need, or after you have edited the file.\n\n"
+                        + context_pack_text
+                    )
+                if repo_map_text:
+                    parts.append("\n\n# Repository map (paths and key symbols)\n" + repo_map_text)
+                project_memory = self._read_project_memory(workspace)
+                if project_memory:
+                    parts.append("\n\n# Project memory (PROJECT.md / AGENTS.md)\n" + project_memory)
             plan = self._plan_text(session)
-            if plan:
+            if plan and not inspect:
                 parts.append("\n\n# Current plan\n" + plan)
         return "\n".join(parts)
 

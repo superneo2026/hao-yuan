@@ -149,6 +149,24 @@ def test_vague_message_does_not_force_write(client, tmp_path):
     assert route["payload"]["agent"] == "general"
 
 
+def test_server_inspection_question_does_not_force_write(client, tmp_path):
+    workspace = tmp_path / "inspect"
+    workspace.mkdir()
+    session = client.post(
+        "/api/sessions",
+        json={"kind": "coding", "title": "inspect server", "workspace": str(workspace)},
+    ).json()["data"]
+    client.post(f"/api/sessions/{session['id']}/messages", json={"content": "当前服务器有什么站点"})
+    final = wait_status(client, session["id"])
+    assert final["status"] == "done", final.get("error")
+    events = client.get(f"/api/sessions/{session['id']}/events").json()["data"]
+    types = [event["type"] for event in events]
+    assert "write.nudge" not in types
+    route = next(event for event in events if event["type"] == "route")
+    assert route["payload"]["inspect"] is True
+    assert route["payload"]["agent"] != "general"
+
+
 def test_coding_write_with_auto_gate(client, tmp_path):
     workspace = tmp_path / "repo"
     workspace.mkdir()
