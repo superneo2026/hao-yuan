@@ -881,6 +881,8 @@ def _run_serve(
             "data_dir": str(data_dir),
             "runtime_file": str(runtime_file),
             "web_dist": str(web_dist),
+            "venv": str(runtime_info.get("venv") or ""),
+            "parent_pid": int(getattr(args, "parent_pid", 0) or 0),
             "started_at": _now(),
             "runtime": runtime_info,
         }
@@ -921,6 +923,8 @@ def _run_serve(
             web_dist=web_dist,
             server_pid=proc.pid,
         )
+        payload["venv"] = str(runtime_info.get("venv") or "")
+        payload["parent_pid"] = int(getattr(args, "parent_pid", 0) or 0)
         _write_json(runtime_file, payload)
         _log(f"豪源已启动: {payload['url']}")
         _print_ready(payload)
@@ -1065,9 +1069,39 @@ def _serve_multi(args: argparse.Namespace) -> int:
     )
 
 
+def _maybe_reexec_updated(args: argparse.Namespace) -> None:
+    """Run a previously staged engine (desktop / VS Code archive updates)."""
+    if os.getenv("HAOYUAN_UPDATED_ENGINE", "").strip() == "1":
+        return
+    try:
+        data_dir = _resolve_data_dir(args)
+    except Exception:
+        return
+    try:
+        spec = json.loads((data_dir / "updates" / "active.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    engine = Path(str(spec.get("engine") or "")).expanduser()
+    if not engine.is_file():
+        return
+    try:
+        if engine.resolve() == Path(__file__).resolve():
+            return
+    except OSError:
+        return
+    env = os.environ.copy()
+    env["HAOYUAN_UPDATED_ENGINE"] = "1"
+    web_dist = Path(str(spec.get("web_dist") or "")).expanduser()
+    if web_dist.is_dir():
+        env["HAOYUAN_WEB_DIST_DIR"] = str(web_dist)
+    _log(f"使用已更新的引擎: {engine}")
+    os.execve(sys.executable, [sys.executable, str(engine), *sys.argv[1:]], env)
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     global JSON_MODE
     JSON_MODE = bool(args.json)
+    _maybe_reexec_updated(args)
     if getattr(args, "multi", False):
         return _serve_multi(args)
     return _serve_single(args)
@@ -1252,6 +1286,43 @@ def cmd_version(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    """Check Gitee and optionally pull/build/restart. Used by CLI and clients."""
+    from core import updater
+
+    data_dir = _resolve_data_dir(args)
+    result = updater.check_update()
+    available = bool(result.get("available"))
+    current = result.get("current") or {}
+    latest = result.get("latest") or {}
+    if getattr(args, "check", False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if available else 3
+    if not available:
+        _log(f"当前已是最新版本 v{current.get('version') or package_version()}")
+        return 0
+    _log(
+        f"发现新版本: v{current.get('version') or package_version()} -> "
+        f"v{latest.get('version') or '?'}（{latest.get('commit', '')[:8]}）"
+    )
+    if not getattr(args, "yes", False):
+        try:
+            answer = input("是否现在更新？[y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes", "是"):
+            _log("已取消更新。")
+            return 0
+    state = updater.apply_update(data_dir)
+    for line in state.get("logs") or []:
+        _log(line)
+    if state.get("status") == "error":
+        _warn(state.get("error") or state.get("message") or "更新失败")
+        return 1
+    _log(state.get("message") or "更新完成")
+    return 0
+
+
 def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--host", default=os.getenv("HAOYUAN_HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int, default=None)
@@ -1303,6 +1374,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     version = sub.add_parser("version", help="显示版本")
     _add_common(version)
+
+    update = sub.add_parser("update", help="检查/安装 Gitee 最新版本")
+    _add_common(update)
+    update.add_argument("--check", action="store_true", help="只检查不更新")
+    update.add_argument("--yes", "-y", action="store_true", help="跳过确认")
 
     return parser
 

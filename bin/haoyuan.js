@@ -968,6 +968,41 @@ async function chat(options = {}) {
         openBrowser(`http://127.0.0.1:${port}/#/s/${state.sessionId}`);
         return prompt();
       }
+      if (cmd === "/update") {
+        const invocation = engineInvocation(["update", "--check", "--json"]);
+        if (!invocation) {
+          warn("未找到 Python，无法检查更新。");
+          return prompt();
+        }
+        const checked = spawnSync(invocation.cmd, invocation.args, {
+          cwd: ROOT,
+          encoding: "utf8",
+          env: process.env,
+        });
+        let info = null;
+        try {
+          info = JSON.parse(String(checked.stdout || "").trim());
+        } catch {
+          info = null;
+        }
+        if (!info) {
+          warn("检查更新失败，请稍后重试。");
+          return prompt();
+        }
+        if (!info.available) {
+          log(`当前已是最新版本 v${info.current?.version || VERSION}`);
+          return prompt();
+        }
+        const latest = info.latest?.version || "新版本";
+        const answer = await ask(rl, `发现 ${latest}，是否现在更新？更新后终端会断开。[y/N] `);
+        if (!/^(y|yes|是)$/i.test(String(answer || "").trim())) {
+          log("已取消更新。");
+          return prompt();
+        }
+        warn("开始更新，服务重启后请重新运行 haoyuan。");
+        runEngine(["update", "--yes"], { stdio: "inherit" });
+        return shutdown(0);
+      }
       if (cmd === "/cancel") {
         await cancelRun();
         return prompt();
@@ -1144,6 +1179,13 @@ async function upgradeCommand() {
   log("请重新运行 haoyuan 以使用新版本。");
 }
 
+function updateCommand(args = []) {
+  log(`当前版本 v${VERSION}，检查 Gitee 最新版本 ...`);
+  const ok = runEngine(["update", ...args]);
+  if (!ok) process.exitCode = 1;
+}
+
+
 function printHelp() {
   process.stdout.write(
     [
@@ -1163,6 +1205,7 @@ function printHelp() {
       "  haoyuan logout   清除本地登录令牌",
       "  haoyuan setup    安装后端/前端依赖",
       "  haoyuan build    仅构建前端",
+      "  haoyuan update   检查并从 Gitee 更新最新版本",
       "  haoyuan upgrade  升级到 npm 最新版本",
       "  haoyuan help     显示帮助",
       "",
@@ -1242,7 +1285,11 @@ async function main() {
     if (!buildFrontend()) process.exitCode = 1;
     return;
   }
-  if (command === "upgrade" || command === "update") {
+  if (command === "update") {
+    updateCommand(process.argv.slice(3));
+    return;
+  }
+  if (command === "upgrade") {
     await upgradeCommand();
     return;
   }

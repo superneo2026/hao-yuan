@@ -21,7 +21,7 @@ from configs.runtime import resolve_free_port, update_runtime
 from configs.secrets import ensure_config_file
 from core.harness import harness_instance, init_harness
 from core.telemetry import telemetry
-from extensions import approvals, fs, marketplace, plugins, sessions, settings, skills, snapshots, supervisor, system, usage
+from extensions import approvals, fs, marketplace, plugins, sessions, settings, skills, snapshots, supervisor, system, update, usage
 from extensions.ws import ws_endpoint
 
 
@@ -56,7 +56,7 @@ else:
         allow_headers=["*"],
     )
 
-for module in (system, sessions, skills, settings, fs, usage, plugins, marketplace, approvals, supervisor, snapshots):
+for module in (system, sessions, skills, settings, fs, usage, plugins, marketplace, approvals, supervisor, snapshots, update):
     app.include_router(module.router)
 
 for middleware, kwargs in harness.plugin_middlewares:

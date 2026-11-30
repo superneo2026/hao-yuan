@@ -1,10 +1,11 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client'
 import { loadSettings, refreshModels, saveDefaultWorkspace, saveGate, saveSetting, setTheme, state, toast } from '../stores/app'
 import { i18n, localeOptions, setLocale, t } from '../i18n'
 import DirPicker from '../components/DirPicker.vue'
 import Icon from '../components/Icon.vue'
+import Modal from '../components/Modal.vue'
 
 const gate = ref({ mode: 'ask', allow: [] })
 const workspace = ref('')
@@ -444,6 +445,105 @@ function chooseDir(path) {
   saveWorkspace()
 }
 
+const updateChecking = ref(false)
+const updateOpen = ref(false)
+const updateApplying = ref(false)
+const updateInfo = ref(null)
+const updateState = ref(null)
+const updateError = ref('')
+let updateTimer = null
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function checkUpdates() {
+  if (updateChecking.value || updateApplying.value) return
+  updateChecking.value = true
+  updateError.value = ''
+  try {
+    const result = await api.updateCheck()
+    updateInfo.value = result
+    if (!result?.available) {
+      toast(t('settings.updateLatest', { version: result?.current?.version || state.health?.version || '' }, '当前已是最新版本'), 'good')
+      return
+    }
+    updateState.value = null
+    updateOpen.value = true
+  } catch (error) {
+    updateError.value = error.message
+    toast(error.message, 'bad')
+  } finally {
+    updateChecking.value = false
+  }
+}
+
+function closeUpdate() {
+  if (updateApplying.value) return
+  updateOpen.value = false
+}
+
+async function waitForRestart() {
+  for (let index = 0; index < 90; index += 1) {
+    await sleep(1200)
+    try {
+      await api.health()
+      window.location.reload()
+      return
+    } catch {
+      /* service is still restarting */
+    }
+  }
+}
+
+async function pollUpdate() {
+  for (let index = 0; index < 240; index += 1) {
+    try {
+      const status = await api.updateStatus()
+      updateState.value = status
+      if (status?.status === 'error') {
+        updateApplying.value = false
+        updateError.value = status.error || status.message || '更新失败'
+        return
+      }
+      if (status?.status === 'done') {
+        if (status.restarting) {
+          updateState.value = { ...status, message: t('settings.updateRestarting', {}, '更新完成，正在重启服务…') }
+          await waitForRestart()
+          return
+        }
+        updateApplying.value = false
+        toast(t('settings.updateDone', {}, '更新完成'), 'good')
+        return
+      }
+    } catch {
+      /* the engine may already be restarting; keep polling */
+    }
+    await sleep(1200)
+  }
+  updateApplying.value = false
+  updateError.value = t('settings.updateTimeout', {}, '更新超时，请查看服务日志')
+}
+
+async function startUpdate() {
+  if (updateApplying.value) return
+  updateApplying.value = true
+  updateError.value = ''
+  try {
+    await api.updateApply()
+    await pollUpdate()
+  } catch (error) {
+    updateApplying.value = false
+    updateError.value = error.message
+    toast(error.message, 'bad')
+  }
+}
+
+onBeforeUnmount(() => {
+  if (updateTimer) clearTimeout(updateTimer)
+})
+
+
 const apiAddress = `${window.location.host}`
 const docsUrl = `${window.location.origin}/docs`
 
@@ -771,6 +871,17 @@ onMounted(async () => {
           <div><span>{{ t('settings.plugins') }}</span><b>{{ state.health?.plugins?.length || 0 }}</b></div>
           <div><span>{{ t('settings.api') }}</span><b class="mono">{{ apiAddress }}</b></div>
         </div>
+        <div class="update-box">
+          <div class="update-copy">
+            <b>{{ t('settings.updateTitle', {}, '版本更新') }}</b>
+            <span>{{ t('settings.updateHint', {}, '从 Gitee 检查最新版本；更新会备份后在后台构建并重启服务。') }}</span>
+            <span v-if="updateError" class="update-error">{{ updateError }}</span>
+          </div>
+          <button class="btn sm primary" :disabled="updateChecking || updateApplying" @click="checkUpdates">
+            <Icon name="refresh" :size="14" />
+            {{ updateChecking ? t('settings.updateChecking', {}, '检查中…') : t('settings.updateCheck', {}, '检查更新') }}
+          </button>
+        </div>
         <div class="row" style="margin-top: 12px">
           <a class="btn sm" :href="docsUrl" target="_blank" rel="noopener">{{ t('settings.docs') }}</a>
           <span class="tiny faint">{{ t('settings.footer', { version: state.health?.version }) }}</span>
@@ -779,6 +890,37 @@ onMounted(async () => {
     </div>
 
     <DirPicker v-if="showDir" :initial="workspace" @close="showDir = false" @select="chooseDir" />
+
+    <Modal v-if="updateOpen" :title="t('settings.updateTitle', {}, '版本更新')" width="min(560px, calc(100vw - 32px))" @close="closeUpdate">
+      <div class="update-dialog">
+        <div class="update-versions">
+          <div><span>{{ t('settings.updateCurrentVersion', {}, '当前版本') }}</span><b>{{ updateInfo?.current?.version || state.health?.version }}</b></div>
+          <Icon name="chevron-right" :size="15" class="faint" />
+          <div><span>{{ t('settings.updateLatestVersion', {}, '最新版本') }}</span><b>{{ updateInfo?.latest?.version || '—' }}</b></div>
+        </div>
+        <div class="update-meta">
+          <span>{{ updateInfo?.latest?.repo }} / {{ updateInfo?.latest?.branch }}</span>
+          <span class="mono">{{ String(updateInfo?.latest?.commit || '').slice(0, 10) }}</span>
+        </div>
+        <p v-if="updateInfo?.current?.dirty" class="update-warning">{{ t('settings.updateDirty', {}, '检测到本地未提交修改，更新会中止。请先提交或备份。') }}</p>
+        <div v-if="updateApplying || updateState" class="update-progress">
+          <div class="update-progress-head">
+            <span>{{ updateState?.message || t('settings.updateProgress', {}, '正在准备更新…') }}</span>
+            <b>{{ updateState?.progress ?? 0 }}%</b>
+          </div>
+          <div class="update-bar"><i :style="{ width: `${updateState?.progress ?? 0}%` }" /></div>
+          <pre v-if="updateState?.logs?.length" class="update-logs">{{ updateState.logs.slice(-10).join('\n') }}</pre>
+          <p v-if="updateState?.error || updateError" class="update-error">{{ updateState?.error || updateError }}</p>
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn" :disabled="updateApplying" @click="closeUpdate">{{ t('common.cancel', {}, '取消') }}</button>
+        <button class="btn primary" :disabled="updateApplying || !updateInfo?.available" @click="startUpdate">
+          <Icon name="download" :size="14" />
+          {{ updateApplying ? t('settings.updateApplying', {}, '更新中…') : t('settings.updateApply', {}, '立即更新') }}
+        </button>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -836,8 +978,25 @@ onMounted(async () => {
 .about-grid div { padding: 9px 10px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px; }
 .about-grid span { display: block; font-size: 9.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); }
 .about-grid b { font-size: 12px; font-weight: 560; }
-@media (max-width: 860px) { .settings-grid { grid-template-columns: 1fr; } .about-grid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 860px) { .settings-grid { grid-template-columns: 1fr; } .about-grid { grid-template-columns: 1fr 1fr; } .update-box { align-items: flex-start; flex-direction: column; } }
 
+.update-box { margin-top: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); display: flex; align-items: center; gap: 12px; }
+.update-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.update-copy b { font-size: 12px; }
+.update-copy span { font-size: 10.5px; color: var(--faint); line-height: 1.5; }
+.update-error { color: var(--bad, #d33) !important; }
+.update-dialog { display: flex; flex-direction: column; gap: 12px; }
+.update-versions { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+.update-versions div { display: flex; flex-direction: column; gap: 2px; text-align: center; }
+.update-versions span { font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.update-versions b { font-size: 14px; }
+.update-meta { display: flex; justify-content: space-between; gap: 10px; font-size: 10.5px; color: var(--faint); }
+.update-warning { margin: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--warn); font-size: 11.5px; }
+.update-progress { display: flex; flex-direction: column; gap: 7px; }
+.update-progress-head { display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; color: var(--ink-2); }
+.update-bar { height: 6px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+.update-bar i { display: block; height: 100%; background: var(--brand-gradient-vivid); transition: width .3s var(--ease); }
+.update-logs { margin: 0; max-height: 150px; overflow: auto; padding: 9px 10px; border-radius: 8px; background: var(--code-bg); color: #d6dce8; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; white-space: pre-wrap; }
 .config-path { font-size: 11px; color: var(--faint); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; word-break: break-all; }
 .config-path-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .config-path-bar .config-path { flex: 1; }

@@ -354,3 +354,12 @@ def test_strict_route_blocks_mock_fallback(client):
         assert 'strict route' in (final.get('error') or '').lower()
     finally:
         client.put('/api/settings/strict_route', json={'value': '0'})
+
+
+def test_update_endpoints_require_confirmation(client):
+    status = client.get("/api/update/status")
+    assert status.status_code == 200
+    assert status.json()["code"] == 200
+    blocked = client.post("/api/update/apply", json={"confirm": False})
+    assert blocked.status_code == 200
+    assert blocked.json()["code"] != 200

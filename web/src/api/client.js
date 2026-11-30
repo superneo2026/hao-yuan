@@ -146,6 +146,9 @@ export async function supervisorChatStream({ message, chatId = '', model = '', o
 
 export const api = {
   health: () => request('/api/health'),
+  updateCheck: () => request('/api/update/check'),
+  updateApply: () => request('/api/update/apply', { method: 'POST', body: JSON.stringify({ confirm: true }) }),
+  updateStatus: () => request('/api/update/status'),
   info: () => request('/api/info'),
   models: () => request('/api/models'),
   config: () => request('/api/config'),

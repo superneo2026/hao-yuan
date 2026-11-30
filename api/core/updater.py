@@ -1,0 +1,546 @@
+from __future__ import annotations
+
+"""Git/archive based self-update for every HaoYuan client.
+
+The engine is the single updater implementation. Web, terminal, desktop and
+VS Code all call these helpers (directly or through the update API), so the
+comparison, download, backup and restart rules never diverge per client.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any
+
+DEFAULT_REPO = "neo163/hao-yuan"
+DEFAULT_BRANCH = "master"
+DEFAULT_GITEE = "https://gitee.com"
+UPDATE_LOCK = threading.Lock()
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.getenv(name, "").strip() or default
+
+
+def repo_slug() -> str:
+    return _env("HAOYUAN_UPDATE_REPO", DEFAULT_REPO)
+
+
+def branch_name() -> str:
+    return _env("HAOYUAN_UPDATE_BRANCH", DEFAULT_BRANCH)
+
+
+def gitee_base() -> str:
+    return _env("HAOYUAN_UPDATE_GITEE", DEFAULT_GITEE).rstrip("/")
+
+
+def repo_url() -> str:
+    return _env("HAOYUAN_UPDATE_GIT_URL", f"{gitee_base()}/{repo_slug()}.git")
+
+
+def raw_package_url() -> str:
+    return f"{gitee_base()}/{repo_slug()}/raw/{branch_name()}/package.json"
+
+
+def archive_url() -> str:
+    return f"{gitee_base()}/{repo_slug()}/repository/archive/{branch_name()}.zip"
+
+
+def current_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _run(cmd: list[str], cwd: Path | None = None, timeout: float = 120) -> dict[str, Any]:
+    env = os.environ.copy()
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+        return {
+            "ok": result.returncode == 0,
+            "code": result.returncode,
+            "out": (result.stdout or "").strip(),
+            "err": (result.stderr or "").strip(),
+        }
+    except FileNotFoundError:
+        return {"ok": False, "code": -1, "out": "", "err": f"command not found: {cmd[0]}"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "code": -2, "out": "", "err": f"timeout: {' '.join(cmd)}"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "code": -3, "out": "", "err": f"{type(exc).__name__}: {exc}"}
+
+
+def _load_version(root: Path) -> str:
+    try:
+        data = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        return str(data.get("version") or "").strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def _version_key(value: str) -> tuple:
+    text = str(value or "").strip().lstrip("vV")
+    core, _, pre = text.partition("-")
+    parts = []
+    for piece in core.split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    while len(parts) < 3:
+        parts.append(0)
+    pre_key = 0
+    if pre:
+        match = re.match(r"(\d+)", pre)
+        pre_key = int(match.group(1)) if match else 1 << 30
+    return (*parts[:3], pre_key)
+
+
+def _git(root: Path, *args: str, timeout: float = 120) -> dict[str, Any]:
+    return _run(["git", "-C", str(root), *args], timeout=timeout)
+
+
+def _has_git_checkout(root: Path) -> bool:
+    return (root / ".git").exists() and _run(["git", "--version"], timeout=20)["ok"]
+
+
+def _is_dirty(root: Path) -> bool:
+    result = _git(root, "status", "--porcelain")
+    return bool(result["ok"] and result["out"].strip())
+
+
+def _local_commit(root: Path) -> str:
+    result = _git(root, "rev-parse", "HEAD", timeout=30)
+    return result["out"] if result["ok"] else ""
+
+
+def _remote_commit() -> str:
+    result = _run(
+        ["git", "ls-remote", repo_url(), f"refs/heads/{branch_name()}"],
+        timeout=45,
+    )
+    if result["ok"]:
+        line = result["out"].splitlines()[0] if result["out"] else ""
+        return line.split()[0] if line else ""
+    return ""
+
+
+def _remote_version_http() -> str:
+    try:
+        url = raw_package_url() + f"?t={int(time.time())}"
+        req = urllib.request.Request(url, headers={"User-Agent": "HaoYuan-Updater"})
+        with urllib.request.urlopen(req, timeout=20) as response:
+            data = json.loads(response.read().decode("utf-8", errors="replace"))
+            return str(data.get("version") or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _remote_version_git(root: Path) -> str:
+    # Source checkouts already have the full history after fetch, so read the
+    # version straight from the remote ref without a second HTTP request.
+    result = _git(root, "show", f"origin/{branch_name()}:package.json", timeout=30)
+    if not result["ok"]:
+        return ""
+    try:
+        return str(json.loads(result["out"]).get("version") or "").strip()
+    except ValueError:
+        return ""
+
+
+def _runtime_info(root: Path) -> dict[str, Any]:
+    mode = _env("HAOYUAN_INSTALL_MODE").lower()
+    git = _has_git_checkout(root)
+    return {
+        "root": str(root),
+        "client": _env("HAOYUAN_CLIENT", "web").lower(),
+        "install_mode": mode or ("source" if git else "packaged"),
+        "source": "git" if git else "archive",
+        "version": _load_version(root),
+        "commit": _local_commit(root) if git else "",
+        "dirty": _is_dirty(root) if git else False,
+        "branch": branch_name(),
+        "repo": repo_slug(),
+        "repo_url": repo_url(),
+    }
+
+
+def check_update(fetch: bool = True) -> dict[str, Any]:
+    root = current_root()
+    info = _runtime_info(root)
+    remote_commit = ""
+    remote_version = ""
+    if info["source"] == "git":
+        if fetch:
+            _git(root, "fetch", "--prune", "origin", branch_name(), timeout=90)
+        remote_commit = _local_commit_rev(root, f"origin/{branch_name()}") or _remote_commit()
+        remote_version = _remote_version_git(root) or _remote_version_http()
+    else:
+        remote_commit = _remote_commit()
+        remote_version = _remote_version_http()
+
+    available = False
+    reason = ""
+    if not remote_version and not remote_commit:
+        reason = "无法连接 Gitee 更新源"
+    elif remote_version and _version_key(remote_version) > _version_key(info["version"]):
+        available = True
+        reason = "发现新版本"
+    elif (
+        info["source"] == "git"
+        and remote_commit
+        and info["commit"]
+        and remote_commit != info["commit"]
+    ):
+        available = True
+        reason = "发现新提交"
+
+    return {
+        "available": available,
+        "reason": reason,
+        "current": info,
+        "latest": {
+            "version": remote_version,
+            "commit": remote_commit,
+            "branch": branch_name(),
+            "repo": repo_slug(),
+            "archive_url": archive_url(),
+            "package_url": raw_package_url(),
+        },
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _local_commit_rev(root: Path, ref: str) -> str:
+    result = _git(root, "rev-parse", ref, timeout=30)
+    return result["out"] if result["ok"] else ""
+
+
+def _read_state(data_dir: Path) -> dict[str, Any]:
+    try:
+        data = json.loads((data_dir / "update_state.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_state(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    state = _read_state(data_dir)
+    state.update(patch)
+    state["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    path = data_dir / "update_state.json"
+    temp = path.with_name(f".{path.name}.tmp")
+    try:
+        temp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(temp, path)
+    except OSError:
+        try:
+            path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    return state
+
+
+def read_state(data_dir: Path) -> dict[str, Any]:
+    return _read_state(data_dir)
+
+
+def _append_log(data_dir: Path, message: str) -> None:
+    state = _read_state(data_dir)
+    logs = list(state.get("logs") or [])
+    logs.append(f"[{time.strftime('%H:%M:%S')}] {message}")
+    _write_state(data_dir, {"logs": logs[-80:], "message": message})
+
+
+def _http_download(url: str, target: Path, data_dir: Path) -> None:
+    _append_log(data_dir, f"下载 {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "HaoYuan-Updater"})
+    with urllib.request.urlopen(req, timeout=120) as response, target.open("wb") as handle:
+        total = int(response.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = response.read(1024 * 256)
+            if not chunk:
+                break
+            handle.write(chunk)
+            done += len(chunk)
+            if total:
+                _write_state(data_dir, {"progress": min(95, int(done * 100 / total))})
+
+
+def _npm_build(web_dir: Path, data_dir: Path) -> None:
+    if not (web_dir / "package.json").is_file():
+        return
+    npm = shutil.which("npm") or shutil.which("npm.cmd")
+    if not npm:
+        # Packaged clients may not ship Node. Keep the previous UI so the API
+        # update still lands instead of failing the whole update.
+        _append_log(data_dir, "未找到 npm，保留现有前端界面")
+        return
+    _append_log(data_dir, "安装前端依赖")
+    install = _run([npm, "install", "--no-audit", "--no-fund"], cwd=web_dir, timeout=900)
+    if not install["ok"]:
+        raise RuntimeError(f"npm install 失败: {install['err'] or install['out']}")
+    _append_log(data_dir, "构建前端")
+    build = _run([npm, "run", "build"], cwd=web_dir, timeout=900)
+    if not build["ok"]:
+        raise RuntimeError(f"npm run build 失败: {build['err'] or build['out']}")
+
+
+def _pip_install(api_dir: Path, data_dir: Path) -> None:
+    requirements = api_dir / "requirements.txt"
+    if not requirements.is_file():
+        return
+    _append_log(data_dir, "检查后端依赖")
+    result = _run(
+        [sys.executable, "-m", "pip", "install", "-r", str(requirements)],
+        cwd=api_dir,
+        timeout=600,
+    )
+    if not result["ok"]:
+        _append_log(data_dir, f"后端依赖安装失败（继续）: {result['err'] or result['out']}")
+
+
+def _extract_archive(archive: Path, target: Path) -> Path:
+    target.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(target)
+    for candidate in [target, *[item for item in target.rglob("*") if item.is_dir()]]:
+        if (candidate / "api" / "haoyuan_engine.py").is_file():
+            return candidate
+    return target
+
+
+def _runtime_file(data_dir: Path) -> Path:
+    return data_dir / "runtime.json"
+
+
+def _read_runtime(data_dir: Path) -> dict[str, Any]:
+    try:
+        return json.loads(_runtime_file(data_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _spawn_restart(
+    *,
+    data_dir: Path,
+    engine: Path,
+    web_dist: Path,
+    venv: str,
+    port: int,
+    parent_pid: int,
+) -> None:
+    runtime = _read_runtime(data_dir)
+    if not port:
+        port = int(runtime.get("api_port") or 0)
+    if not venv:
+        venv = str(runtime.get("venv") or "")
+    if not parent_pid:
+        parent_pid = int(runtime.get("parent_pid") or 0)
+    if not web_dist or not Path(web_dist).exists():
+        web_dist = Path(runtime.get("web_dist") or "")
+    python = sys.executable
+    script = data_dir / "updates" / "restart.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "python": python,
+        "engine": str(engine),
+        "web_dist": str(web_dist),
+        "venv": venv,
+        "port": int(port),
+        "parent_pid": int(parent_pid),
+        "data_dir": str(data_dir),
+        "service": _env("HAOYUAN_SERVICE_NAME", "haoyuan.service"),
+    }
+    script.write_text(
+        "import json, os, subprocess, sys, time\n"
+        "spec = json.loads(" + repr(json.dumps(payload)) + ")\n"
+        "time.sleep(1.2)\n"
+        "env = os.environ.copy()\n"
+        "if spec.get('web_dist'):\n"
+        "    env['HAOYUAN_WEB_DIST_DIR'] = spec['web_dist']\n"
+        "if os.environ.get('INVOCATION_ID'):\n"
+        "    cmd = ['systemctl', 'restart', spec.get('service') or 'haoyuan.service']\n"
+        "    subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "    raise SystemExit(0)\n"
+        "cmd = [spec['python'], spec['engine'], 'serve', '--restart', '--detach', '--no-open', '--port', str(spec['port'] or 0), '--data-dir', spec['data_dir']]\n"
+        "if spec.get('venv'):\n"
+        "    cmd += ['--venv', spec['venv']]\n"
+        "if spec.get('parent_pid'):\n"
+        "    cmd += ['--parent-pid', str(spec['parent_pid'])]\n"
+        "subprocess.Popen(cmd, env=env, cwd=spec['data_dir'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)\n",
+        encoding="utf-8",
+    )
+    _run([python, str(script)], timeout=5)
+
+
+def _restart(data_dir: Path, engine: Path, web_dist: Path) -> None:
+    runtime = _read_runtime(data_dir)
+    _spawn_restart(
+        data_dir=data_dir,
+        engine=engine,
+        web_dist=web_dist,
+        venv=str(runtime.get("venv") or ""),
+        port=int(runtime.get("api_port") or 0),
+        parent_pid=int(runtime.get("parent_pid") or 0),
+    )
+
+
+def apply_update(data_dir: Path) -> dict[str, Any]:
+    """Download/pull the latest Gitee master, build it and restart the engine.
+
+    Runs in a worker thread; the HTTP request returns immediately and the UI
+    polls ``update_state.json``. The restart helper is detached so this process
+    can be stopped without killing the updater itself.
+    """
+    if not UPDATE_LOCK.acquire(blocking=False):
+        return _write_state(data_dir, {"status": "busy", "message": "更新正在进行中"})
+    try:
+        root = current_root()
+        info = _runtime_info(root)
+        check = check_update(fetch=info["source"] == "git")
+        if not check["available"]:
+            _write_state(
+                data_dir,
+                {
+                    "status": "done",
+                    "progress": 100,
+                    "current": info,
+                    "latest": check["latest"],
+                    "message": "当前已是最新版本",
+                    "restarting": False,
+                },
+            )
+            return _read_state(data_dir)
+        if info["dirty"]:
+            raise RuntimeError("工作区有未提交修改，已停止更新。请先提交或备份后再更新。")
+
+        _write_state(
+            data_dir,
+            {
+                "status": "running",
+                "progress": 3,
+                "message": "准备更新",
+                "logs": [],
+                "error": "",
+                "restarting": False,
+                "current": info,
+                "latest": check["latest"],
+            },
+        )
+
+        if info["source"] == "git":
+            _append_log(data_dir, "拉取 Gitee 最新代码")
+            _write_state(data_dir, {"progress": 15})
+            fetch = _git(root, "fetch", "--prune", "origin", branch_name(), timeout=120)
+            if not fetch["ok"]:
+                raise RuntimeError(f"git fetch 失败: {fetch['err'] or fetch['out']}")
+            merge = _git(root, "merge", "--ff-only", f"origin/{branch_name()}", timeout=120)
+            if not merge["ok"]:
+                raise RuntimeError(f"git merge 失败: {merge['err'] or merge['out']}")
+            _write_state(data_dir, {"progress": 45})
+            _pip_install(root / "api", data_dir)
+            _npm_build(root / "web", data_dir)
+            _write_state(data_dir, {"progress": 82})
+            engine = root / "api" / "haoyuan_engine.py"
+            web_dist = root / "web" / "dist"
+            version = _load_version(root)
+            commit = _local_commit(root)
+        else:
+            staging = data_dir / "updates" / f"engine-{check['latest']['version'] or int(time.time())}"
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            archive = data_dir / "updates" / "hao-yuan-master.zip"
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            _write_state(data_dir, {"progress": 10})
+            _http_download(archive_url(), archive, data_dir)
+            _write_state(data_dir, {"progress": 35})
+            _append_log(data_dir, "解压更新包")
+            extracted = _extract_archive(archive, staging)
+            new_api = extracted / "api"
+            new_web = extracted / "web"
+            if not (new_api / "haoyuan_engine.py").is_file():
+                raise RuntimeError("更新包缺少 api/haoyuan_engine.py")
+            if not (new_web / "dist" / "index.html").is_file():
+                _npm_build(new_web, data_dir)
+            if not (new_web / "dist" / "index.html").is_file():
+                # Keep a working UI if Node/npm is unavailable on this device.
+                current_dist = Path(_read_runtime(data_dir).get("web_dist") or "")
+                if current_dist.is_dir():
+                    shutil.copytree(current_dist, new_web / "dist", dirs_exist_ok=True)
+                    _append_log(data_dir, "使用现有前端界面（未构建新界面）")
+            _pip_install(new_api, data_dir)
+            _write_state(data_dir, {"progress": 82})
+            (data_dir / "updates" / "active.json").write_text(
+                json.dumps(
+                    {
+                        "engine": str(new_api / "haoyuan_engine.py"),
+                        "web_dist": str(new_web / "dist"),
+                        "version": check["latest"]["version"],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            engine = new_api / "haoyuan_engine.py"
+            web_dist = new_web / "dist"
+            version = check["latest"]["version"] or _load_version(extracted)
+            commit = check["latest"]["commit"]
+
+        _write_state(
+            data_dir,
+            {
+                "status": "restarting",
+                "progress": 92,
+                "message": "更新完成，正在重启服务",
+                "restarting": True,
+                "version": version,
+                "commit": commit,
+            },
+        )
+        _restart(data_dir, engine, web_dist)
+        _write_state(
+            data_dir,
+            {
+                "status": "done",
+                "progress": 100,
+                "message": "更新完成，服务正在重启",
+                "restarting": True,
+                "version": version,
+                "commit": commit,
+            },
+        )
+        return _read_state(data_dir)
+    except Exception as exc:  # noqa: BLE001
+        _write_state(
+            data_dir,
+            {
+                "status": "error",
+                "progress": 0,
+                "message": "更新失败",
+                "error": f"{type(exc).__name__}: {exc}",
+                "restarting": False,
+            },
+        )
+        return _read_state(data_dir)
+    finally:
+        UPDATE_LOCK.release()
