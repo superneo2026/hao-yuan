@@ -25,24 +25,23 @@ CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "tes
 
 CLAUDE_EXE = Path(os.environ["USERPROFILE"]) / "AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
 OPENCODE_EXE = Path(os.environ["USERPROFILE"]) / "AppData/Roaming/npm/node_modules/opencode-ai/bin/opencode.exe"
-OPENCODE_CONFIG = BENCH / "configs" / "opencode-mimo.json"
+OPENCODE_CONFIG = BENCH / "configs" / "opencode-deepseek.json"
 HAOYUAN_PORT = int(os.environ.get("BENCH_HAOYUAN_PORT", "8031"))
 
-MIMO_BASE_URL = "https://token-plan-cn.xiaomimimo.com/v1"
-MIMO_ANTHROPIC_URL = "https://token-plan-cn.xiaomimimo.com/anthropic"
-MIMO_MODEL = "mimo-v2.6-flash"
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_MODEL = "deepseek-flash"
+PROVIDER = "deepseek"
 
 
-def load_key() -> str:
+def load_key(name: str = "DEEPSEEK_API_KEY") -> str:
     text = (API_DIR / "configs" / "secrets_local.py").read_text(encoding="utf-8")
-    for name in ("MIMO_API_KEY", "DEEPSEEK_API_KEY"):
-        match = re.search(rf'{name}\s*=\s*["\']([^"\']+)', text)
-        if match:
-            return match.group(1)
-    raise SystemExit("MIMO_API_KEY not found in api/configs/secrets_local.py")
+    match = re.search(rf'{name}\s*=\s*["\']([^"\']+)', text)
+    if match:
+        return match.group(1)
+    raise SystemExit(f"{name} not found in api/configs/secrets_local.py")
 
 
-MIMO_KEY = load_key()
+DEEPSEEK_KEY = load_key()
 
 
 def sha256(path: Path) -> str:
@@ -223,8 +222,8 @@ def run_haoyuan(server: HaoYuanServer, repo: Path, prompt: str, budget: int) -> 
         {
             "kind": "dev",
             "title": f"bench-{repo.parent.name}",
-            "provider": "mimo",
-            "model": MIMO_MODEL,
+            "provider": PROVIDER,
+            "model": DEEPSEEK_MODEL,
             "workspace": str(repo),
             "gate_mode": "allow_all",
         },
@@ -322,10 +321,10 @@ def run_claude(repo: Path, prompt: str, budget: int) -> dict:
     env.update(
         {
             "CLAUDE_CONFIG_DIR": str(BENCH / "configs" / "claude-home"),
-            "ANTHROPIC_BASE_URL": MIMO_ANTHROPIC_URL,
-            "ANTHROPIC_AUTH_TOKEN": MIMO_KEY,
-            "ANTHROPIC_MODEL": MIMO_MODEL,
-            "ANTHROPIC_SMALL_FAST_MODEL": MIMO_MODEL,
+            "ANTHROPIC_BASE_URL": os.environ.get("CLAUDE_ANTHROPIC_BASE_URL", DEEPSEEK_BASE_URL),
+            "ANTHROPIC_AUTH_TOKEN": os.environ.get("CLAUDE_ANTHROPIC_AUTH_TOKEN", DEEPSEEK_KEY),
+            "ANTHROPIC_MODEL": os.environ.get("CLAUDE_ANTHROPIC_MODEL", DEEPSEEK_MODEL),
+            "ANTHROPIC_SMALL_FAST_MODEL": os.environ.get("CLAUDE_ANTHROPIC_MODEL", DEEPSEEK_MODEL),
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT": "1",
         }
@@ -396,7 +395,7 @@ def run_opencode(repo: Path, prompt: str, budget: int) -> dict:
     env = os.environ.copy()
     env["OPENCODE_CONFIG"] = str(OPENCODE_CONFIG)
     env["CI"] = "1"
-    cmd = [str(OPENCODE_EXE), "run", "-m", "mimo/mimo-v2.6-flash", "--auto", "--format", "json", prompt]
+    cmd = [str(OPENCODE_EXE), "run", "-m", f"{PROVIDER}/{DEEPSEEK_MODEL}", "--auto", "--format", "json", prompt]
     raw = run_process(cmd, repo, env, budget)
     prompt_tokens = 0
     completion_tokens = 0
@@ -602,14 +601,20 @@ def summarize(records: list[dict]) -> dict:
         weight = sum(row["weight"] for row in rows)
         correctness = sum(row["grade"]["score"] * row["weight"] for row in rows) / weight if weight else 0
         efficiency = sum(row["time_score"] for row in rows) / len(rows)
+        stability = 100.0 * sum(
+            1
+            for row in rows
+            if not row["run"].get("timed_out") and row["run"].get("status") == "done"
+        ) / len(rows)
         discipline = sum(row["discipline_score"] for row in rows) / len(rows)
-        final = 0.8 * correctness + 0.1 * efficiency + 0.1 * discipline
+        final = 0.65 * correctness + 0.15 * efficiency + 0.10 * stability + 0.10 * discipline
         table.append(
             {
                 "tool": tool,
                 "tasks": len(rows),
                 "correctness": round(correctness, 1),
                 "efficiency": round(efficiency, 1),
+                "stability": round(stability, 1),
                 "discipline": round(discipline, 1),
                 "final": round(final, 1),
                 "avg_sec": round(sum(row["run"]["duration_sec"] for row in rows) / len(rows), 1),

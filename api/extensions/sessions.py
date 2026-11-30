@@ -86,6 +86,16 @@ async def _generate_session_title(harness, session: dict[str, Any], content: str
     language = TITLE_LANGUAGES.get(locale)
     if not language:
         return
+    # Skip the whole model round-trip when the session already has a real title
+    # (for example one supplied by the caller). Previously this check ran only
+    # after generating a title, so every titled session still paid for an extra
+    # LLM completion whose result was then discarded.
+    try:
+        current = await harness.storage.get_session(session["id"])
+    except Exception:
+        return
+    if not current or not _is_default_title(current.get("title")):
+        return
     provider = session.get("provider") or resolve(None, None)[0]
     model = session.get("model") or ""
     title = ""
@@ -110,9 +120,6 @@ async def _generate_session_title(harness, session: dict[str, Any], content: str
     if not title:
         return
     try:
-        current = await harness.storage.get_session(session["id"])
-        if not current or not _is_default_title(current.get("title")):
-            return
         await harness.storage.update_session(session["id"], title=title)
         await harness.events.emit(session["id"], "session.updated", {"title": title})
     except Exception:

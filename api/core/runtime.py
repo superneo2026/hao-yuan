@@ -328,6 +328,7 @@ SYSTEM_RULES = """You are HaoYuan (豪源), an autonomous AI coding agent. You w
 - Budget exploration by task type. For a single-symbol fix, commit after roughly 8 reads/searches. For a plan, report, audit or benchmark, read the baseline evidence set first (README, model card, changelog, every stage summary, data-quality/license registry and the real pipeline scripts); do not start writing until the evidence table is complete. Never re-read an unchanged range you already have.
 - For research deliverables, use baseline_audit to extract measured facts and doc_consistency to catch cross-section contradictions before finishing.
 - Run the project's full verification command at most twice: once after the edit, and once more only if the first run failed and you changed code again. When it passes, stop testing and summarize.
+- Work in as few steps as the task allows: read each file at most once (re-read only a range you just changed), never repeat an unchanged command or directory listing, and for a small single-file change aim for read -> edit -> one test run -> summary.
 - Never fabricate results. If something cannot be verified, say exactly what is unverified and why.
 - Answer in the user's language. Be concise and outcome-oriented.
 - If the user only greets you or makes casual conversation, reply naturally and do not inspect the workspace, call tools, or start a task.
@@ -1095,7 +1096,7 @@ class AgentRuntime:
         write_required = True if builder_session else (
             level != "simple" and needs_write(text, qa, requested, bool(session.get("workspace")))
         )
-        thinking = self._thinking(session, provider, lite, level, qa or casual or inspect)
+        thinking = self._thinking(session, provider, lite, level, qa or casual or inspect, task_type, audit)
         run = await self.storage.create_run(session_id, provider, model, text)
         run_id = run["id"]
 
@@ -1241,7 +1242,16 @@ class AgentRuntime:
         paths = {match.group(0).lower() for match in _PATH_RE.finditer(text or "")}
         return len(paths) <= LITE_SINGLE_FILE_MAX_PATHS
 
-    def _thinking(self, session: dict[str, Any], provider: str, lite: bool, level: str, qa: bool) -> str:
+    def _thinking(
+        self,
+        session: dict[str, Any],
+        provider: str,
+        lite: bool,
+        level: str,
+        qa: bool,
+        task_type: str = "",
+        audit: bool = False,
+    ) -> str:
         # Explicit operator override wins (useful for A/B testing).
         override = os.getenv("HAOYUAN_FORCE_THINKING", "").strip().lower()
         if override in ("off", "low", "high"):
@@ -1260,9 +1270,16 @@ class AgentRuntime:
             return "off"
         if qa:
             return "off"
-        # Complex tasks get high reasoning even if a caller forced lite mode;
-        # this is where planning, baseline auditing and contradiction checks pay off.
+        # Complex tasks normally get high reasoning. Coding tasks, however, have an
+        # executable oracle (tests/lint/build) and iterate cheaply through the verify
+        # loop: a lean reasoning budget plus that loop is both faster and cheaper,
+        # and matches the latency of external CLI agents. Analytical deliverables
+        # (plans, reports, audits) have no such oracle, so they keep high reasoning.
         if level == "complex":
+            if audit or task_type in ("report", "plan", "research"):
+                return "high"
+            if task_type in ("dev", "terminal", "debug"):
+                return "low"
             return "high"
         if lite:
             return "low"
