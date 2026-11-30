@@ -1,23 +1,40 @@
 import { computed, reactive } from 'vue'
 
 const INSTALLED_KEY = 'hy.pwa.installed'
+const GUIDED_KEY = 'hy.pwa.guided'
 const STANDALONE_MEDIA = '(display-mode: standalone)'
 
-function readInstalledFlag() {
+function readFlag(key) {
   try {
-    return localStorage.getItem(INSTALLED_KEY) === '1'
+    return localStorage.getItem(key) === '1'
   } catch {
     return false
   }
 }
 
-function writeInstalledFlag(value) {
+function writeFlag(key, value) {
   try {
-    if (value) localStorage.setItem(INSTALLED_KEY, '1')
-    else localStorage.removeItem(INSTALLED_KEY)
+    if (value) localStorage.setItem(key, '1')
+    else localStorage.removeItem(key)
   } catch {
     /* storage is best-effort */
   }
+}
+
+function readInstalledFlag() {
+  return readFlag(INSTALLED_KEY)
+}
+
+function writeInstalledFlag(value) {
+  writeFlag(INSTALLED_KEY, value)
+}
+
+function readGuidedFlag() {
+  return readFlag(GUIDED_KEY)
+}
+
+function writeGuidedFlag(value) {
+  writeFlag(GUIDED_KEY, value)
 }
 
 function isStandalone() {
@@ -52,6 +69,7 @@ export const pwa = reactive({
   mobile: detectMobile(),
   ios: isIosDevice(),
   installed: readInstalledFlag() || isStandalone(),
+  guided: readGuidedFlag(),
   standalone: isStandalone(),
   canPrompt: false
 })
@@ -62,8 +80,53 @@ let initialized = false
 function markInstalled() {
   pwa.installed = true
   pwa.canPrompt = false
+  pwa.guided = false
   deferredPrompt = null
   writeInstalledFlag(true)
+  writeGuidedFlag(false)
+}
+
+export function markInstallGuided() {
+  pwa.guided = true
+  writeGuidedFlag(true)
+}
+
+async function hasInstalledRelatedApp() {
+  if (typeof navigator.getInstalledRelatedApps !== 'function') return null
+  try {
+    const apps = await navigator.getInstalledRelatedApps()
+    return Array.isArray(apps) && apps.length > 0
+  } catch {
+    return null
+  }
+}
+
+// Reconcile the locally remembered install state with what the platform
+// actually reports. Android Chrome can tell us whether this exact PWA (manifest
+// id "/") is installed; once it is, the install entry must disappear so tapping
+// it can never create a second home-screen copy.
+export async function refreshInstalledState() {
+  if (typeof window === 'undefined') return pwa.installed
+  if (isStandalone()) {
+    markInstalled()
+    return true
+  }
+  const related = await hasInstalledRelatedApp()
+  if (related === true) {
+    markInstalled()
+    return true
+  }
+  // A live install prompt is proof that the browser no longer sees an installed
+  // copy (e.g. the user uninstalled it). Only then drop the remembered flag.
+  if (related === false && pwa.canPrompt) {
+    pwa.installed = false
+    writeInstalledFlag(false)
+  }
+  return pwa.installed
+}
+
+function refreshOnVisible() {
+  refreshInstalledState().catch(() => undefined)
 }
 
 export function initPwa() {
@@ -73,10 +136,13 @@ export function initPwa() {
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault()
     deferredPrompt = event
-    // A live prompt means the app is not currently installed.
-    writeInstalledFlag(false)
-    pwa.installed = false
     pwa.canPrompt = true
+    // A fresh native prompt means installation is actionable again; drop the
+    // "already guided" marker, then let the platform tell us if it is really
+    // installed (some browsers fire this even after a previous install).
+    pwa.guided = false
+    writeGuidedFlag(false)
+    refreshOnVisible()
   })
 
   window.addEventListener('appinstalled', markInstalled)
@@ -97,20 +163,21 @@ export function initPwa() {
     /* matchMedia is best-effort */
   }
 
-  if (typeof navigator.getInstalledRelatedApps === 'function') {
-    navigator
-      .getInstalledRelatedApps()
-      .then((apps) => {
-        if (Array.isArray(apps) && apps.length) markInstalled()
-      })
-      .catch(() => undefined)
-  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshOnVisible()
+  })
+  window.addEventListener('pageshow', refreshOnVisible)
+  window.addEventListener('focus', refreshOnVisible)
+  refreshOnVisible()
 }
 
-// Keep the install entry visible on the mobile web page even after the app has
-// been installed, because the user may uninstall it later. It is only hidden
-// inside the installed standalone app itself (where installing makes no sense).
-export const showPwaInstall = computed(() => pwa.mobile && !pwa.standalone)
+// Hide the install entry once the app is installed (standalone, appinstalled,
+// or detected as an installed related PWA). On iOS, where no detection API
+// exists, remember that the user was already walked through "Add to Home
+// Screen" so the same guidance is not repeated.
+export const showPwaInstall = computed(
+  () => pwa.mobile && !pwa.standalone && !pwa.installed && !pwa.guided
+)
 
 export async function triggerPwaInstall() {
   if (!deferredPrompt) return 'unavailable'

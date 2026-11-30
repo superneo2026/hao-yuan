@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { pwa, showPwaInstall, triggerPwaInstall } from '../pwa'
+import { pwa, showPwaInstall, markInstallGuided, triggerPwaInstall } from '../pwa'
 import { t } from '../i18n'
 import { toast } from '../stores/app'
 import Icon from './Icon.vue'
@@ -23,17 +23,25 @@ onMounted(() => {
   }, 2500)
 })
 
+function openGuide() {
+  // Remember that this browser already saw the manual install steps. iOS has no
+  // API to detect an installed PWA, so repeating the guide is what led to
+  // duplicate home-screen icons.
+  markInstallGuided()
+  guideOpen.value = true
+}
+
 async function onInstallClick() {
   if (busy.value) return
   // No beforeinstallprompt means the browser has no native install UI to show.
   if (!pwa.canPrompt) {
-    guideOpen.value = true
+    openGuide()
     return
   }
   busy.value = true
   try {
     const outcome = await triggerPwaInstall()
-    if (outcome === 'unavailable') guideOpen.value = true
+    if (outcome === 'unavailable') openGuide()
     else if (outcome === 'dismissed') toast(hintText.value, 'info', 5200)
   } finally {
     busy.value = false

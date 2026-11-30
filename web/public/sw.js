@@ -1,4 +1,4 @@
-const CACHE_NAME = 'haoyuan-pwa-v1'
+const CACHE_NAME = 'haoyuan-pwa-v2'
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg']
 
 self.addEventListener('install', (event) => {
@@ -29,7 +29,7 @@ function isBypassed(url) {
     url.pathname.startsWith('/api') ||
     url.pathname.startsWith('/ws') ||
     url.pathname.startsWith('/docs') ||
-    url.pathname === '/sw.js'
+    url.pathname === '/sw.js' || url.pathname === '/manifest.webmanifest'
   )
 }
 
