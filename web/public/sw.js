@@ -1,4 +1,4 @@
-const CACHE_NAME = 'haoyuan-pwa-v2'
+const CACHE_NAME = 'haoyuan-pwa-v3'
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg']
 
 self.addEventListener('install', (event) => {
@@ -42,7 +42,9 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      // Bypass the HTTP cache for navigations: a stale index.html would point
+      // at hashed assets removed by the next deploy.
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
           const copy = response.clone()
           caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy)).catch(() => undefined)

@@ -12,6 +12,14 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register('/sw.js').catch(() => {
     /* service worker is optional; ignore registration failures */
   })
+  // When a new deploy activates, reload once so the page uses the new hashed
+  // assets instead of the previous build's index.
+  let swRefreshing = false
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swRefreshing) return
+    swRefreshing = true
+    window.location.reload()
+  })
 }
 
 createApp(App).use(router).mount('#app')

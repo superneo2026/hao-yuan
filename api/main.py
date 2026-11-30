@@ -65,6 +65,23 @@ for middleware, kwargs in harness.plugin_middlewares:
 app.add_api_websocket_route("/ws", ws_endpoint)
 
 
+@app.middleware("http")
+async def static_cache_headers(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/assets/"):
+        # Vite asset names are content-hashed, so they can be cached forever.
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    elif path in ("/", "/index.html", "/sw.js", "/manifest.webmanifest"):
+        # After a deploy, a cached index.html would reference hashed assets that
+        # no longer exist (blank screen). Always revalidate the shell and the
+        # service worker/manifest.
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 @app.get("/api")
 async def api_root():
     return {"code": 200, "data": {"name": APP_NAME, "version": APP_VERSION, "docs": "/docs"}}

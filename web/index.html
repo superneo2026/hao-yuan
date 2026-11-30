@@ -16,6 +16,43 @@
   </head>
   <body>
     <div id="app"></div>
+    <script>
+      // Self-heal a blank screen caused by a stale index.html/service worker
+      // pointing at hashed assets that a deploy removed. Runs once per tab.
+      (function () {
+        var KEY = 'hy.boot.recovery'
+        window.addEventListener('load', function () {
+          setTimeout(function () {
+            var root = document.getElementById('app')
+            if (root && root.childElementCount > 0) return
+            try {
+              if (sessionStorage.getItem(KEY) === '1') return
+              sessionStorage.setItem(KEY, '1')
+            } catch (e) {
+              return
+            }
+            function reload() { window.location.reload() }
+            if ('serviceWorker' in navigator) {
+              navigator.serviceWorker.getRegistrations()
+                .then(function (regs) {
+                  return Promise.all(regs.map(function (reg) { return reg.unregister() }))
+                })
+                .then(function () {
+                  if (window.caches && window.caches.keys) {
+                    return window.caches.keys().then(function (keys) {
+                      return Promise.all(keys.map(function (key) { return window.caches.delete(key) }))
+                    })
+                  }
+                })
+                .then(reload)
+                .catch(reload)
+            } else {
+              reload()
+            }
+          }, 5000)
+        })
+      })()
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

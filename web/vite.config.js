@@ -60,6 +60,9 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    sourcemap: false
+    sourcemap: false,
+    // Keep previous content-hashed assets so tabs opened before a deploy do not
+    // break when their index.html still references the old chunk names.
+    emptyOutDir: false
   }
 })
