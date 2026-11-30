@@ -572,7 +572,13 @@ onMounted(async () => {
         <h1>{{ t('settings.title') }}</h1>
         <p>{{ t('settings.subtitle') }}</p>
       </div>
-      <span class="badge brand">{{ state.health?.version || '1.0.0' }}</span>
+      <div class="head-actions">
+        <span class="badge brand">v{{ state.health?.version || '0.0.0' }}</span>
+        <button class="btn primary update-hero-btn" :disabled="updateChecking || updateApplying" @click="checkUpdates">
+          <Icon name="refresh" :size="15" />
+          {{ updateChecking ? t('settings.updateChecking', {}, '检查中…') : t('settings.updateCheck', {}, '检查更新') }}
+        </button>
+      </div>
     </header>
 
     <div class="settings-grid">
@@ -980,6 +986,8 @@ onMounted(async () => {
 .about-grid b { font-size: 12px; font-weight: 560; }
 @media (max-width: 860px) { .settings-grid { grid-template-columns: 1fr; } .about-grid { grid-template-columns: 1fr 1fr; } .update-box { align-items: flex-start; flex-direction: column; } }
 
+.head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-hero-btn { min-height: 34px; padding: 0 14px; }
 .update-box { margin-top: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); display: flex; align-items: center; gap: 12px; }
 .update-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .update-copy b { font-size: 12px; }
