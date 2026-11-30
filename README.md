@@ -183,9 +183,11 @@ node bin/haoyuan-engine.js doctor
 start.bat
 ```
 
-脚本现在只调用统一引擎：停止旧实例 → 准备 `api/env1` 与 Python 依赖 → （仅当缺少 `web/dist` 时）安装前端依赖并构建 → 启动 API，并自动打开产品网页。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，引擎会在构建时识别并重试，无需手动删除目录。
+脚本现在只调用统一引擎：准备 `api/env1` 与 Python 依赖 → （仅当缺少 `web/dist` 时）安装前端依赖并构建 → 启动 API，并自动打开产品网页；若已有豪源在运行，则自动在下一个空闲端口启动新的独立实例。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，引擎会在构建时识别并重试，无需手动删除目录。
 
 **端口自动顺延**：后端默认 `8030`、前端默认 `8130`；启动时若端口被占用会自动 +1（8031、8032…）直到绑定成功。实际端口写入 `api/data/runtime.json`，启动脚本会读取后直接打开正确地址。也可用环境变量 `HAOYUAN_PORT` / `HAOYUAN_WEB_PORT`（前端）、`HAOYUAN_API_PORT`（前端代理目标）显式指定基准端口。
+
+**多实例部署**：`start.sh` / `start.bat` 默认启用多实例模式（等价于引擎 `serve --multi`）。当 `8030` 上已有豪源在运行时，再次执行 `start.sh` 会自动在下一个空闲端口（`8031`、`8032`…）启动一个**独立实例**：数据写入 `api/data-<端口>`（各自独立的数据库、会话与用户插件），但共享全局配置与模型密钥（`~/.config/haoyuan`）。停止某个附加实例：`python api/haoyuan_engine.py stop --data-dir api/data-8031`；重启主实例：`bash start.sh --restart`（或先 `bash stop.sh` 再 `bash start.sh`）。
 
 停止：
 

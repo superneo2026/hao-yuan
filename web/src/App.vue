@@ -13,8 +13,9 @@ import {
   startNewTask,
   state,
   toast,
+  toggleCapabilityNav,
   toggleNotes,
-  togglePluginNav,
+  toggleOpsNav,
   toggleRemoteNav,
   toggleSidebar
 } from './stores/app'
@@ -68,30 +69,52 @@ watch(
 
 const navItems = [
   { path: '/', labelKey: 'nav.workbench', icon: 'terminal' },
-  { path: '/console', labelKey: 'nav.console', icon: 'activity' },
   {
-    key: 'plugins',
-    labelKey: 'nav.plugins',
-    icon: 'puzzle',
+    key: 'capability',
+    labelKey: 'nav.capability',
+    icon: 'layers',
     children: [
-      { path: '/plugins', name: 'plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
-      { path: '/plugins/center', name: 'plugin-center', labelKey: 'plugins.tabMarket', icon: 'cloud' }
+      { path: '/orchestrator', labelKey: 'nav.orchestrator', icon: 'network' },
+      { path: '/skills', labelKey: 'nav.skills', icon: 'sparkles' },
+      { path: '/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
+      { path: '/plugins/center', labelKey: 'plugins.tabMarket', icon: 'cloud' }
     ]
   },
-  { path: '/orchestrator', labelKey: 'nav.orchestrator', icon: 'network' },
-  { path: '/skills', labelKey: 'nav.skills', icon: 'sparkles' },
-  { path: '/usage', labelKey: 'nav.usage', icon: 'chart' }
+  {
+    key: 'ops',
+    labelKey: 'nav.ops',
+    icon: 'activity',
+    children: [
+      { path: '/console', labelKey: 'nav.console', icon: 'activity' },
+      { path: '/usage', labelKey: 'nav.usage', icon: 'chart' }
+    ]
+  }
 ]
 
-const pluginGroupActive = computed(() => ['plugins', 'plugin-center'].includes(route.name))
+const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
+const capabilityGroupActive = computed(() => ['orchestrator', 'skills', 'plugins', 'plugin-center'].includes(route.name))
+const opsGroupActive = computed(() => ['console', 'usage', 'remote', 'remote-system'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name))
 const remoteReady = computed(() => state.remote.enabled)
 const remoteSystems = computed(() => state.remote.outgoing || [])
 const remoteGroupActive = computed(() => ['remote', 'remote-system'].includes(route.name))
 
-function onPluginParent() {
-  if (state.sidebarCollapsed) router.push('/plugins')
-  else togglePluginNav()
+function isGroupActive(item) {
+  return item.key === 'capability' ? capabilityGroupActive.value : opsGroupActive.value
+}
+
+function isGroupOpen(item) {
+  return Boolean(state[navGroupStateKey[item.key]])
+}
+
+function onGroupParent(item) {
+  state.mobileNavOpen = false
+  if (state.sidebarCollapsed) {
+    router.push(item.children[0].path)
+    return
+  }
+  if (item.key === 'capability') toggleCapabilityNav()
+  else toggleOpsNav()
 }
 
 function onRemoteParent() {
@@ -218,14 +241,14 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="nav-link nav-parent"
-                :class="{ 'router-link-active': pluginGroupActive }"
-                @click="onPluginParent"
+                :class="{ 'router-link-active': isGroupActive(item) }"
+                @click="onGroupParent(item)"
               >
                 <Icon :name="item.icon" :size="16" class="icon" />
                 <span>{{ t(item.labelKey) }}</span>
-                <Icon class="nav-caret" :class="{ open: state.pluginNavOpen }" name="chevron-down" :size="13" />
+                <Icon class="nav-caret" :class="{ open: isGroupOpen(item) }" name="chevron-down" :size="13" />
               </button>
-              <div v-show="state.pluginNavOpen" class="nav-sub">
+              <div v-show="isGroupOpen(item)" class="nav-sub">
                 <router-link
                   v-for="child in item.children"
                   :key="child.path"
@@ -238,6 +261,41 @@ onBeforeUnmount(() => {
                   <Icon :name="child.icon" :size="14" class="icon" />
                   <span>{{ t(child.labelKey) }}</span>
                 </router-link>
+                <template v-if="item.key === 'ops' && remoteReady">
+                  <button
+                    type="button"
+                    class="nav-link nav-sublink nav-sub-parent"
+                    :class="{ 'router-link-active': remoteGroupActive }"
+                    @click="onRemoteParent"
+                  >
+                    <Icon name="globe" :size="14" class="icon" />
+                    <span>{{ t('nav.remote') }}</span>
+                    <Icon class="nav-caret" :class="{ open: state.remoteNavOpen }" name="chevron-down" :size="12" />
+                  </button>
+                  <div v-show="state.remoteNavOpen" class="nav-sub nav-sub-inner">
+                    <router-link
+                      to="/remote"
+                      class="nav-link nav-sub-sublink"
+                      exact-active-class="router-link-active"
+                      @click="state.mobileNavOpen = false"
+                    >
+                      <Icon name="network" :size="13" class="icon" />
+                      <span>{{ t('remote.overview') }}</span>
+                    </router-link>
+                    <router-link
+                      v-for="system in remoteSystems"
+                      :key="system.id"
+                      :to="`/remote/system/${system.id}`"
+                      class="nav-link nav-sub-sublink"
+                      active-class="nav-prefix"
+                      exact-active-class="router-link-active"
+                      @click="state.mobileNavOpen = false"
+                    >
+                      <span class="remote-status-dot" :class="system.status" />
+                      <span class="remote-nav-name">{{ system.name || system.target_name || system.url }}</span>
+                    </router-link>
+                  </div>
+                </template>
               </div>
             </div>
           </template>
@@ -245,41 +303,6 @@ onBeforeUnmount(() => {
             <Icon name="settings" :size="16" class="icon" />
             <span>{{ t('nav.settings') }}</span>
           </router-link>
-          <div v-if="remoteReady" class="nav-group remote-nav-group">
-            <button
-              type="button"
-              class="nav-link nav-parent"
-              :class="{ 'router-link-active': remoteGroupActive }"
-              @click="onRemoteParent"
-            >
-              <Icon name="globe" :size="16" class="icon" />
-              <span>{{ t('nav.remote') }}</span>
-              <Icon class="nav-caret" :class="{ open: state.remoteNavOpen }" name="chevron-down" :size="13" />
-            </button>
-            <div v-show="state.remoteNavOpen" class="nav-sub">
-              <router-link
-                to="/remote"
-                class="nav-link nav-sublink"
-                exact-active-class="router-link-active"
-                @click="state.mobileNavOpen = false"
-              >
-                <Icon name="network" :size="14" class="icon" />
-                <span>{{ t('remote.overview') }}</span>
-              </router-link>
-              <router-link
-                v-for="system in remoteSystems"
-                :key="system.id"
-                :to="`/remote/system/${system.id}`"
-                class="nav-link nav-sublink"
-                active-class="nav-prefix"
-                exact-active-class="router-link-active"
-                @click="state.mobileNavOpen = false"
-              >
-                <span class="remote-status-dot" :class="system.status" />
-                <span class="remote-nav-name">{{ system.name || system.target_name || system.url }}</span>
-              </router-link>
-            </div>
-          </div>
         </nav>
 
         <div class="sidebar-divider" />
@@ -490,7 +513,10 @@ onBeforeUnmount(() => {
 }
 .nav-sublink.router-link-active::before { display: none; }
 .nav-sublink.router-link-active .icon { color: var(--brand); }
-.remote-nav-group { margin-top: 4px; }
+.nav-sub-parent { width: 100%; background: transparent; text-align: left; cursor: pointer; font-family: inherit; }
+.nav-sub-inner { margin: 3px 0 4px 10px; padding-left: 8px; }
+.nav-sub-sublink { min-height: 30px; padding: 6px 9px; font-size: 12px; border-radius: 8px; }
+.nav-sub-sublink .icon { width: 13px; height: 13px; }
 .remote-nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-status-dot {
   width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%;
@@ -525,8 +551,8 @@ onBeforeUnmount(() => {
 .sidebar-collapsed .sidebar-foot .spacer { display: none; }
 .sidebar-collapsed .sidebar-foot .foot-text { display: none; }
 @media (min-width: 641px) and (max-width: 860px) {
-  .nav-sub { margin-left: 0; padding-left: 0; border-left: none; }
-  .nav-sublink { justify-content: center; padding: 9px 0; }
+  .nav-sub, .nav-sub-inner { margin-left: 0; padding-left: 0; border-left: none; }
+  .nav-sublink, .nav-sub-sublink, .nav-sub-parent { justify-content: center; padding: 9px 0; }
   .nav-caret { display: none; }
   .nav-parent { justify-content: center; padding: 9px 0; }
 }

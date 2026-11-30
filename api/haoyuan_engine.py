@@ -425,6 +425,14 @@ def _release_lock(path: Path) -> None:
         pass
 
 
+def _lock_is_held(path: Path) -> bool:
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        return False
+    return bool(pid) and _pid_alive(pid)
+
+
 def _kill_pid(pid: int, *, force: bool = True) -> None:
     if pid <= 0 or pid == os.getpid():
         return
@@ -668,26 +676,102 @@ def _print_ready(payload: dict[str, Any]) -> None:
     print(READY_PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)
 
 
-def cmd_serve(args: argparse.Namespace) -> int:
-    global JSON_MODE
-    JSON_MODE = bool(args.json)
-    data_dir = _resolve_data_dir(args)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    runtime_file = _resolve_runtime_file(args, data_dir)
-    lock_file = data_dir / "engine.lock"
+def _instance_data_dir(base_data_dir: Path, port: int) -> Path:
+    """Isolated data directory for an additional instance on ``port``."""
+    return base_data_dir.parent / f"{base_data_dir.name}-{port}"
 
-    runtime_file_existing, existing, ready = _read_runtime(args)
+
+def _base_port(args: argparse.Namespace) -> int:
+    if getattr(args, "port", None) is not None:
+        return int(args.port)
+    return int(os.getenv("HAOYUAN_PORT", str(DEFAULT_PORT)) or DEFAULT_PORT)
+
+
+def _base_host(args: argparse.Namespace) -> str:
+    return getattr(args, "host", None) or os.getenv("HAOYUAN_HOST") or DEFAULT_HOST
+
+
+def _allocate_additional_instance(
+    host: str,
+    base_port: int,
+    base_data_dir: Path,
+) -> tuple[int, Path, Path, Path]:
+    """Find the next free port and reserve an isolated instance data dir.
+
+    Each additional instance gets its own data directory (``<data>-<port>``),
+    runtime file and lock, so it can run alongside the primary instance while
+    still sharing the global config (``~/.config/haoyuan``) and secrets.
+    The returned lock is already held by the caller.
+    """
+    for offset in range(PORT_TRIES):
+        port = int(base_port) + offset
+        if _port_in_use(host, port):
+            continue
+        data_dir = _instance_data_dir(base_data_dir, port)
+        runtime_file = (data_dir / "runtime.json").resolve()
+        data = _read_json(runtime_file)
+        if data and _is_healthy(str(data.get("host") or host), int(data.get("api_port") or 0)):
+            continue
+        lock_file = data_dir / "engine.lock"
+        if _acquire_lock(lock_file):
+            return port, data_dir, runtime_file, lock_file
+    raise EngineError(
+        f"在 {base_port} 附近找不到可用的附加实例端口（已尝试 {PORT_TRIES} 个）。"
+    )
+
+
+def _terminate_instance(runtime_file: Path, lock_file: Path, data: dict, *, port_fallback: int = 0) -> set[int]:
+    pids: set[int] = set()
+    for key in ("server_pid", "engine_pid"):
+        try:
+            pid = int(data.get(key) or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid > 0:
+            pids.add(pid)
+    port = int(data.get("api_port") or 0) or int(port_fallback or 0)
+    if port:
+        pids.update(_pids_on_port(port))
+    for pid in sorted(pids):
+        _kill_pid(pid)
+    try:
+        runtime_file.unlink()
+    except OSError:
+        pass
+    _release_lock(lock_file)
+    return pids
+
+
+def _run_serve(
+    args: argparse.Namespace,
+    *,
+    data_dir: Path,
+    runtime_file: Path,
+    lock_file: Path,
+    host: str,
+    port_base: int,
+    restart: bool,
+    lock_preacquired: bool = False,
+    strict_port: bool = False,
+) -> int:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    runtime_file.parent.mkdir(parents=True, exist_ok=True)
+
+    existing = _read_json(runtime_file)
+    existing_port = int(existing.get("api_port") or 0)
+    existing_host = str(existing.get("host") or host)
+    ready = bool(existing_port) and _is_healthy(existing_host, existing_port)
     if ready:
         payload = {
             **existing,
             "ready": True,
             "engine_pid": os.getpid(),
             "server_pid": int(existing.get("server_pid") or 0),
-            "url": f"http://{_health_host(str(existing.get('host') or DEFAULT_HOST))}:{int(existing.get('api_port') or 0)}",
+            "url": f"http://{_health_host(existing_host)}:{existing_port}",
         }
-        if args.restart:
+        if restart:
             _log(f"检测到运行中的豪源，先停止再重启: {payload['url']}")
-            cmd_stop(args)
+            _terminate_instance(runtime_file, lock_file, existing)
             time.sleep(0.8)
         else:
             _log(f"豪源已在运行: {payload['url']}")
@@ -696,22 +780,20 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 _open_url(str(payload["url"]))
             return 0
 
-    if runtime_file_existing.exists() and not ready:
+    if runtime_file.exists() and not ready:
         try:
-            runtime_file_existing.unlink()
+            runtime_file.unlink()
         except OSError:
             pass
 
-    if not _acquire_lock(lock_file):
+    if not lock_preacquired and not _acquire_lock(lock_file):
         raise EngineError(f"另一个豪源引擎正在启动: {lock_file}")
 
     detached = bool(args.detach)
     try:
         python, runtime_info = _ensure_runtime(args)
         web_dist = _resolve_web_dist() if args.no_web else _ensure_web(args)
-        host = args.host or os.getenv("HAOYUAN_HOST") or DEFAULT_HOST
-        base_port = args.port if args.port is not None else int(os.getenv("HAOYUAN_PORT", str(DEFAULT_PORT)) or DEFAULT_PORT)
-        port = _find_free_port(host, base_port, strict=bool(args.strict_port))
+        port = _find_free_port(host, port_base, strict=strict_port)
         env = _build_env(
             args,
             host=host,
@@ -783,7 +865,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
         if detached:
             if log_handle is not None:
                 log_handle.close()
-            _release_lock(lock_file)
             return 0
 
         try:
@@ -797,8 +878,89 @@ def cmd_serve(args: argparse.Namespace) -> int:
             if log_handle is not None:
                 log_handle.close()
     finally:
-        if not detached:
-            _release_lock(lock_file)
+        _release_lock(lock_file)
+
+
+def _serve_single(args: argparse.Namespace) -> int:
+    data_dir = _resolve_data_dir(args)
+    runtime_file = _resolve_runtime_file(args, data_dir)
+    return _run_serve(
+        args,
+        data_dir=data_dir,
+        runtime_file=runtime_file,
+        lock_file=data_dir / "engine.lock",
+        host=_base_host(args),
+        port_base=_base_port(args),
+        restart=bool(args.restart),
+        strict_port=bool(getattr(args, "strict_port", False)),
+    )
+
+
+def _serve_multi(args: argparse.Namespace) -> int:
+    base_data_dir = _resolve_data_dir(args)
+    runtime_file = _resolve_runtime_file(args, base_data_dir)
+    lock_file = base_data_dir / "engine.lock"
+    host = _base_host(args)
+    base_port = _base_port(args)
+
+    existing = _read_json(runtime_file)
+    existing_host = str(existing.get("host") or host)
+    existing_port = int(existing.get("api_port") or 0)
+    default_running = bool(existing_port) and _is_healthy(existing_host, existing_port)
+
+    # If the primary instance is still booting, give it a moment to become
+    # ready instead of failing on the engine lock.
+    if not default_running and not args.restart and _lock_is_held(lock_file):
+        _log("检测到豪源实例正在启动，等待其就绪 ...")
+        deadline = time.time() + min(120.0, float(args.timeout))
+        while time.time() < deadline:
+            data = _read_json(runtime_file)
+            port = int(data.get("api_port") or 0)
+            if port and _is_healthy(str(data.get("host") or host), port):
+                default_running = True
+                break
+            if not _lock_is_held(lock_file):
+                break
+            time.sleep(1.0)
+
+    if not default_running or bool(args.restart):
+        return _run_serve(
+            args,
+            data_dir=base_data_dir,
+            runtime_file=runtime_file,
+            lock_file=lock_file,
+            host=host,
+            port_base=base_port,
+            restart=bool(args.restart),
+            strict_port=bool(getattr(args, "strict_port", False)),
+        )
+
+    port, data_dir, instance_runtime, instance_lock = _allocate_additional_instance(
+        host, base_port, base_data_dir
+    )
+    _log(f"检测到已有豪源实例，启动附加实例：端口 {port}，数据目录 {data_dir}")
+    try:
+        return _run_serve(
+            args,
+            data_dir=data_dir,
+            runtime_file=instance_runtime,
+            lock_file=instance_lock,
+            host=host,
+            port_base=port,
+            restart=False,
+            lock_preacquired=True,
+            strict_port=True,
+        )
+    finally:
+        _release_lock(instance_lock)
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    global JSON_MODE
+    JSON_MODE = bool(args.json)
+    if getattr(args, "multi", False):
+        return _serve_multi(args)
+    return _serve_single(args)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -828,18 +990,22 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_stop(args: argparse.Namespace) -> int:
     global JSON_MODE
     JSON_MODE = bool(args.json)
+    data_dir = _resolve_data_dir(args)
     runtime_file, data, ready = _read_runtime(args)
+    explicit_port = int(args.port) if getattr(args, "port", None) else 0
+    data_port = int(data.get("api_port") or 0)
+    port = explicit_port or data_port
     pids: set[int] = set()
-    for key in ("server_pid", "engine_pid"):
-        try:
-            pid = int(data.get(key) or 0)
-        except (TypeError, ValueError):
-            pid = 0
-        if pid > 0:
-            pids.add(pid)
-    port = int(data.get("api_port") or 0)
-    if not port and getattr(args, "port", None):
-        port = int(args.port)
+    # The runtime PIDs only belong to the instance that owns this runtime file.
+    # When an explicit --port targets another instance, only match by port.
+    if not explicit_port:
+        for key in ("server_pid", "engine_pid"):
+            try:
+                pid = int(data.get(key) or 0)
+            except (TypeError, ValueError):
+                pid = 0
+            if pid > 0:
+                pids.add(pid)
     if port:
         pids.update(_pids_on_port(port))
     for pid in sorted(pids):
@@ -848,7 +1014,10 @@ def cmd_stop(args: argparse.Namespace) -> int:
         runtime_file.unlink()
     except OSError:
         pass
-    _release_lock(_resolve_data_dir(args) / "engine.lock")
+    if not explicit_port or explicit_port == data_port:
+        _release_lock(data_dir / "engine.lock")
+    if port:
+        _release_lock(_instance_data_dir(data_dir, port) / "engine.lock")
     payload = {"stopped": True, "pids": sorted(pids), "port": port, "runtime_file": str(runtime_file)}
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -989,6 +1158,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--no-open", action="store_true", help="不打开浏览器（默认行为，兼容旧脚本）")
     serve.add_argument("--detach", action="store_true", help="后台启动后立即退出")
     serve.add_argument("--restart", action="store_true", help="先停止已有实例再启动")
+    serve.add_argument("--multi", action="store_true", help="已有一个实例在运行时，自动在下一个空闲端口启动独立附加实例")
     serve.add_argument("--strict-port", action="store_true", help="端口被占用时失败而不是顺延")
     serve.add_argument("--timeout", type=float, default=180.0)
     serve.add_argument("--parent-pid", type=int, default=0, help="父进程退出时自动停止")

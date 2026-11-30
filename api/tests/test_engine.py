@@ -104,3 +104,72 @@ def test_readiness_payload_contains_shell_contract(tmp_path):
     assert payload["api_port"] == 8199
     assert payload["server_pid"] == 1234
     assert payload["runtime_file"].endswith("runtime.json")
+
+
+def test_instance_data_dir_is_sibling_named_by_port(tmp_path):
+    base = tmp_path / "data"
+    assert engine._instance_data_dir(base, 8031) == tmp_path / "data-8031"
+
+
+def test_lock_is_held_tracks_live_owner(tmp_path):
+    lock = tmp_path / "engine.lock"
+    assert not engine._lock_is_held(lock)
+    assert engine._acquire_lock(lock)
+    try:
+        assert engine._lock_is_held(lock)
+    finally:
+        engine._release_lock(lock)
+    assert not engine._lock_is_held(lock)
+
+
+def test_allocate_additional_instance_isolated_and_increments(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "_port_in_use", lambda host, port: False)
+    base = 18030
+    base_data = tmp_path / "data"
+    port, data_dir, runtime_file, lock_file = engine._allocate_additional_instance(
+        "127.0.0.1", base, base_data
+    )
+    try:
+        assert port == base
+        assert data_dir == tmp_path / f"data-{base}"
+        assert runtime_file == (data_dir / "runtime.json").resolve()
+        assert lock_file.exists()
+    finally:
+        engine._release_lock(lock_file)
+
+
+def test_allocate_additional_instance_skips_occupied_and_reserved(tmp_path, monkeypatch):
+    occupied = {18030}
+    monkeypatch.setattr(engine, "_port_in_use", lambda host, port: port in occupied)
+    base_data = tmp_path / "data"
+    first_port, _, _, first_lock = engine._allocate_additional_instance(
+        "127.0.0.1", 18030, base_data
+    )
+    try:
+        assert first_port == 18031
+        second_port, _, _, second_lock = engine._allocate_additional_instance(
+            "127.0.0.1", 18030, base_data
+        )
+        try:
+            assert second_port == 18032
+        finally:
+            engine._release_lock(second_lock)
+    finally:
+        engine._release_lock(first_lock)
+
+
+def test_terminate_instance_kills_and_clears_runtime(tmp_path, monkeypatch):
+    killed: list[int] = []
+    monkeypatch.setattr(engine, "_kill_pid", lambda pid, force=True: killed.append(pid))
+    monkeypatch.setattr(engine, "_pids_on_port", lambda port: set())
+    runtime_file = tmp_path / "runtime.json"
+    runtime_file.write_text("{}", encoding="utf-8")
+    lock_file = tmp_path / "engine.lock"
+    engine._acquire_lock(lock_file)
+    pids = engine._terminate_instance(
+        runtime_file, lock_file, {"server_pid": 111, "engine_pid": 222, "api_port": 18030}
+    )
+    assert pids == {111, 222}
+    assert killed == [111, 222]
+    assert not runtime_file.exists()
+    assert not lock_file.exists()

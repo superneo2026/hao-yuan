@@ -69,7 +69,8 @@ export const state = reactive({
   runs: [],
   activity: { tools: {}, steps: 0, startedAt: 0, endedAt: 0 },
   sidebarCollapsed: localStorage.getItem(SIDEBAR) === '1',
-  pluginNavOpen: localStorage.getItem('hy.pluginNav') !== '0',
+  capabilityNavOpen: localStorage.getItem('hy.capabilityNav') !== '0',
+  opsNavOpen: localStorage.getItem('hy.opsNav') !== '0',
   remoteNavOpen: localStorage.getItem('hy.remoteNav') !== '0',
   mobileNavOpen: false,
   homeRequested: false,
@@ -194,9 +195,14 @@ export function toggleNotes() {
   state.notesOpen = !state.notesOpen
 }
 
-export function togglePluginNav() {
-  state.pluginNavOpen = !state.pluginNavOpen
-  localStorage.setItem('hy.pluginNav', state.pluginNavOpen ? '1' : '0')
+export function toggleCapabilityNav() {
+  state.capabilityNavOpen = !state.capabilityNavOpen
+  localStorage.setItem('hy.capabilityNav', state.capabilityNavOpen ? '1' : '0')
+}
+
+export function toggleOpsNav() {
+  state.opsNavOpen = !state.opsNavOpen
+  localStorage.setItem('hy.opsNav', state.opsNavOpen ? '1' : '0')
 }
 
 export function toggleRemoteNav() {

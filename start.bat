@@ -12,5 +12,5 @@ if errorlevel 1 (
 )
 
 echo [HaoYuan] Starting the unified engine...
-%PY% api\haoyuan_engine.py serve --restart --open
+%PY% api\haoyuan_engine.py serve --multi --open %*
 exit /b %errorlevel%
