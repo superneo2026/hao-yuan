@@ -242,15 +242,37 @@ defineExpose({ fill })
 .composer-wrap { padding: 0 24px 16px; }
 .composer { max-width: 900px; margin: 0 auto; }
 .composer-status { padding: 0 4px 7px; }
-.composer-box { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 16px; box-shadow: var(--shadow-card); overflow: hidden; transition: border-color .16s var(--ease), box-shadow .16s var(--ease); }
-.composer-box:focus-within { border-color: var(--brand-line); box-shadow: 0 0 0 4px var(--brand-soft), var(--shadow-card); }
+.composer-box {
+  position: relative;
+  border: 1px solid var(--line-strong);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 4%, var(--surface)), var(--surface) 58%);
+  border-radius: 18px;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+}
+.composer-box::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 32%, transparent), color-mix(in srgb, var(--brand-2) 26%, transparent), transparent);
+  opacity: .7;
+  pointer-events: none;
+}
+.composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--brand) 55%, var(--line-strong));
+  box-shadow: 0 0 0 4px var(--brand-soft), 0 18px 42px color-mix(in srgb, var(--brand) 12%, transparent), var(--shadow-card);
+}
 .composer-input { width: 100%; border: none; background: transparent; outline: none; resize: none; padding: 14px 15px 8px; min-height: 44px; max-height: 220px; color: var(--ink); font-size: 14px; line-height: 1.55; }
 .composer-input::placeholder { color: var(--faint); }
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px 9px; }
 .tool-pill, .mini-select { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11.5px; }
 .tool-pill:hover, .mini-select:hover { color: var(--ink); border-color: var(--line-strong); }
 .mini-select { appearance: none; padding-right: 9px; max-width: 130px; }
-.send-btn { width: 34px; height: 34px; border-radius: 10px; border: none; background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 55%, var(--brand-2))); color: #fff; display: grid; place-items: center; box-shadow: 0 8px 20px rgba(124, 108, 255, .28); }
+.send-btn { width: 34px; height: 34px; border-radius: 11px; border: none; background: var(--brand-gradient-vivid); color: #fff; display: grid; place-items: center; box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, .25); transition: filter .16s var(--ease), transform .16s var(--ease); }
+.send-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+.send-btn:active:not(:disabled) { transform: translateY(0); }
 .send-btn:disabled { opacity: .4; box-shadow: none; cursor: not-allowed; }
 .kbd-hint { font-family: var(--font-mono); font-size: 10px; color: var(--faint); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
 .composer-foot { display: flex; justify-content: space-between; gap: 10px; padding: 7px 4px 0; color: var(--faint); font-size: 10.5px; }

@@ -128,6 +128,14 @@ class SkillLibrary:
         self._ensure()
         return self._skills.get(name)
 
+    def _dir_for(self, source: str = "") -> Path:
+        if source:
+            for directory, name in self._dirs:
+                if name == source:
+                    return directory
+            raise ValueError(f"unknown skill source: {source}")
+        return self._dirs[0][0]
+
     def save(
         self,
         name: str,
@@ -136,6 +144,7 @@ class SkillLibrary:
         kinds: list[str],
         triggers: list[str],
         body: str,
+        source: str = "",
     ) -> dict[str, Any]:
         name = (name or "").strip()
         if not _NAME_RE.match(name):
@@ -143,7 +152,11 @@ class SkillLibrary:
         title = (title or "").strip() or name
         kinds = [k.strip() for k in kinds if k.strip()] or ["*"]
         triggers = [t.strip() for t in triggers if t.strip()]
-        directory = self._dirs[0][0]
+        self._ensure()
+        existing = self._skills.get(name)
+        if not source and existing is not None:
+            source = existing.source
+        directory = self._dir_for(source)
         directory.mkdir(parents=True, exist_ok=True)
         front = (
             "---\n"
@@ -165,7 +178,7 @@ class SkillLibrary:
         skill = self._skills.get(name)
         if not skill:
             return False
-        if skill.source != "core":
+        if skill.source not in ("core", "ai"):
             raise ValueError("plugin skills cannot be deleted from here")
         try:
             os.remove(skill.path)

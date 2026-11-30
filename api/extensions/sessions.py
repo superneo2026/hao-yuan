@@ -364,10 +364,17 @@ async def patch_session(session_id: str, body: dict[str, Any]):
     if not session:
         return fail("session not found", 404)
     active = harness.manager.is_active(session_id) or session["status"] in ("running", "queued", "waiting_input")
+    try:
+        session_meta = json.loads(session.get("meta") or "{}")
+    except (ValueError, TypeError):
+        session_meta = {}
+    builder_meta = session_meta.get("builder") if isinstance(session_meta, dict) else None
     fields: dict[str, Any] = {}
     if "title" in body and body["title"]:
         fields["title"] = str(body["title"]).strip()[:200]
     if "workspace" in body:
+        if builder_meta:
+            return fail("构建会话的工作区已锁定，不能更改")
         if active:
             return fail("stop the session before changing workspace")
         workspace = str(body.get("workspace") or "").strip()
@@ -396,6 +403,8 @@ async def patch_session(session_id: str, body: dict[str, Any]):
         meta["requested_model"] = model
         fields["meta"] = json.dumps(meta, ensure_ascii=False)
     if "gate_mode" in body:
+        if builder_meta:
+            return fail("构建会话的权限已锁定，不能更改")
         mode = body["gate_mode"]
         if mode not in ("", "ask", "allow_list", "allow_all"):
             return fail("invalid gate mode")

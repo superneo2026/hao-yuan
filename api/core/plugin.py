@@ -10,6 +10,116 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+def _attr(obj: Any, *names: str, default: Any = None) -> Any:
+    for name in names:
+        if isinstance(obj, dict) and name in obj:
+            return obj[name]
+        if hasattr(obj, name):
+            return getattr(obj, name)
+    return default
+
+
+def _tool_spec_compat(
+    name: str = "",
+    description: str = "",
+    input_schema: Any = None,
+    parameters: Any = None,
+    tags: Any = None,
+    risk: str = "low",
+    side_effect: str = "none",
+    timeout_s: float = 30,
+    readonly: Any = None,
+    read_only: Any = None,
+    confirm: bool = False,
+    subagent: bool = False,
+    **_kwargs: Any,
+):
+    """Permissive constructor used by ctx.ToolSpec for third-party/AI plugins."""
+    from core.contracts import ToolSpec
+
+    schema = input_schema if isinstance(input_schema, dict) else parameters
+    if not isinstance(schema, dict):
+        schema = {"type": "object", "properties": {}}
+    if readonly is None:
+        readonly = read_only
+    return ToolSpec(
+        name=str(name or ""),
+        description=str(description or ""),
+        input_schema=schema,
+        risk=risk or "low",
+        side_effect=side_effect or "none",
+        timeout_s=float(timeout_s or 30),
+        readonly=True if readonly is None else bool(readonly),
+        confirm=bool(confirm),
+        subagent=bool(subagent),
+    )
+
+
+def _agent_spec_compat(
+    name: str = "",
+    title: str = "",
+    description: str = "",
+    instructions: str = "",
+    system_prompt: str = "",
+    tools: Any = None,
+    kind: str = "general",
+    auto_skills: Any = True,
+    tags: Any = None,
+    **_kwargs: Any,
+):
+    """Permissive constructor used by ctx.AgentSpec for third-party/AI plugins."""
+    from core.contracts import AgentSpec
+
+    name = str(name or "")
+    return AgentSpec(
+        name=name,
+        title=str(title or name),
+        description=str(description or ""),
+        instructions=str(instructions or system_prompt or ""),
+        tools=[str(item) for item in (tools or [])],
+        auto_skills=bool(auto_skills),
+        kind=str(kind or "general"),
+    )
+
+
+def _coerce_tool_spec(spec: Any):
+    from core.contracts import ToolSpec
+
+    if isinstance(spec, ToolSpec):
+        return spec
+    schema = _attr(spec, "input_schema", "parameters", default=None)
+    if not isinstance(schema, dict):
+        schema = {"type": "object", "properties": {}}
+    return ToolSpec(
+        name=str(_attr(spec, "name", default="") or ""),
+        description=str(_attr(spec, "description", default="") or ""),
+        input_schema=schema,
+        risk=_attr(spec, "risk", default="low") or "low",
+        side_effect=_attr(spec, "side_effect", default="none") or "none",
+        timeout_s=float(_attr(spec, "timeout_s", default=30) or 30),
+        readonly=bool(_attr(spec, "readonly", "read_only", default=True)),
+        confirm=bool(_attr(spec, "confirm", default=False)),
+        subagent=bool(_attr(spec, "subagent", default=False)),
+    )
+
+
+def _coerce_agent_spec(spec: Any):
+    from core.contracts import AgentSpec
+
+    if isinstance(spec, AgentSpec):
+        return spec
+    name = str(_attr(spec, "name", default="") or "")
+    return AgentSpec(
+        name=name,
+        title=str(_attr(spec, "title", default="") or name),
+        description=str(_attr(spec, "description", default="") or ""),
+        instructions=str(_attr(spec, "instructions", "system_prompt", default="") or ""),
+        tools=[str(item) for item in (_attr(spec, "tools", default=[]) or [])],
+        auto_skills=bool(_attr(spec, "auto_skills", default=True)),
+        kind=str(_attr(spec, "kind", default="dev") or "dev"),
+    )
+
+
 @dataclass
 class PluginContext:
     harness: Any
@@ -37,11 +147,23 @@ class PluginContext:
     def events(self):
         return self.harness.events
 
+    @property
+    def ToolSpec(self):
+        """宿主契约构造器：插件应优先使用 ctx.ToolSpec，兼容 AI 生成的旧写法。"""
+        return _tool_spec_compat
+
+    @property
+    def AgentSpec(self):
+        """宿主契约构造器：插件应优先使用 ctx.AgentSpec，兼容 AI 生成的旧写法。"""
+        return _agent_spec_compat
+
     def register_tool(self, spec, handler) -> None:
+        spec = _coerce_tool_spec(spec)
         spec.source = self.name
         self.harness.tools.register(spec, handler)
 
     def register_agent(self, spec) -> None:
+        spec = _coerce_agent_spec(spec)
         spec.source = self.name
         self.harness.agents.register(spec)
 
@@ -112,9 +234,13 @@ class PluginManager:
                 self.sources[name] = source
                 self.manifests[name] = manifest
                 state = states.get(name)
-                self.enabled[name] = (
-                    state["enabled"] if state is not None else bool(manifest.get("default_enabled", True))
-                )
+                if state is not None:
+                    self.enabled[name] = state["enabled"]
+                elif manifest.get("ai_generated"):
+                    # AI 生成的插件一律默认关闭，必须由用户复核后手动启用。
+                    self.enabled[name] = False
+                else:
+                    self.enabled[name] = bool(manifest.get("default_enabled", True))
         return list(self.manifests.values())
 
     def _ordered(self) -> list[dict[str, Any]]:
@@ -289,6 +415,8 @@ class PluginManager:
                     "contributes": manifest.get("contributes", {}),
                     "frontend": manifest.get("frontend", {}),
                     "source": manifest.get("_source", self.sources.get(name, "tracked")),
+                    "ai_generated": bool(manifest.get("ai_generated")),
+                    "build_session": str(manifest.get("build_session") or ""),
                     "purgeable": bool(manifest.get("data_files")),
                 }
             )

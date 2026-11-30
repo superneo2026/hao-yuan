@@ -198,6 +198,8 @@ const allTools = computed(() =>
 )
 const toolTotal = computed(() => allTools.value.length)
 const toolFailed = computed(() => allTools.value.filter((tool) => tool.status === 'error').length)
+const runHasError = computed(() => currentSession.value?.status === 'error')
+const runWarned = computed(() => !runHasError.value && toolFailed.value > 0)
 const runElapsed = computed(() => {
   const { startedAt, endedAt } = state.activity
   if (startedAt && endedAt) return formatDuration(endedAt - startedAt)
@@ -401,7 +403,6 @@ function timeLabel(value) {
         <div v-for="group in groups" :key="group.id" class="log-entry slide-up" :class="group.kind">
           <template v-if="group.kind === 'user'">
             <div class="log-row user-row" :data-user-id="group.id">
-              <div class="user-text">{{ group.content }}</div>
               <div class="log-head user-head">
                 <span class="role-badge user">{{ t('chat.you') }}</span>
                 <span v-if="timeLabel(group.created_at)" class="log-time">{{ timeLabel(group.created_at) }}</span>
@@ -410,11 +411,12 @@ function timeLabel(value) {
                   <Icon :name="copiedKey === group.id ? 'check' : 'copy'" :size="12" />
                 </button>
               </div>
+              <div class="user-text">{{ group.content }}</div>
             </div>
           </template>
 
           <template v-else-if="group.kind === 'turn'">
-            <div class="log-row">
+            <div class="log-row assistant-block">
               <div class="log-head">
                 <span class="role-badge bot">H</span>
                 <span v-if="timeLabel(group.created_at)" class="log-time">{{ timeLabel(group.created_at) }}</span>
@@ -466,7 +468,7 @@ function timeLabel(value) {
         </div>
 
         <div v-if="liveTools.length || liveText || liveReasoning" class="log-entry live">
-          <div class="log-row">
+          <div class="log-row assistant-block live-block">
             <div class="log-head">
               <span v-if="isBusy" class="live-run-dot" />
               <span class="role-badge bot live-badge">H</span>
@@ -499,14 +501,14 @@ function timeLabel(value) {
           </div>
         </div>
 
-        <div v-if="showSummary" class="run-summary" :class="{ hasError: toolFailed }">
-          <Icon :name="toolFailed ? 'alert' : 'check'" :size="13" />
-          <b>{{ toolFailed ? t('run.summaryError') : t('run.summaryTitle') }}</b>
+        <div v-if="showSummary" class="run-summary" :class="{ hasError: runHasError, hasWarn: runWarned }">
+          <Icon :name="runHasError || runWarned ? 'alert' : 'check'" :size="13" />
+          <b>{{ runHasError ? t('run.summaryError') : runWarned ? t('run.summaryWarn') : t('run.summaryTitle') }}</b>
           <span class="summary-items">
             <span v-if="runElapsed">{{ t('run.elapsed') }} {{ runElapsed }}</span>
             <span>{{ t('run.steps') }} {{ runSteps }}</span>
             <span>{{ t('run.ops') }} {{ toolTotal }}</span>
-            <span :class="{ bad: toolFailed }">{{ t('run.failed') }} {{ toolFailed }}</span>
+            <span :class="{ bad: runHasError, warnText: runWarned }">{{ t('run.failed') }} {{ toolFailed }}</span>
             <span v-if="runTokens" class="mono">Token {{ runTokens.toLocaleString() }}</span>
           </span>
         </div>
@@ -541,38 +543,81 @@ function timeLabel(value) {
 
 <style scoped>
 .timeline-wrap { position: relative; min-height: 0; flex: 1; display: flex; flex-direction: column; container-type: inline-size; }
-.timeline { flex: 1; padding: 24px 28px 12px; }
+.timeline {
+  flex: 1;
+  padding: 24px 28px 12px;
+  background:
+    radial-gradient(780px 440px at 84% -8%, var(--chat-wash-1), transparent 62%),
+    radial-gradient(640px 400px at 6% 106%, var(--chat-wash-2), transparent 60%);
+}
 .timeline-inner { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 26px; }
 .load-earlier { display: flex; justify-content: center; }
 .log-entry { display: flex; flex-direction: column; }
 .log-row { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .log-head { display: flex; align-items: center; gap: 8px; min-height: 18px; }
-.role-badge { height: 18px; padding: 0 7px; border-radius: 5px; display: inline-flex; align-items: center; font-size: 9px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
-.role-badge.user { background: color-mix(in srgb, var(--user-brand) 13%, transparent); color: var(--user-brand); }
-.role-badge.bot { background: var(--surface-3); color: var(--muted); }
+.role-badge { height: 19px; padding: 0 7px; border-radius: 6px; display: inline-flex; align-items: center; font-size: 9px; font-weight: 720; letter-spacing: .08em; text-transform: uppercase; }
+.role-badge.user { background: color-mix(in srgb, var(--user-brand) 16%, transparent); color: var(--user-brand); border: 1px solid color-mix(in srgb, var(--user-brand) 24%, transparent); }
+.role-badge.bot { width: 19px; padding: 0; justify-content: center; background: var(--brand-gradient-vivid); color: #fff; letter-spacing: 0; font-size: 10px; box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 34%, transparent), inset 0 1px 0 rgba(255, 255, 255, .28); }
 .live-badge { animation: pulse 2s infinite; }
 .log-time { font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .log-stat { font-size: 10px; color: var(--faint); }
-.user-row { align-items: flex-end; gap: 4px; }
+.user-row { align-items: flex-end; gap: 6px; }
 .user-row .log-head { width: 100%; justify-content: flex-end; }
 .user-row .log-head .spacer { display: none; }
 .user-row .ghost-icon { opacity: .5; }
 .user-row:hover .ghost-icon { opacity: 1; }
 .user-text {
   align-self: flex-end;
-  max-width: min(78%, 640px);
+  max-width: min(72%, 580px);
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 13.5px;
   line-height: 1.72;
-  color: var(--ink);
-  padding: 10px 14px;
-  background: color-mix(in srgb, var(--user-brand) 9%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--user-brand) 20%, var(--line));
-  border-radius: 16px 16px 5px 16px;
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--user-brand) 7%, transparent);
+  color: var(--user-bubble-ink);
+  padding: 11px 15px;
+  background: var(--user-bubble);
+  border: 1px solid var(--user-border);
+  border-radius: 18px 18px 6px 18px;
+  box-shadow: 0 12px 28px var(--user-glow), inset 0 1px 0 rgba(255, 255, 255, .18);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, .12);
 }
-.assistant-text { min-width: 0; color: var(--ink-2); font-size: 13.5px; line-height: 1.76; }
+.assistant-block {
+  position: relative;
+  padding: 14px 16px 14px 18px;
+  border: 1px solid var(--ai-border);
+  border-radius: 16px;
+  background:
+    radial-gradient(460px 220px at 2% -12%, color-mix(in srgb, var(--brand) 12%, transparent), transparent 72%),
+    radial-gradient(380px 200px at 102% 124%, color-mix(in srgb, var(--brand-2) 7%, transparent), transparent 70%),
+    var(--ai-bubble);
+  box-shadow: var(--ai-shadow);
+  overflow: hidden;
+}
+.assistant-block::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(var(--brand), var(--brand-2));
+  box-shadow: 0 0 16px color-mix(in srgb, var(--brand) 60%, transparent);
+  opacity: .9;
+  pointer-events: none;
+}
+.assistant-block::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 42%, transparent), color-mix(in srgb, var(--brand-2) 30%, transparent), transparent);
+  opacity: .55;
+  pointer-events: none;
+}
+.live-block::before { animation: accent-breathe 2.2s ease-in-out infinite; }
+@keyframes accent-breathe { 0%, 100% { opacity: .5 } 50% { opacity: 1 } }
+.assistant-text { min-width: 0; color: var(--ink-2); font-size: 14px; line-height: 1.78; }
 .assistant-foot { display: flex; justify-content: flex-end; margin-top: -4px; }
 .assistant-text.streaming .markdown > :last-child::after {
   content: '';
@@ -617,13 +662,36 @@ function timeLabel(value) {
 .run-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 2px 0; border-top: 1px dashed var(--line); color: var(--muted); font-size: 11px; }
 .run-summary b { color: var(--good); font-size: 11.5px; font-weight: 600; }
 .run-summary.hasError b { color: var(--bad); }
+.run-summary.hasWarn b { color: var(--warn); }
 .run-summary > .icon { color: var(--good); }
 .run-summary.hasError > .icon { color: var(--bad); }
+.run-summary.hasWarn > .icon { color: var(--warn); }
 .summary-items { display: flex; flex-wrap: wrap; gap: 12px; color: var(--faint); font-size: 10.5px; }
 .summary-items .bad { color: var(--bad); }
+.summary-items .warnText { color: var(--warn); }
 
 .tool-only { padding-left: 0; }
-.welcome-mark { display: flex; justify-content: center; margin-bottom: 18px; }
+.welcome-mark { position: relative; display: flex; justify-content: center; margin-bottom: 18px; }
+.welcome-mark::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 200px;
+  height: 130px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--brand) 34%, transparent), transparent 72%);
+  filter: blur(6px);
+  pointer-events: none;
+}
+.welcome-mark .brand-mark { position: relative; z-index: 1; }
+.empty-inner h2 {
+  background: linear-gradient(120deg, var(--ink) 30%, color-mix(in srgb, var(--brand) 62%, var(--ink)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
 .jump-bottom { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; border-radius: 99px; border: 1px solid var(--line-strong); background: var(--elevated); color: var(--ink-2); font-size: 11.5px; box-shadow: var(--shadow-card); }
 .jump-bottom:hover { color: var(--ink); border-color: var(--brand-line); }
 

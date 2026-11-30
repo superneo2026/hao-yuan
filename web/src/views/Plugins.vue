@@ -14,6 +14,8 @@ import {
   uploadPluginPackage
 } from '../stores/app'
 import { pluginDescription, t } from '../i18n'
+import AiBuildModal from '../components/AiBuildModal.vue'
+import BuildHistoryModal from '../components/BuildHistoryModal.vue'
 import Icon from '../components/Icon.vue'
 
 const icons = {
@@ -23,12 +25,13 @@ const icons = {
   orchestrator: 'network',
   embodied: 'cpu',
   'user-account': 'shield',
-  'remote-management': 'globe'
+  'remote-management': 'globe',
+  builder: 'sparkles'
 }
 
 const route = useRoute()
 const router = useRouter()
-const corePlugins = new Set(['coding', 'plans', 'supervisor', 'orchestrator'])
+const corePlugins = new Set(['coding', 'plans', 'supervisor', 'orchestrator', 'builder'])
 const tab = computed(() => (route.name === 'plugin-center' || route.query.tab === 'market' ? 'market' : 'installed'))
 const DEFAULT_CENTER_URL = 'https://hao-yuan.conductorer.com'
 
@@ -44,6 +47,8 @@ const sourceFilter = ref('all')
 const uploading = ref(false)
 const dragOver = ref(false)
 const fileInput = ref(null)
+const aiOpen = ref(false)
+const historyPlugin = ref(null)
 
 const enabledCount = computed(() => state.plugins.filter((plugin) => plugin.enabled).length)
 const accountPlugin = computed(() => state.plugins.find((plugin) => plugin.name === 'user-account'))
@@ -280,6 +285,14 @@ async function handleFile(file) {
   }
 }
 
+function onAiDone() {
+  loadPlugins().catch(() => {})
+}
+
+function onAiReverted() {
+  loadPlugins().catch(() => {})
+}
+
 function onInput(event) {
   handleFile(event.target.files?.[0])
 }
@@ -311,6 +324,9 @@ onMounted(() => {
       <div class="hero-actions">
         <button class="btn hero-btn" @click="refresh">
           <Icon name="refresh" :size="15" /> {{ t('common.refresh') }}
+        </button>
+        <button v-if="tab === 'installed'" class="btn ai-build-btn hero-btn" @click="aiOpen = true">
+          <Icon name="sparkles" :size="15" /> {{ t('builder.aiPlugin') }}
         </button>
         <button v-if="tab === 'installed'" class="btn primary hero-btn" @click="openUpload">
           <Icon name="upload" :size="15" /> {{ t('plugins.upload') }}
@@ -364,6 +380,40 @@ onMounted(() => {
         </div>
       </div>
 
+      <section class="dir-guide">
+        <div class="dir-guide-head">
+          <span class="dir-guide-icon"><Icon name="folder" :size="16" /></span>
+          <div>
+            <b>{{ t('builder.source', {}, '插件分类') }}</b>
+            <span>{{ t('builder.dirGuideDesc', {}, '仓库目录随 Git 共享；本地目录仅存本机，AI 新插件默认写入本地。') }}</span>
+          </div>
+          <span class="spacer" />
+          <button class="btn sm ai-build-btn" @click="aiOpen = true"><Icon name="sparkles" :size="13" /> {{ t('builder.aiPlugin') }}</button>
+        </div>
+        <div class="dir-guide-grid">
+          <div class="dir-item tracked">
+            <span class="dir-item-ico"><Icon name="git" :size="15" /></span>
+            <div class="dir-item-copy">
+              <b>{{ t('builder.sourceTracked') }}</b>
+              <code class="mono">{{ t('builder.sourceTrackedPath') }}</code>
+              <span>{{ t('builder.sourceTrackedDesc') }}</span>
+            </div>
+          </div>
+          <div class="dir-item local">
+            <span class="dir-item-ico"><Icon name="eye-off" :size="15" /></span>
+            <div class="dir-item-copy">
+              <b>{{ t('builder.sourceGitignored') }}</b>
+              <code class="mono">{{ t('builder.sourceGitignoredPath') }}</code>
+              <span>{{ t('builder.sourceGitignoredDesc') }}</span>
+            </div>
+          </div>
+        </div>
+        <div class="dir-fence">
+          <Icon name="shield" :size="13" />
+          <span>{{ t('builder.safetyWorkspace') }} · {{ t('builder.safetyPlugin') }} · {{ t('builder.safetyRollback') }}</span>
+        </div>
+      </section>
+
       <section v-if="showAccountStrip" class="account-strip" :class="accountState">
         <span class="account-strip-icon"><Icon name="shield" :size="20" /></span>
         <div class="account-strip-copy">
@@ -411,6 +461,8 @@ onMounted(() => {
               {{ sourceLabel(plugin) }}
             </span>
             <span v-for="item in contributions(plugin)" :key="item" class="badge">{{ item }}</span>
+            <span v-if="plugin.ai_generated" class="badge good source-badge"><Icon name="sparkles" :size="11" /> {{ t('builder.aiGenerated') }}</span>
+            <span v-if="plugin.ai_generated && !plugin.enabled" class="badge warn">{{ t('builder.reviewRequired') }}</span>
             <span v-if="corePlugins.has(plugin.name)" class="badge brand">{{ t('plugins.core') }}</span>
             <span v-if="plugin.requires?.length" class="badge">{{ t('plugins.requires', { items: plugin.requires.join(', ') }) }}</span>
           </div>
@@ -440,6 +492,14 @@ onMounted(() => {
               <span v-if="movingName === plugin.name" class="spinner" style="width: 11px; height: 11px" />
               <Icon v-else :name="pluginSource(plugin) === 'gitignored' ? 'git' : 'eye-off'" :size="13" />
               {{ pluginSource(plugin) === 'gitignored' ? t('plugins.moveToTracked') : t('plugins.moveToGitignored') }}
+            </button>
+            <button
+              v-if="plugin.ai_generated"
+              class="btn sm ai-history-btn"
+              :title="t('builder.history')"
+              @click="historyPlugin = plugin"
+            >
+              <Icon name="clock" :size="13" /> {{ t('builder.history') }}
             </button>
             <span class="spacer" />
             <button
@@ -673,6 +733,8 @@ onMounted(() => {
         </div>
       </div>
     </div>
+    <AiBuildModal v-if="aiOpen" mode="plugin" @close="aiOpen = false" @done="onAiDone" />
+    <BuildHistoryModal v-if="historyPlugin" mode="plugin" :target="historyPlugin.name" @close="historyPlugin = null" @reverted="onAiReverted" />
   </div>
 </template>
 
@@ -736,6 +798,27 @@ onMounted(() => {
 .hero-stats b { font-size: 15px; color: var(--ink); letter-spacing: -.02em; }
 .hero-actions { position: relative; z-index: 1; display: flex; gap: 8px; flex: 0 0 auto; padding-top: 4px; }
 .hero-btn { height: 38px; border-radius: 11px; }
+
+.ai-build-btn { border-color: var(--brand-line); background: linear-gradient(120deg, var(--brand-soft), color-mix(in srgb, var(--brand-2) 10%, transparent)); color: var(--brand); }
+.ai-build-btn:hover { border-color: var(--brand); color: var(--ink); }
+.dir-guide { margin-bottom: 14px; padding: 15px 16px; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(140deg, color-mix(in srgb, var(--brand) 7%, var(--surface)), var(--surface) 60%); animation: hy-rise .4s var(--ease) both; }
+.dir-guide-head { display: flex; align-items: center; gap: 10px; margin-bottom: 11px; }
+.dir-guide-icon { width: 32px; height: 32px; flex: 0 0 32px; border-radius: 9px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); border: 1px solid var(--brand-line); }
+.dir-guide-head b { display: block; font-size: 13px; }
+.dir-guide-head span { display: block; color: var(--muted); font-size: 11px; }
+.dir-guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.dir-item { display: flex; align-items: flex-start; gap: 9px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface-2) 62%, transparent); }
+.dir-item.local { border-color: color-mix(in srgb, var(--warn) 22%, var(--line)); }
+.dir-item-ico { width: 28px; height: 28px; flex: 0 0 28px; border-radius: 8px; display: grid; place-items: center; background: var(--surface); color: var(--brand); border: 1px solid var(--line); }
+.dir-item.local .dir-item-ico { color: var(--warn); }
+.dir-item-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dir-item-copy b { font-size: 12px; }
+.dir-item-copy code { color: var(--brand); font-size: 10px; }
+.dir-item-copy span { color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+.dir-fence { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 10.5px; }
+.dir-fence .icon { color: var(--good); flex: 0 0 auto; }
+.ai-history-btn { color: var(--brand); border-color: var(--brand-line); background: color-mix(in srgb, var(--brand) 8%, transparent); }
+.ai-history-btn:hover { background: var(--brand-soft); border-color: var(--brand); }
 
 .plugin-tabs {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -1042,6 +1125,8 @@ onMounted(() => {
 }
 @media (max-width: 720px) {
   .plugins-page { padding-top: 18px; }
+  .dir-guide-grid { grid-template-columns: 1fr; }
+  .dir-guide-head { flex-wrap: wrap; }
   .plugin-hero { padding: 22px 20px; border-radius: 20px; }
   .plugin-hero h1 { font-size: 30px; }
   .plugin-grid, .market-grid { grid-template-columns: 1fr; }

@@ -989,15 +989,16 @@ class AgentRuntime:
                 text = row["content"] or ""
                 break
 
-        requested = self._choose_kind(session, text)
-        casual = is_casual_chat(text)
-        if casual:
-            requested = "general"
-        agent = self._choose_agent(session, requested, text)
         try:
             session_meta = json.loads(session.get("meta") or "{}")
         except (ValueError, TypeError):
             session_meta = {}
+        builder_session = bool(isinstance(session_meta, dict) and session_meta.get("builder"))
+        requested = self._choose_kind(session, text)
+        casual = False if builder_session else is_casual_chat(text)
+        if casual:
+            requested = "general"
+        agent = self._choose_agent(session, requested, text)
         requested_provider = str(
             (session_meta or {}).get("requested_provider") or session.get("provider") or ""
         ).strip()
@@ -1019,13 +1020,17 @@ class AgentRuntime:
             elif provider == "mock":
                 provider, model = "strict", requested_model or "unknown"
         level = estimate_complexity(text, any(s.get("s") in ("pending", "doing") for s in _plan_steps(session)))
-        lite = self._should_lite(session, level, text)
+        if builder_session and level == "simple":
+            level = "normal"
+        lite = False if builder_session else self._should_lite(session, level, text)
         task_type = detect_task_type(text)
         # A data/compute question is answered by using tools, so it must not take
         # the "question mode" path that discourages a task loop.
-        qa = is_question(text) and not is_data_query(text)
-        audit = needs_spec_audit(text, level, bool(session.get("workspace")), requested, qa)
-        write_required = level != "simple" and needs_write(text, qa, requested, bool(session.get("workspace")))
+        qa = False if builder_session else (is_question(text) and not is_data_query(text))
+        audit = False if builder_session else needs_spec_audit(text, level, bool(session.get("workspace")), requested, qa)
+        write_required = True if builder_session else (
+            level != "simple" and needs_write(text, qa, requested, bool(session.get("workspace")))
+        )
         thinking = self._thinking(session, provider, lite, level, qa or casual)
         run = await self.storage.create_run(session_id, provider, model, text)
         run_id = run["id"]
@@ -1097,6 +1102,10 @@ class AgentRuntime:
             )
         finally:
             await self.events.flush()
+            try:
+                await self.harness.call_hook("session.finished", session_id)
+            except Exception:
+                pass
 
     async def _strict_route(self) -> bool:
         if os.getenv("HAOYUAN_STRICT_PROVIDER", "").strip().lower() in {"1", "true", "yes"}:
@@ -1122,6 +1131,17 @@ class AgentRuntime:
         return kind
 
     def _choose_agent(self, session: dict[str, Any], kind: str, text: str):
+        # 特权受限的构建会话（技能/插件）通过 meta.agent 固定专用 Agent，
+        # 避免意图路由把它切换成拥有 shell / 网络能力的通用 Agent。
+        try:
+            meta = json.loads(session.get("meta") or "{}")
+        except (ValueError, TypeError):
+            meta = {}
+        forced = str((meta or {}).get("agent") or "").strip() if isinstance(meta, dict) else ""
+        if forced:
+            agent = self.agents.get(forced)
+            if agent is not None and agent.name == forced:
+                return agent
         workspace = session.get("workspace") or ""
         if kind in ("dev", "coding") and not workspace:
             return self.agents.get("general")
@@ -2185,7 +2205,7 @@ class AgentRuntime:
                     ready.append(str(full))
         missing = missing_deliverables(state)
         lines = [
-            "## 任务收尾（预算/循环保护）",
+            "## 任务已完成（预算/循环保护收尾）" if ready else "## 任务未完成（预算/循环保护）",
             f"- 原因：{reason}",
             f"- 步数：{state['total_steps']}",
         ]

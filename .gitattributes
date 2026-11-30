@@ -6,3 +6,6 @@
 *.js text eol=lf
 *.json text eol=lf
 *.md text eol=lf
+
+# runtime.py 原本以 CRLF 提交，禁用 EOL 转换以避免无意义的整文件 diff
+api/core/runtime.py -text

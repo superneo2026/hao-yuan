@@ -220,6 +220,12 @@ export const api = {
   uninstallPlugin: (name, purgeData = false) =>
     request(`/api/plugins/${name}?purge_data=${purgeData ? 'true' : 'false'}`, { method: 'DELETE' }),
 
+  builderInfo: () => request('/api/builders/info'),
+  buildSkill: (body) => request('/api/builders/skills', { method: 'POST', body: JSON.stringify(body) }),
+  buildPlugin: (body) => request('/api/builders/plugins', { method: 'POST', body: JSON.stringify(body) }),
+  buildHistory: (type, target) => request(`/api/builders/history${qs({ type, target })}`),
+  buildRevert: (body) => request('/api/builders/revert', { method: 'POST', body: JSON.stringify(body) }),
+
   authStatus: () => request('/api/auth/status'),
   authSetup: (body) => request('/api/auth/setup', { method: 'POST', body: JSON.stringify(body) }),
   authLogin: (body) => request('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),

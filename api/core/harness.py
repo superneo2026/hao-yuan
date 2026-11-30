@@ -4,6 +4,7 @@ import asyncio
 from typing import Any
 
 from configs.configs import (
+    AI_SKILLS_DIR,
     DB_PATH,
     GITIGNORE_PLUGINS_DIR,
     MAINTENANCE_INTERVAL,
@@ -39,6 +40,8 @@ class Harness:
         self.subagents = SubagentManager(self)
         self.snapshots = SnapshotManager(self)
         self.skills = SkillLibrary(SKILLS_DIR)
+        AI_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+        self.skills.add_dir(AI_SKILLS_DIR, "ai")
         self.tools = ToolRegistry()
         self.agents = AgentRegistry()
         self.gateway = ModelGateway()
@@ -134,6 +137,17 @@ class Harness:
 
     def plugin_status(self) -> list[dict[str, Any]]:
         return self.plugins.status()
+
+    def refresh_catalogs(self) -> None:
+        """Reload skills and discover newly written plugins after an AI build."""
+        try:
+            self.skills.load_all()
+        except Exception:
+            pass
+        try:
+            self.plugins.discover()
+        except Exception:
+            pass
 
     def attach_app(self, app: Any) -> None:
         self.app = app

@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { deleteSkill, loadSkills, saveSkill, state, toast } from '../stores/app'
 import { kindLabel, skillDescription, skillTitle, t } from '../i18n'
+import AiBuildModal from '../components/AiBuildModal.vue'
+import BuildHistoryModal from '../components/BuildHistoryModal.vue'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 
@@ -9,6 +11,8 @@ const query = ref('')
 const filter = ref('all')
 const editing = ref(null)
 const saving = ref(false)
+const aiOpen = ref(false)
+const historyTarget = ref(null)
 
 const filtered = computed(() => {
   const search = query.value.trim().toLowerCase()
@@ -89,6 +93,14 @@ function toggleKind(kind) {
   }
 }
 
+function onBuildDone() {
+  loadSkills()
+}
+
+function onReverted() {
+  loadSkills()
+}
+
 onMounted(() => loadSkills())
 </script>
 
@@ -100,7 +112,10 @@ onMounted(() => loadSkills())
         <h1>{{ t('skills.title') }}</h1>
         <p>{{ t('skills.subtitle') }}</p>
       </div>
-      <button class="btn primary" @click="openNew"><Icon name="plus" :size="15" /> {{ t('skills.new') }}</button>
+      <div class="row" style="gap: 8px; flex-wrap: wrap">
+        <button class="btn ai-build-btn" @click="aiOpen = true"><Icon name="sparkles" :size="15" /> {{ t('builder.aiSkill') }}</button>
+        <button class="btn primary" @click="openNew"><Icon name="plus" :size="15" /> {{ t('skills.new') }}</button>
+      </div>
     </header>
 
     <div class="filter-row">
@@ -117,12 +132,17 @@ onMounted(() => loadSkills())
     <div class="skill-grid">
       <article v-for="skill in filtered" :key="skill.name" class="skill-card" @click="openEdit(skill)">
         <div class="skill-head">
-          <span class="skill-icon"><Icon name="sparkles" :size="16" /></span>
+          <span class="skill-icon" :class="{ ai: skill.source === 'ai' }"><Icon name="sparkles" :size="16" /></span>
           <div class="skill-title-block">
             <h3>{{ skillTitle(skill) }}</h3>
             <span class="mono tiny faint">{{ skill.name }}</span>
           </div>
-          <span class="badge" :class="skill.source === 'core' ? 'brand' : ''">{{ t(`source.${skill.source}`, {}, skill.source) }}</span>
+          <div class="skill-side">
+            <span class="badge" :class="skill.source === 'ai' ? 'good' : skill.source === 'core' ? 'brand' : ''">{{ t(`source.${skill.source}`, {}, skill.source) }}</span>
+            <button v-if="skill.source === 'ai'" class="icon-btn skill-history" :title="t('builder.history')" @click.stop="historyTarget = skill">
+              <Icon name="clock" :size="13" />
+            </button>
+          </div>
         </div>
         <p>{{ skillDescription(skill) || t('skills.noDescription') }}</p>
         <div class="skill-tags">
@@ -137,6 +157,11 @@ onMounted(() => loadSkills())
         <Icon name="plus" :size="20" />
         <b>{{ t('skills.create') }}</b>
         <span>{{ t('skills.createDesc') }}</span>
+      </button>
+      <button class="skill-card add-card ai-add-card" @click="aiOpen = true">
+        <Icon name="sparkles" :size="20" />
+        <b>{{ t('builder.aiSkill') }}</b>
+        <span>{{ t('builder.tipSkill') }}</span>
       </button>
     </div>
 
@@ -164,7 +189,7 @@ onMounted(() => loadSkills())
       <label class="label" style="margin-top: 12px">{{ t('skills.methodology') }}</label>
       <textarea v-model="editing.body" class="textarea mono" rows="14" style="font-size: 12px" :placeholder="t('skills.bodyPlaceholder')" />
       <template #footer>
-        <button v-if="!editing.isNew && editing.source === 'core'" class="btn danger" @click="remove"><Icon name="trash" :size="14" /> {{ t('common.delete') }}</button>
+        <button v-if="!editing.isNew && ['core', 'ai'].includes(editing.source)" class="btn danger" @click="remove"><Icon name="trash" :size="14" /> {{ t('common.delete') }}</button>
         <span class="spacer" />
         <button class="btn" @click="editing = null">{{ t('common.cancel') }}</button>
         <button class="btn primary" :disabled="saving" @click="save">
@@ -172,6 +197,9 @@ onMounted(() => loadSkills())
         </button>
       </template>
     </Modal>
+
+    <AiBuildModal v-if="aiOpen" mode="skill" @close="aiOpen = false" @done="onBuildDone" />
+    <BuildHistoryModal v-if="historyTarget" mode="skill" :target="historyTarget.name" @close="historyTarget = null" @reverted="onReverted" />
   </div>
 </template>
 
@@ -182,6 +210,13 @@ onMounted(() => loadSkills())
 .skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
 .skill-card { display: flex; flex-direction: column; gap: 9px; padding: 15px; background: var(--surface); border: 1px solid var(--line); border-radius: 15px; text-align: left; color: var(--ink-2); cursor: pointer; transition: all .16s var(--ease); }
 .skill-card:hover { border-color: var(--brand-line); transform: translateY(-2px); box-shadow: var(--shadow-card); }
+.ai-build-btn { border-color: var(--brand-line); background: linear-gradient(120deg, var(--brand-soft), color-mix(in srgb, var(--brand-2) 8%, transparent)); color: var(--brand); }
+.ai-build-btn:hover { border-color: var(--brand); color: var(--ink); }
+.skill-side { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.skill-history { width: 24px; height: 24px; color: var(--muted); }
+.skill-history:hover { color: var(--brand); background: var(--brand-soft); border-color: var(--brand-line); }
+.skill-icon.ai { background: linear-gradient(140deg, color-mix(in srgb, var(--brand) 22%, transparent), color-mix(in srgb, var(--brand-2) 12%, transparent)); border: 1px solid var(--brand-line); }
+.ai-add-card { background: linear-gradient(160deg, color-mix(in srgb, var(--brand) 8%, var(--surface)), var(--surface)); }
 .skill-head { display: flex; align-items: flex-start; gap: 9px; }
 .skill-icon { width: 32px; height: 32px; border-radius: 9px; background: var(--brand-soft); color: var(--brand); display: grid; place-items: center; flex: 0 0 32px; }
 .skill-title-block { min-width: 0; flex: 1; }

@@ -17,11 +17,14 @@ class SkillBody(BaseModel):
     kinds: list[str] = ["*"]
     triggers: list[str] = []
     body: str = ""
+    source: str = ""
 
 
 @router.get("/skills")
 async def list_skills():
     harness = await get_harness()
+    # 重新读取磁盘，保证 AI 构建器写入的新技能无需重启即可出现。
+    harness.skills.load_all()
     return ok(harness.skills.list())
 
 
@@ -38,7 +41,9 @@ async def get_skill(name: str):
 async def create_skill(body: SkillBody):
     harness = await get_harness()
     try:
-        result = harness.skills.save(body.name, body.title, body.description, body.kinds, body.triggers, body.body)
+        result = harness.skills.save(
+            body.name, body.title, body.description, body.kinds, body.triggers, body.body, body.source
+        )
     except ValueError as exc:
         return fail(str(exc), 400)
     return ok(result)
@@ -48,7 +53,9 @@ async def create_skill(body: SkillBody):
 async def update_skill(name: str, body: SkillBody):
     harness = await get_harness()
     try:
-        result = harness.skills.save(name, body.title, body.description, body.kinds, body.triggers, body.body)
+        result = harness.skills.save(
+            name, body.title, body.description, body.kinds, body.triggers, body.body, body.source
+        )
     except ValueError as exc:
         return fail(str(exc), 400)
     return ok(result)

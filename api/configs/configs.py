@@ -70,6 +70,12 @@ USER_PLUGINS_DIR = Path(
     os.getenv("HAOYUAN_USER_PLUGINS_DIR", DATA_DIR / "plugins")
 ).expanduser().resolve()
 PLUGIN_DIRS = (PLUGINS_DIR, GITIGNORE_PLUGINS_DIR, USER_PLUGINS_DIR)
+# AI 构建的技能落地目录：独立的可写目录，AI 会话被锁定在此目录内。
+AI_SKILLS_DIR = Path(os.getenv("HAOYUAN_AI_SKILLS_DIR", DATA_DIR / "ai-skills")).expanduser().resolve()
+# AI 构建器限制：需求长度、单个文件大小与文件数量上限。
+BUILDER_REQUIREMENT_MAX_CHARS = int(os.getenv("HAOYUAN_BUILDER_REQUIREMENT_MAX_CHARS", "12000"))
+BUILDER_MAX_FILE_BYTES = int(os.getenv("HAOYUAN_BUILDER_MAX_FILE_BYTES", str(512 * 1024)))
+BUILDER_MAX_FILES = int(os.getenv("HAOYUAN_BUILDER_MAX_FILES", "80"))
 # 插件中心地址：默认指向豪源统计云端站点；自建部署可用 HAOYUAN_PLUGIN_CENTER_URL 覆盖
 PLUGIN_CENTER_URL = os.getenv("HAOYUAN_PLUGIN_CENTER_URL", "https://hao-yuan.conductorer.com").rstrip("/")
 PLUGIN_PACKAGE_MAX_BYTES = int(os.getenv("HAOYUAN_PLUGIN_PACKAGE_MAX_BYTES", str(20 * 1024 * 1024)))

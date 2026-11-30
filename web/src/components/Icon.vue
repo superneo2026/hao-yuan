@@ -71,7 +71,9 @@ const icons = {
   'log-out': '<path d="M9 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
   upload: '<path d="M12 21V9"/><path d="M7 14l5-5 5 5"/><path d="M5 3h14"/>',
   package: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
-  cloud: '<path d="M18 18a4 4 0 0 0 .5-8A6 6 0 0 0 7 8a4.5 4.5 0 0 0-1 8.9"/><path d="M12 12v7M9 16l3-3 3 3"/>'
+  cloud: '<path d="M18 18a4 4 0 0 0 .5-8A6 6 0 0 0 7 8a4.5 4.5 0 0 0-1 8.9"/><path d="M12 12v7M9 16l3-3 3 3"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M10 13h4"/>',
+  'rotate-ccw': '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'
 }
 
 const svg = computed(() => icons[props.name] || icons.circle)
