@@ -127,7 +127,11 @@ onBeforeUnmount(() => clearInterval(timer))
         <h1>{{ t('orch.title') }}</h1>
         <p>{{ t('orch.subtitle') }}</p>
       </div>
-      <span class="badge brand">{{ t('orch.runs', { n: orchestrations.length }) }}</span>
+      <span class="badge brand orch-run-count">
+        <span class="orch-run-icon"><Icon name="network" :size="15" /></span>
+        <span class="orch-run-label">{{ t('orch.runs', { n: orchestrations.length }) }}</span>
+        <span class="orch-run-spark" aria-hidden="true" />
+      </span>
     </header>
 
     <section class="create-card">
@@ -251,8 +255,33 @@ onBeforeUnmount(() => clearInterval(timer))
 .task-meta span { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .task-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line); }
 .panel-label { font-size: 9.5px; text-transform: uppercase; letter-spacing: .11em; color: var(--faint); font-weight: 650; margin-bottom: 6px; }
+.orch-run-count { gap: 7px; padding: 0 12px; position: relative; overflow: hidden; }
+.orch-run-icon { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: color-mix(in srgb, var(--brand) 14%, transparent); color: var(--brand); flex: 0 0 20px; }
+.orch-run-label { white-space: nowrap; }
+.orch-run-spark { width: 20px; height: 2px; border-radius: 99px; background: linear-gradient(90deg, var(--brand), var(--brand-2)); opacity: .55; }
+
 @media (max-width: 900px) {
   .orch-grid { grid-template-columns: 1fr; }
   .create-grid { flex-direction: column; align-items: stretch; }
+}
+@media (max-width: 720px) {
+  .orch-run-count {
+    width: 100%;
+    height: 50px;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 0 14px;
+    border-radius: 15px;
+    background:
+      radial-gradient(240px 90px at 92% -30%, var(--brand-soft), transparent 70%),
+      linear-gradient(135deg, color-mix(in srgb, var(--surface) 90%, var(--brand) 10%), var(--surface));
+    border-color: var(--brand-line);
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 620;
+    box-shadow: var(--shadow-card);
+  }
+  .orch-run-icon { width: 28px; height: 28px; flex-basis: 28px; border-radius: 9px; }
+  .orch-run-spark { margin-left: auto; width: 44px; height: 3px; }
 }
 </style>
