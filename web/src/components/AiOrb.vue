@@ -47,7 +47,7 @@ const style = computed(() => ({ '--orb-size': px.value }))
 }
 .ai-orb.waiting { --orb-tone: var(--warn); --orb-tone-2: #ffd18d; }
 .ai-orb.error { --orb-tone: var(--bad); --orb-tone-2: #ffb2bd; }
-.ai-orb.done { --orb-tone: var(--good); --orb-tone-2: #9cf6d7; }
+.ai-orb.done { --orb-tone: var(--agent, var(--brand)); --orb-tone-2: var(--agent-2, var(--brand-2)); }
 .orb-aura {
   position: absolute;
   inset: -24%;
