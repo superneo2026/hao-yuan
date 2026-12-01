@@ -34,9 +34,11 @@ import SupervisorDock from './components/SupervisorDock.vue'
 import ToastStack from './components/ToastStack.vue'
 import UserAccountModal from './components/UserAccountModal.vue'
 import WorkspaceSetupModal from './components/WorkspaceSetupModal.vue'
+import MobileApp from './mobile/MobileApp.vue'
 
 const router = useRouter()
 const route = useRoute()
+const isMobileRoute = computed(() => route.path === '/m' || route.path.startsWith('/m/'))
 
 watch(
   () => state.currentId,
@@ -197,6 +199,7 @@ onBeforeUnmount(() => {
 
 <template>
   <AuthGate v-if="authBlocked || state.authSetupOpen" />
+  <MobileApp v-else-if="isMobileRoute" />
 
   <div v-else class="app-shell" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, 'mobile-nav-open': state.mobileNavOpen }">
     <aside class="sidebar">
@@ -348,13 +351,13 @@ onBeforeUnmount(() => {
     </main>
   </div>
 
-  <div v-if="state.mobileNavOpen" class="mobile-backdrop" @click="state.mobileNavOpen = false" />
+  <div v-if="state.mobileNavOpen && !isMobileRoute" class="mobile-backdrop" @click="state.mobileNavOpen = false" />
 
-  <CommandPalette />
+  <CommandPalette v-if="!isMobileRoute" />
   <PullToRefresh />
   <ToastStack />
-  <NotesDrawer v-if="!authBlocked && !state.authSetupOpen" />
-  <NewTaskModal v-if="state.newTaskOpen" @close="state.newTaskOpen = false" />
+  <NotesDrawer v-if="!isMobileRoute && !authBlocked && !state.authSetupOpen" />
+  <NewTaskModal v-if="state.newTaskOpen && !isMobileRoute" @close="state.newTaskOpen = false" />
   <Modal v-if="clearConfirmOpen" :title="t('nav.clearHistory')" width="440px" @close="clearConfirmOpen = false">
     <p class="clear-history-desc">
       {{ sessionCount ? t('clearHistory.desc', { count: sessionCount }) : t('clearHistory.empty') }}
@@ -368,7 +371,7 @@ onBeforeUnmount(() => {
   </Modal>
   <WorkspaceSetupModal v-if="state.workspaceSetupOpen" @close="state.workspaceSetupOpen = false" />
   <UserAccountModal v-if="state.accountOpen" @close="state.accountOpen = false" />
-  <SupervisorDock v-if="!authBlocked && !state.authSetupOpen" />
+  <SupervisorDock v-if="!isMobileRoute && !authBlocked && !state.authSetupOpen" />
 </template>
 
 <style scoped>

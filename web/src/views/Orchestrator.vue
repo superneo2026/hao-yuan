@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { advanceOrchestration, createOrchestration, loadOrchestrations, mergeOrchestration, selectSession, state, toast, usableModels } from '../stores/app'
 import { t } from '../i18n'
+import { sessionPath } from '../utils/layout'
 import DirPicker from '../components/DirPicker.vue'
 import Icon from '../components/Icon.vue'
 
@@ -84,7 +85,7 @@ async function merge() {
 function openWorker(task) {
   if (!task.session_id) return
   selectSession(task.session_id)
-  router.push(`/s/${encodeURIComponent(task.session_id)}`)
+  router.push(sessionPath(task.session_id))
 }
 
 function selectOrch(item) {

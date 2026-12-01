@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { createSession, recentSessionSettings, state, toast, usableModels } from '../stores/app'
 import { sessionTitle, skillTitle, t } from '../i18n'
+import { sessionPath } from '../utils/layout'
 import DirPicker from './DirPicker.vue'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
@@ -100,7 +101,7 @@ async function create() {
   try {
     const session = await createSession(form.value)
     emit('close')
-    router.push(`/s/${encodeURIComponent(session.id)}`)
+    router.push(sessionPath(session.id))
     toast(t('session.created', { title: sessionTitle(session) }), 'good')
   } catch (error) {
     toast(error.message, 'bad')

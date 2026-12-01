@@ -33,7 +33,7 @@ const icons = {
 const route = useRoute()
 const router = useRouter()
 const corePlugins = new Set(['coding', 'plans', 'supervisor', 'orchestrator', 'builder'])
-const tab = computed(() => (route.name === 'plugin-center' || route.query.tab === 'market' ? 'market' : 'installed'))
+const tab = computed(() => (['plugin-center', 'mobile-plugin-center'].includes(route.name) || route.query.tab === 'market' ? 'market' : 'installed'))
 const DEFAULT_CENTER_URL = 'https://hao-yuan.conductorer.com'
 
 const centerInput = ref(localStorage.getItem('hy.pluginCenterUrl') || state.market.centerUrl || DEFAULT_CENTER_URL)

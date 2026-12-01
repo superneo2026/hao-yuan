@@ -1,9 +1,21 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { getLayoutPref, isMobileDevice, isMobilePath } from '../utils/layout'
 
 const remoteViews = import.meta.glob('../views/RemoteManagement.vue')
 const remoteView = remoteViews['../views/RemoteManagement.vue']
 
 const routes = [
+  { path: '/m', name: 'mobile-chats', component: () => import('../mobile/views/ChatsView.vue') },
+  { path: '/m/c/:id', name: 'mobile-chat', component: () => import('../mobile/views/ChatView.vue') },
+  { path: '/m/supervisor', name: 'mobile-supervisor', component: () => import('../mobile/views/SupervisorView.vue') },
+  { path: '/m/tasks', name: 'mobile-tasks', component: () => import('../views/Orchestrator.vue'), meta: { mobileTitle: 'nav.orchestrator', mobileBack: '/m/me' } },
+  { path: '/m/me', name: 'mobile-me', component: () => import('../mobile/views/MeView.vue') },
+  { path: '/m/settings', name: 'mobile-settings', component: () => import('../views/Settings.vue'), meta: { mobileTitle: 'nav.settings', mobileBack: '/m/me' } },
+  { path: '/m/skills', name: 'mobile-skills', component: () => import('../views/Skills.vue'), meta: { mobileTitle: 'nav.skills', mobileBack: '/m/me' } },
+  { path: '/m/plugins', name: 'mobile-plugins', component: () => import('../views/Plugins.vue'), meta: { mobileTitle: 'plugins.myPluginsTitle', mobileBack: '/m/me' } },
+  { path: '/m/plugins/center', name: 'mobile-plugin-center', component: () => import('../views/Plugins.vue'), meta: { mobileTitle: 'plugins.centerTitle', mobileBack: '/m/me' } },
+  { path: '/m/usage', name: 'mobile-usage', component: () => import('../views/Usage.vue'), meta: { mobileTitle: 'nav.usage', mobileBack: '/m/me' } },
+
   { path: '/', name: 'workbench', component: () => import('../views/Workbench.vue') },
   { path: '/s/:id', name: 'session', component: () => import('../views/Workbench.vue') },
   { path: '/console', name: 'console', component: () => import('../views/Console.vue') },
@@ -22,8 +34,34 @@ if (remoteView) {
 
 routes.push({ path: '/:pathMatch(.*)*', redirect: '/' })
 
-export default createRouter({
+function mobilePathFor(to) {
+  if (to.name === 'session') return `/m/c/${encodeURIComponent(to.params.id || '')}`
+  if (to.name === 'console') return '/m/supervisor'
+  if (to.name === 'orchestrator') return '/m/tasks'
+  if (to.name === 'settings') return '/m/me'
+  if (to.name === 'skills') return '/m/skills'
+  if (to.name === 'plugins') return '/m/plugins'
+  if (to.name === 'plugin-center') return '/m/plugins/center'
+  if (to.name === 'usage') return '/m/usage'
+  if (to.name === 'remote' || to.name === 'remote-system') return '/m'
+  return '/m'
+}
+
+const router = createRouter({
   history: createWebHashHistory(),
   routes,
   scrollBehavior: () => ({ top: 0 })
 })
+
+router.beforeEach((to) => {
+  const pref = getLayoutPref()
+  const mobileRoute = isMobilePath(to.path)
+
+  if (!mobileRoute && (pref === 'mobile' || (pref === 'auto' && isMobileDevice()))) {
+    return { path: mobilePathFor(to), query: to.query, hash: to.hash }
+  }
+
+  return true
+})
+
+export default router

@@ -13,6 +13,22 @@
   "background_color": "#f4f6fb",
   "theme_color": "#5f54e8",
   "categories": ["productivity", "developer", "utilities"],
+  "shortcuts": [
+    {
+      "name": "新建任务",
+      "short_name": "新建",
+      "description": "开始一个新的 AI 任务",
+      "url": "/#/m?new=1",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "AI 总管",
+      "short_name": "总管",
+      "description": "查看任务状态并指挥 AI 团队",
+      "url": "/#/m/supervisor",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ],
   "prefer_related_applications": false,
   "related_applications": [
     {
