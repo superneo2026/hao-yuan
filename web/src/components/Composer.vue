@@ -244,10 +244,13 @@ defineExpose({ fill })
 .composer-status { padding: 0 4px 7px; }
 .composer-box {
   position: relative;
-  border: 1px solid var(--line-strong);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 4%, var(--surface)), var(--surface) 58%);
-  border-radius: 18px;
-  box-shadow: var(--shadow-card);
+  border: 1px solid color-mix(in srgb, var(--brand) 26%, var(--line-strong));
+  background:
+    radial-gradient(320px 140px at 94% -18%, color-mix(in srgb, var(--brand) 12%, transparent), transparent 72%),
+    radial-gradient(260px 140px at 4% 118%, var(--accent-soft), transparent 74%),
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 92%, var(--brand) 8%), var(--surface) 60%);
+  border-radius: 20px;
+  box-shadow: 0 16px 38px color-mix(in srgb, var(--brand) 9%, transparent), var(--shadow-card);
   overflow: hidden;
   transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
 }
@@ -261,8 +264,8 @@ defineExpose({ fill })
   pointer-events: none;
 }
 .composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--brand) 55%, var(--line-strong));
-  box-shadow: 0 0 0 4px var(--brand-soft), 0 18px 42px color-mix(in srgb, var(--brand) 12%, transparent), var(--shadow-card);
+  border-color: color-mix(in srgb, var(--brand) 58%, var(--line-strong));
+  box-shadow: 0 0 0 4px var(--brand-soft), 0 22px 48px color-mix(in srgb, var(--brand) 16%, transparent), var(--shadow-card);
 }
 .composer-input { width: 100%; border: none; background: transparent; outline: none; resize: none; padding: 14px 15px 8px; min-height: 44px; max-height: 220px; color: var(--ink); font-size: 14px; line-height: 1.55; }
 .composer-input::placeholder { color: var(--faint); }

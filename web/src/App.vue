@@ -20,6 +20,7 @@ import {
   toggleSidebar
 } from './stores/app'
 import { t } from './i18n'
+import AiOrb from './components/AiOrb.vue'
 import AppTopbar from './components/AppTopbar.vue'
 import AuthGate from './components/AuthGate.vue'
 import CommandPalette from './components/CommandPalette.vue'
@@ -125,6 +126,8 @@ function onRemoteParent() {
   else toggleRemoteNav()
 }
 
+const brandStatus = computed(() => state.sessions.find((item) => ['running', 'queued', 'waiting_input'].includes(item.status))?.status || 'idle')
+
 const connectionLabel = computed(() => {
   if (state.connection === 'connected') return t('conn.live')
   if (state.connection === 'connecting') return t('conn.connecting')
@@ -205,7 +208,7 @@ onBeforeUnmount(() => {
     <aside class="sidebar">
       <div class="sidebar-head">
         <button type="button" class="brand-btn" :title="t('nav.workbench')" @click="goHome">
-          <div class="brand-mark">H</div>
+          <AiOrb :status="brandStatus" :size="42" />
           <div class="brand-text">
             <b>{{ t('app.title') }}</b>
             <span>{{ t('app.tagline') }}</span>

@@ -230,7 +230,7 @@ const statusLabel = computed(() => {
 .tool-diff-line.add .tool-diff-sign { color: var(--good); }
 .tool-diff-line.del { background: rgba(242, 109, 125, .1); color: #f4b3bc; }
 .tool-diff-line.del .tool-diff-sign { color: var(--bad); }
-.tool-diff-line.hunk { color: #8ea0c0; background: rgba(124, 108, 255, .08); }
+.tool-diff-line.hunk { color: #8ea0c0; background: color-mix(in srgb, var(--brand) 8%, transparent); }
 @media (max-width: 720px) {
   .tool-target { max-width: 42vw; }
   .tool-diffstat { display: none; }

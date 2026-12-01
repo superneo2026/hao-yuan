@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { currentSession, loadActivity, state } from '../../stores/app'
 import { t } from '../../i18n'
+import AiOrb from '../../components/AiOrb.vue'
 import Icon from '../../components/Icon.vue'
 import Markdown from '../../components/Markdown.vue'
 import ToolCard from '../../components/ToolCard.vue'
@@ -257,7 +258,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-else-if="showEmpty" class="m-empty">
-        <div class="m-welcome-mark">H</div>
+        <AiOrb :status="isBusy ? 'running' : 'idle'" :size="78" />
         <h2>{{ t('chat.whatBuild') }}</h2>
         <p>{{ t('chat.welcomeDesc') }}</p>
         <span class="m-workspace mono">{{ currentSession?.workspace || t('chat.noWorkspace') }}</span>
@@ -272,7 +273,7 @@ onBeforeUnmount(() => {
 
           <div v-else-if="group.kind === 'turn'" class="m-ai-card">
             <div class="m-ai-head">
-              <span class="m-ai-badge">H</span>
+              <AiOrb status="done" :size="22" :rings="false" />
               <span v-if="timeLabel(group.created_at)" class="m-time">{{ timeLabel(group.created_at) }}</span>
               <span v-if="group.stepCount" class="m-step-count">{{ t('run.steps') }} {{ group.stepCount }}</span>
             </div>
@@ -312,8 +313,7 @@ onBeforeUnmount(() => {
 
         <div v-if="liveTools.length || liveText || liveReasoning" class="m-ai-card live">
           <div class="m-ai-head">
-            <span v-if="isBusy" class="m-live-dot" />
-            <span class="m-ai-badge">H</span>
+            <AiOrb :status="currentSession?.status || 'running'" :size="22" :rings="false" />
             <span v-if="isBusy" class="m-live-phase">{{ livePhase }}</span>
             <span v-if="isBusy && liveElapsed" class="m-time mono">{{ liveElapsed }}</span>
             <span v-if="isBusy && liveTools.length" class="m-step-count mono">{{ liveDone }}/{{ liveTools.length }}</span>
@@ -369,22 +369,23 @@ onBeforeUnmount(() => {
 .m-timeline-inner { display: flex; flex-direction: column; gap: 18px; }
 .m-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 30px 24px; }
 .m-empty p { color: var(--muted); font-size: 12.5px; line-height: 1.65; max-width: 280px; margin: 8px 0 0; }
-.m-welcome-mark { width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center; color: #fff; font-size: 25px; font-weight: 800; background: var(--brand-gradient-vivid); box-shadow: 0 16px 40px color-mix(in srgb, var(--brand) 34%, transparent), inset 0 1px 0 rgba(255,255,255,.28); margin-bottom: 16px; }
-.m-empty h2 { margin: 0; font-size: 22px; letter-spacing: -.04em; background: linear-gradient(120deg, var(--ink) 30%, color-mix(in srgb, var(--brand) 62%, var(--ink))); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.m-workspace { display: inline-block; max-width: 84%; margin-top: 14px; padding: 5px 10px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--line); color: var(--faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-empty > :deep(.ai-orb) { margin-bottom: 18px; }
+.m-empty h2 { margin: 0; font-size: 24px; letter-spacing: -.045em; background: linear-gradient(120deg, var(--ink) 26%, color-mix(in srgb, var(--brand) 72%, var(--ink)) 78%, var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.m-workspace { display: inline-block; max-width: 84%; margin-top: 14px; padding: 5px 10px; border-radius: 9px; background: color-mix(in srgb, var(--surface) 72%, transparent); border: 1px solid var(--line); color: var(--faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.m-user-bubble { max-width: 86%; padding: 10px 13px; border-radius: 18px 18px 6px 18px; background: var(--user-bubble); color: var(--user-bubble-ink); border: 1px solid var(--user-border); box-shadow: 0 10px 24px var(--user-glow), inset 0 1px 0 rgba(255,255,255,.18); font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+.m-user-bubble { position: relative; max-width: 86%; padding: 10px 13px; border-radius: 18px 18px 6px 18px; background: var(--user-bubble); color: var(--user-bubble-ink); border: 1px solid var(--user-border); box-shadow: 0 12px 30px var(--user-glow), inset 0 1px 0 rgba(255,255,255,.20); font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 .m-time { font-size: 9.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.m-ai-card { position: relative; padding: 12px 13px; border: 1px solid var(--ai-border); border-radius: 15px; background:
-  radial-gradient(360px 180px at 0% -12%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 72%),
+.m-ai-card { position: relative; padding: 13px 14px 13px 16px; border: 1px solid var(--ai-border); border-radius: 18px; background:
+  radial-gradient(420px 200px at 0% -12%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 72%),
+  radial-gradient(300px 180px at 104% 116%, var(--accent-soft), transparent 70%),
   var(--ai-bubble);
   box-shadow: var(--ai-shadow);
 }
-.m-ai-card::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: linear-gradient(var(--brand), var(--brand-2)); opacity: .8; }
+.m-ai-card::before { content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; width: 3.5px; border-radius: 0 4px 4px 0; background: linear-gradient(var(--brand), var(--brand-2)); box-shadow: 0 0 18px color-mix(in srgb, var(--brand) 55%, transparent); opacity: .85; }
+.m-ai-card::after { content: ""; position: absolute; inset: 0 0 auto 0; height: 1px; border-radius: inherit; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 42%, transparent), color-mix(in srgb, var(--brand-2) 28%, transparent), transparent); opacity: .6; pointer-events: none; }
 .m-ai-card.live::before { animation: m-breathe 2.2s ease-in-out infinite; }
 @keyframes m-breathe { 0%,100% { opacity: .35 } 50% { opacity: 1 } }
 .m-ai-head { display: flex; align-items: center; gap: 7px; min-height: 20px; margin-bottom: 7px; }
-.m-ai-badge { width: 20px; height: 20px; flex: 0 0 20px; display: grid; place-items: center; border-radius: 7px; background: var(--brand-gradient-vivid); color: #fff; font-size: 10px; font-weight: 800; box-shadow: inset 0 1px 0 rgba(255,255,255,.28); }
 .m-step-count { padding: 0 5px; height: 16px; display: inline-flex; align-items: center; border-radius: 5px; background: var(--surface-3); color: var(--faint); font-size: 9px; }
 .m-ai-text { color: var(--ink-2); font-size: 14px; line-height: 1.78; }
 .m-ai-text :deep(.markdown) { font-size: 14px; line-height: 1.78; }

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { currentSession, state, toast } from '../stores/app'
 import { t } from '../i18n'
 import { resolveMessageLinks } from '../utils/links'
+import AiOrb from './AiOrb.vue'
 import Icon from './Icon.vue'
 import Markdown from './Markdown.vue'
 import ToolCard from './ToolCard.vue'
@@ -389,7 +390,7 @@ function timeLabel(value) {
       <div v-else-if="showEmpty" class="empty-state">
         <div class="empty-inner">
           <div class="welcome-mark">
-            <span class="brand-mark" style="width: 54px; height: 54px; border-radius: 17px; font-size: 23px">H</span>
+            <AiOrb :status="isBusy ? 'running' : 'idle'" :size="70" />
           </div>
           <h2>{{ t('chat.whatBuild') }}</h2>
           <p>
@@ -418,7 +419,7 @@ function timeLabel(value) {
           <template v-else-if="group.kind === 'turn'">
             <div class="log-row assistant-block">
               <div class="log-head">
-                <span class="role-badge bot">H</span>
+                <AiOrb status="done" :size="22" :rings="false" />
                 <span v-if="timeLabel(group.created_at)" class="log-time">{{ timeLabel(group.created_at) }}</span>
                 <span v-if="group.stepCount" class="log-stat mono">{{ t('run.steps') }} {{ group.stepCount }}</span>
               </div>
@@ -470,8 +471,7 @@ function timeLabel(value) {
         <div v-if="liveTools.length || liveText || liveReasoning" class="log-entry live">
           <div class="log-row assistant-block live-block">
             <div class="log-head">
-              <span v-if="isBusy" class="live-run-dot" />
-              <span class="role-badge bot live-badge">H</span>
+              <AiOrb :status="currentSession?.status || 'running'" :size="22" :rings="false" />
               <span v-if="isBusy" class="live-run-phase">{{ livePhase }}</span>
               <span v-if="isBusy && liveElapsed" class="mono log-time">{{ liveElapsed }}</span>
               <span v-if="isBusy && liveTotal" class="mono log-time">{{ liveDone }}/{{ liveTotal }}</span>
@@ -585,10 +585,11 @@ function timeLabel(value) {
   position: relative;
   padding: 14px 16px 14px 18px;
   border: 1px solid var(--ai-border);
-  border-radius: 16px;
+  border-radius: 18px;
   background:
     radial-gradient(460px 220px at 2% -12%, color-mix(in srgb, var(--brand) 12%, transparent), transparent 72%),
     radial-gradient(380px 200px at 102% 124%, color-mix(in srgb, var(--brand-2) 7%, transparent), transparent 70%),
+    radial-gradient(300px 180px at 88% 108%, var(--accent-soft), transparent 72%),
     var(--ai-bubble);
   box-shadow: var(--ai-shadow);
   overflow: hidden;
@@ -602,8 +603,8 @@ function timeLabel(value) {
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: linear-gradient(var(--brand), var(--brand-2));
-  box-shadow: 0 0 16px color-mix(in srgb, var(--brand) 60%, transparent);
-  opacity: .9;
+  box-shadow: 0 0 18px color-mix(in srgb, var(--brand) 62%, transparent);
+  opacity: .92;
   pointer-events: none;
 }
 .assistant-block::after {

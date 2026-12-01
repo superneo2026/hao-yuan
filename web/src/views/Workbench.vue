@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { closeSessionTab, closeSessionTabs, loadActivity, reorderSessionTabs, renameSession, selectSession, startNewTask, state, toggleNotes } from '../stores/app'
 import { kindLabel, sessionTitle, t } from '../i18n'
 import AccountMenu from '../components/AccountMenu.vue'
+import AiOrb from '../components/AiOrb.vue'
 import ApprovalCard from '../components/ApprovalCard.vue'
 import ChatTimeline from '../components/ChatTimeline.vue'
 import Composer from '../components/Composer.vue'
@@ -246,6 +247,7 @@ function goConsole() {
       </button>
       <div class="topbar-left">
         <div class="topbar-title-row">
+          <AiOrb :status="session?.status || 'idle'" :size="28" />
           <div class="topbar-title" @click="editTitle" :title="t('session.clickToRename')">
             {{ currentTitle }}
           </div>

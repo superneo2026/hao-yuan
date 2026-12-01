@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { artifactUrl } from '../../api/client'
 import { currentSession, hideSession, purgeSession, renameSession, selectSession, state, toast } from '../../stores/app'
 import { sessionTitle, t } from '../../i18n'
+import AiOrb from '../../components/AiOrb.vue'
 import ApprovalCard from '../../components/ApprovalCard.vue'
 import Icon from '../../components/Icon.vue'
 import PlanPanel from '../../components/PlanPanel.vue'
@@ -139,6 +140,7 @@ onBeforeUnmount(() => {
       <button type="button" class="chat-icon-btn" :aria-label="t('common.back')" @click="goBack">
         <Icon name="chevron-left" :size="22" />
       </button>
+      <AiOrb :status="session?.status || 'idle'" :size="34" />
       <div class="chat-title-wrap" @click="rename">
         <b class="chat-title truncate">{{ title }}</b>
         <span class="chat-sub">
@@ -207,22 +209,26 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .chat-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background:
-  radial-gradient(720px 380px at 82% -10%, var(--chat-wash-1), transparent 64%),
-  radial-gradient(560px 320px at 0% 108%, var(--chat-wash-2), transparent 62%);
+  radial-gradient(760px 420px at 86% -12%, var(--chat-wash-1), transparent 64%),
+  radial-gradient(620px 360px at -8% 108%, var(--chat-wash-2), transparent 62%),
+  radial-gradient(420px 260px at 50% 44%, color-mix(in srgb, var(--brand) 4%, transparent), transparent 72%);
   transition: transform .16s var(--ease);
 }
 .chat-head {
+  position: relative;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-height: calc(54px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) 8px 0 4px;
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--surface) 86%, transparent);
-  backdrop-filter: blur(18px) saturate(140%);
+  gap: 2px;
+  min-height: calc(56px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 8px 0 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(20px) saturate(145%);
   z-index: 20;
 }
+.chat-head::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 34%, transparent), transparent); pointer-events: none; }
+.chat-head > :deep(.ai-orb) { margin: 0 1px; }
 .chat-icon-btn { width: 40px; height: 40px; flex: 0 0 40px; display: grid; place-items: center; border: 0; border-radius: 12px; background: transparent; color: var(--ink-2); }
 .chat-icon-btn:active { background: var(--surface-3); }
 .chat-icon-btn.active { color: var(--brand); background: var(--brand-soft); }

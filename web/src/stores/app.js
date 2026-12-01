@@ -77,6 +77,7 @@ export const state = reactive({
   notesOpen: false,
   paletteOpen: false,
   newTaskOpen: false,
+  newTaskKind: '',
   theme: localStorage.getItem(THEME) || 'light',
   activeRightTab: 'overview',
   rightPanelOpen: false,
@@ -160,6 +161,8 @@ export const tokenCount = computed(() => {
 export function setTheme(theme, persist = true) {
   state.theme = theme
   document.documentElement.dataset.theme = theme
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#060c0d' : '#0f766e')
   localStorage.setItem(THEME, theme)
   if (persist) api.saveSetting('theme', theme).catch(() => {})
 }

@@ -456,7 +456,7 @@ async function skip() {
 .auth-shell { position: relative; width: min(1000px, 100%); display: grid; grid-template-columns: 1.05fr .95fr; border: 1px solid var(--line-strong); border-radius: 26px; background: color-mix(in srgb, var(--surface) 86%, transparent); backdrop-filter: blur(22px); box-shadow: var(--shadow-soft); overflow: hidden; animation: slide-up .3s var(--ease); }
 .auth-brand { padding: 34px; display: flex; flex-direction: column; gap: 26px; background: linear-gradient(155deg, color-mix(in srgb, var(--brand) 10%, transparent), transparent 55%); border-right: 1px solid var(--line); }
 .auth-logo { display: flex; align-items: center; gap: 11px; }
-.auth-logo .brand-mark { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 18px; background: linear-gradient(140deg, var(--brand), var(--brand-2)); box-shadow: 0 10px 26px rgba(124, 108, 255, .3); }
+.auth-logo .brand-mark { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 18px; background: linear-gradient(140deg, var(--brand), var(--brand-2)); box-shadow: 0 10px 26px color-mix(in srgb, var(--brand) 30%, transparent); }
 .auth-logo b { display: block; font-size: 15px; }
 .auth-logo span { display: block; font-size: 11.5px; color: var(--muted); }
 .auth-copy h1 { margin: 0 0 8px; font-size: clamp(26px, 3vw, 34px); letter-spacing: -.04em; line-height: 1.12; }

@@ -38,7 +38,7 @@ const embodiedReady = computed(() => state.plugins.some((item) => item.name === 
 const kinds = computed(() => allKinds.filter((kind) => kind.id !== 'robot' || embodiedReady.value))
 
 const form = ref({
-  kind: inherited?.kind || 'auto',
+  kind: state.newTaskKind || inherited?.kind || 'auto',
   title: '',
   workspace: inherited?.workspace || state.settings.default_workspace || '',
   provider: inherited?.provider || '',
@@ -95,11 +95,17 @@ function onModelChange(event) {
   form.value.model = model
 }
 
+function close() {
+  state.newTaskKind = ''
+  emit('close')
+}
+
 async function create() {
   if (submitting.value) return
   submitting.value = true
   try {
     const session = await createSession(form.value)
+    state.newTaskKind = ''
     emit('close')
     router.push(sessionPath(session.id))
     toast(t('session.created', { title: sessionTitle(session) }), 'good')
@@ -112,7 +118,7 @@ async function create() {
 </script>
 
 <template>
-  <Modal :title="t('session.newTitle')" :subtitle="t('session.newSubtitle')" width="720px" @close="emit('close')">
+  <Modal :title="t('session.newTitle')" :subtitle="t('session.newSubtitle')" width="720px" @close="close">
     <div class="kind-grid">
       <button
         v-for="kind in kinds"
@@ -211,7 +217,7 @@ async function create() {
     </div>
 
     <template #footer>
-      <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
+      <button class="btn" @click="close">{{ t('common.cancel') }}</button>
       <button class="btn primary" :disabled="submitting" @click="create">
         <span v-if="submitting" class="spinner" />
         <Icon v-else name="arrow-right" :size="15" />

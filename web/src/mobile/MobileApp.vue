@@ -36,6 +36,7 @@ const activeTab = computed(() => {
 
 function goTab(tab) {
   if (tab.id === 'new') {
+    state.newTaskKind = ''
     state.newTaskOpen = true
     return
   }
@@ -156,51 +157,80 @@ onBeforeUnmount(() => {
 .m-subhead-status { display: grid; place-items: center; width: 24px; }
 
 .m-tabs {
+  position: relative;
+  z-index: 50;
   flex: 0 0 auto;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   align-items: end;
-  border-top: 1px solid var(--line);
-  background: color-mix(in srgb, var(--surface) 90%, transparent);
-  backdrop-filter: blur(20px) saturate(140%);
-  padding: 5px 4px calc(5px + env(safe-area-inset-bottom, 0px));
-  z-index: 50;
+  margin: 0 9px calc(7px + env(safe-area-inset-bottom, 0px));
+  padding: 4px 4px 5px;
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  border-radius: 24px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 88%, transparent), color-mix(in srgb, var(--surface-2) 92%, transparent));
+  box-shadow: 0 18px 44px rgba(0, 0, 0, .13), inset 0 1px 0 color-mix(in srgb, #fff 45%, transparent);
+  backdrop-filter: blur(22px) saturate(150%);
 }
 .m-tab {
-  height: 52px;
+  position: relative;
+  height: 50px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   border: 0;
   background: transparent;
   color: var(--faint);
-  font-size: 10px;
-  font-weight: 580;
+  font-size: 9.5px;
+  font-weight: 600;
   letter-spacing: .01em;
-  border-radius: 14px;
-  transition: color .14s var(--ease), background .14s var(--ease);
+  border-radius: 17px;
+  transition: color .14s var(--ease), background .14s var(--ease), transform .14s var(--ease);
   -webkit-tap-highlight-color: transparent;
 }
+.m-tab::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--brand);
+  opacity: 0;
+  transform: scale(.4);
+  transition: opacity .16s var(--ease), transform .16s var(--ease);
+}
 .m-tab svg { transition: transform .16s var(--ease); }
-.m-tab.active { color: var(--brand); }
-.m-tab.active svg { transform: translateY(-1px); }
-.m-tab:active { background: var(--surface-2); }
-.m-tab.primary { justify-content: flex-end; padding-bottom: 2px; }
+.m-tab.active { color: var(--brand); background: color-mix(in srgb, var(--brand) 7%, transparent); }
+.m-tab.active svg { transform: translateY(-1px) scale(1.04); }
+.m-tab.active::after { opacity: 1; transform: scale(1); }
+.m-tab:active { transform: scale(.96); }
+.m-tab.primary { justify-content: flex-end; padding-bottom: 1px; }
+.m-tab.primary::after { display: none; }
 .m-tab-new {
-  width: 48px;
-  height: 48px;
+  position: relative;
+  width: 52px;
+  height: 52px;
   display: grid;
   place-items: center;
-  margin-top: -22px;
-  border-radius: 17px;
+  margin-top: -23px;
+  border-radius: 19px;
   color: #fff;
   background: var(--brand-gradient-vivid);
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--brand) 38%, transparent), inset 0 1px 0 rgba(255, 255, 255, .26);
+  box-shadow: 0 16px 34px color-mix(in srgb, var(--brand) 40%, transparent), inset 0 1px 0 rgba(255, 255, 255, .3);
   border: 1px solid color-mix(in srgb, var(--brand) 70%, #fff);
 }
-.m-tab-new:active { transform: scale(.96); }
+.m-tab-new::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 24px;
+  border: 1px solid color-mix(in srgb, var(--brand) 20%, transparent);
+  opacity: .8;
+}
+.m-tab-new:active { transform: scale(.95); }
 .m-view-enter-active, .m-view-leave-active { transition: opacity .14s var(--ease), transform .14s var(--ease); }
 .m-view-enter-from { opacity: 0; transform: translateY(4px); }
 .m-view-leave-to { opacity: 0; transform: translateY(-3px); }

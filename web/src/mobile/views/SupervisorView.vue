@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, supervisorChatStream } from '../../api/client'
 import { state, toast } from '../../stores/app'
 import { t } from '../../i18n'
+import AiOrb from '../../components/AiOrb.vue'
 import Icon from '../../components/Icon.vue'
 import Markdown from '../../components/Markdown.vue'
 import BottomSheet from '../components/BottomSheet.vue'
@@ -229,6 +230,7 @@ onMounted(() => {
 <template>
   <section class="sup">
     <header class="sup-head">
+      <AiOrb :status="busy ? 'running' : 'idle'" :size="42" />
       <div class="sup-head-copy">
         <b>{{ t('nav.supervisor') }}</b>
         <span>
@@ -246,7 +248,7 @@ onMounted(() => {
 
     <div ref="scroller" class="sup-body">
       <div v-if="!messages.length" class="sup-empty">
-        <span class="sup-orb"><Icon name="brain" :size="24" /></span>
+        <AiOrb :status="busy ? 'running' : 'idle'" :size="70" />
         <b>{{ t('nav.supervisor') }}</b>
         <p>{{ t('supervisor.empty') }}</p>
         <button type="button" class="sup-hint" @click="fillHint('console.hint1')">{{ t('console.hint1') }}</button>
@@ -343,9 +345,9 @@ onMounted(() => {
 .sup-icon:active { background: var(--surface-3); }
 .sup-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 8px 12px 6px; }
 .sup-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
-.sup-orb { width: 60px; height: 60px; display: grid; place-items: center; border-radius: 20px; color: #fff; background: var(--brand-gradient-vivid); box-shadow: 0 16px 40px color-mix(in srgb, var(--brand) 34%, transparent), inset 0 1px 0 rgba(255,255,255,.28); margin-bottom: 14px; }
 .sup-empty b { font-size: 18px; letter-spacing: -.03em; }
 .sup-empty p { max-width: 290px; margin: 7px 0 18px; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+.sup-empty > :deep(.ai-orb) { margin-bottom: 16px; }
 .sup-hint { width: min(320px, 100%); margin-top: 7px; padding: 10px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink-2); font-size: 12px; text-align: left; }
 .sup-hint:active { background: var(--surface-2); }
 .sup-msg { display: flex; gap: 8px; margin-bottom: 14px; }

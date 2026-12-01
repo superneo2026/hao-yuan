@@ -69,7 +69,7 @@ function copy() {
 .diff-row.add .diff-text, .diff-row.add .diff-sign { color: #79e0b4; }
 .diff-row.del { background: rgba(242, 109, 125, .09); }
 .diff-row.del .diff-text, .diff-row.del .diff-sign { color: #f28b98; }
-.diff-row.hunk { background: rgba(124, 108, 255, .10); }
+.diff-row.hunk { background: color-mix(in srgb, var(--brand) 10%, transparent); }
 .diff-row.hunk .diff-text { color: #9aa9ff; }
 .diff-row.file .diff-text, .diff-row.meta .diff-text { color: #6a7488; }
 .diff-empty { height: 100%; min-height: 190px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--muted); font-size: 12px; }
