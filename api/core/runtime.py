@@ -3210,14 +3210,16 @@ class AgentRuntime:
                     "1. Inspect the project (project_scan / list_dir / repo map) before editing.\n"
                     "2. Locate symbols precisely with search_symbol and read_range.\n"
                     "3. Apply minimal patches; never rewrite a file unless it is new.\n"
-                    "4. After code edits, run the relevant verification command once.\n"
-                    "5. Finish with a short summary of files changed, verification result, and any remaining risk.\n"
+                    "4. Batch independent reads in one step; do not re-read files that have not changed.\n"
+                    "5. After code edits, run the relevant verification command once. Once it passes, stop "
+                    "verifying and finish; never copy artifacts outside the workspace.\n"
+                    "6. Finish with a short summary of files changed, verification result, and any remaining risk.\n"
                 )
             parts.append(
                 "\n# Acceptance protocol (highest priority)\n"
                 "- If the task ships a checker or test entry (e.g. /app/check_*.py, /app/tests, run-tests.sh, *_test.py, pytest), run it and keep iterating until it passes before you finish.\n"
                 "- Produce every deliverable at the exact path/format the task names; re-read the requirement before writing the final file.\n"
-                "- Numeric deliverables: re-read the requested precision and units; write full precision by default and confirm the value with a second method or an independent calculation before finishing.\n"
+                "- Numeric deliverables: re-read the requested precision and units and write the exact requested format. Run one independent check when the value is non-trivial; do not repeat the same computation or recompute a value that already passed a check.\n"
                 "- For an explicit deliverable task you are running unattended: do not ask the user to confirm the deliverable; if a detail is ambiguous, take the most literal reading and proceed.\n"
                 "- Do not end the turn with a plan or an apology: end only after the artifacts exist and (if available) the checker passes.\n"
             )
