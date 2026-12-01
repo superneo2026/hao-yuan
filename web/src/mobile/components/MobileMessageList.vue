@@ -3,9 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { currentSession, loadActivity, state } from '../../stores/app'
 import { t } from '../../i18n'
 import AiOrb from '../../components/AiOrb.vue'
+import ExecutionTrace from '../../components/ExecutionTrace.vue'
 import Icon from '../../components/Icon.vue'
 import Markdown from '../../components/Markdown.vue'
-import ToolCard from '../../components/ToolCard.vue'
 
 const scroller = ref(null)
 const autoScroll = ref(true)
@@ -258,7 +258,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-else-if="showEmpty" class="m-empty">
-        <AiOrb :status="isBusy ? 'running' : 'idle'" :size="78" />
+        <AiOrb :status="currentSession?.status || 'idle'" :size="78" />
         <h2>{{ t('chat.whatBuild') }}</h2>
         <p>{{ t('chat.welcomeDesc') }}</p>
         <span class="m-workspace mono">{{ currentSession?.workspace || t('chat.noWorkspace') }}</span>
@@ -289,17 +289,13 @@ onBeforeUnmount(() => {
                   <span class="spacer" />
                   <Icon :name="activityVisible(segment.id) ? 'chevron-down' : 'chevron-right'" :size="13" />
                 </button>
-                <div v-if="activityVisible(segment.id)" class="m-tool-list">
-                  <ToolCard v-for="tool in segment.tools" :key="tool.call_id" :item="tool" :step="tool.step" />
-                </div>
+                <ExecutionTrace v-if="activityVisible(segment.id)" :tools="segment.tools" compact />
               </div>
             </template>
           </div>
 
           <div v-else class="m-tool-only">
-            <div class="m-tool-list standalone">
-              <ToolCard v-for="tool in group.tools" :key="tool.call_id" :item="tool" />
-            </div>
+            <ExecutionTrace :tools="group.tools" compact />
           </div>
         </template>
 
@@ -327,7 +323,7 @@ onBeforeUnmount(() => {
           </details>
 
           <div v-if="liveText" class="m-ai-text streaming">
-            <Markdown :content="liveText" />
+            <Markdown :content="liveText" :streaming="isBusy" />
           </div>
 
           <div v-if="liveTools.length" class="m-tool-group">
@@ -340,9 +336,7 @@ onBeforeUnmount(() => {
               <span v-if="isBusy" class="spinner m-mini-spinner" />
               <Icon :name="liveActivityOpen ? 'chevron-down' : 'chevron-right'" :size="13" />
             </button>
-            <div v-if="liveActivityOpen" class="m-tool-list">
-              <ToolCard v-for="(tool, index) in liveTools" :key="tool.call_id" :item="tool" :step="index + 1" />
-            </div>
+            <ExecutionTrace v-if="liveActivityOpen" :tools="liveTools" compact />
           </div>
         </div>
 
@@ -370,19 +364,19 @@ onBeforeUnmount(() => {
 .m-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 30px 24px; }
 .m-empty p { color: var(--muted); font-size: 12.5px; line-height: 1.65; max-width: 280px; margin: 8px 0 0; }
 .m-empty > :deep(.ai-orb) { margin-bottom: 18px; }
-.m-empty h2 { margin: 0; font-size: 24px; letter-spacing: -.045em; background: linear-gradient(120deg, var(--ink) 26%, color-mix(in srgb, var(--brand) 72%, var(--ink)) 78%, var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.m-empty h2 { margin: 0; font-size: 24px; letter-spacing: -.045em; background: linear-gradient(120deg, var(--ink) 26%, color-mix(in srgb, var(--agent, var(--brand)) 72%, var(--ink)) 78%, var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .m-workspace { display: inline-block; max-width: 84%; margin-top: 14px; padding: 5px 10px; border-radius: 9px; background: color-mix(in srgb, var(--surface) 72%, transparent); border: 1px solid var(--line); color: var(--faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .m-user-bubble { position: relative; max-width: 86%; padding: 10px 13px; border-radius: 18px 18px 6px 18px; background: var(--user-bubble); color: var(--user-bubble-ink); border: 1px solid var(--user-border); box-shadow: 0 12px 30px var(--user-glow), inset 0 1px 0 rgba(255,255,255,.20); font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 .m-time { font-size: 9.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.m-ai-card { position: relative; padding: 13px 14px 13px 16px; border: 1px solid var(--ai-border); border-radius: 18px; background:
-  radial-gradient(420px 200px at 0% -12%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 72%),
+.m-ai-card { position: relative; padding: 13px 14px 13px 16px; border: 1px solid color-mix(in srgb, var(--agent, var(--brand)) 18%, var(--ai-border)); border-radius: 18px; background:
+  radial-gradient(420px 200px at 0% -12%, color-mix(in srgb, var(--agent, var(--brand)) 10%, transparent), transparent 72%),
   radial-gradient(300px 180px at 104% 116%, var(--accent-soft), transparent 70%),
   var(--ai-bubble);
   box-shadow: var(--ai-shadow);
 }
-.m-ai-card::before { content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; width: 3.5px; border-radius: 0 4px 4px 0; background: linear-gradient(var(--brand), var(--brand-2)); box-shadow: 0 0 18px color-mix(in srgb, var(--brand) 55%, transparent); opacity: .85; }
-.m-ai-card::after { content: ""; position: absolute; inset: 0 0 auto 0; height: 1px; border-radius: inherit; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 42%, transparent), color-mix(in srgb, var(--brand-2) 28%, transparent), transparent); opacity: .6; pointer-events: none; }
+.m-ai-card::before { content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; width: 3.5px; border-radius: 0 4px 4px 0; background: linear-gradient(var(--agent, var(--brand)), var(--agent-2, var(--brand-2))); box-shadow: 0 0 18px color-mix(in srgb, var(--agent, var(--brand)) 55%, transparent); opacity: .85; }
+.m-ai-card::after { content: ""; position: absolute; inset: 0 0 auto 0; height: 1px; border-radius: inherit; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--agent, var(--brand)) 42%, transparent), color-mix(in srgb, var(--agent-2, var(--brand-2)) 28%, transparent), transparent); opacity: .6; pointer-events: none; }
 .m-ai-card.live::before { animation: m-breathe 2.2s ease-in-out infinite; }
 @keyframes m-breathe { 0%,100% { opacity: .35 } 50% { opacity: 1 } }
 .m-ai-head { display: flex; align-items: center; gap: 7px; min-height: 20px; margin-bottom: 7px; }
@@ -390,7 +384,7 @@ onBeforeUnmount(() => {
 .m-ai-text { color: var(--ink-2); font-size: 14px; line-height: 1.78; }
 .m-ai-text :deep(.markdown) { font-size: 14px; line-height: 1.78; }
 .m-ai-text :deep(pre) { border-radius: 10px; }
-.m-ai-text.streaming :deep(.markdown > :last-child::after) { content: ''; display: inline-block; width: 5px; height: 1em; margin-left: 2px; border-radius: 2px; background: var(--brand); vertical-align: text-bottom; animation: m-caret 1s steps(1) infinite; }
+.m-ai-text.streaming :deep(.markdown > :last-child::after) { content: ''; display: inline-block; width: 5px; height: 1em; margin-left: 2px; border-radius: 2px; background: var(--agent, var(--brand)); vertical-align: text-bottom; animation: m-caret 1s steps(1) infinite; }
 @keyframes m-caret { 50% { opacity: 0 } }
 .m-reasoning { margin: 0 0 9px; border: 1px solid var(--line); border-radius: 9px; background: color-mix(in srgb, var(--surface-2) 65%, transparent); overflow: hidden; }
 .m-reasoning summary { padding: 7px 10px; color: var(--muted); font-size: 11.5px; }
@@ -401,12 +395,9 @@ onBeforeUnmount(() => {
 .m-tool-count { height: 16px; padding: 0 5px; display: inline-flex; align-items: center; border-radius: 5px; background: var(--surface-3); font-size: 9.5px; color: var(--muted); }
 .m-tool-fail { color: var(--bad); font-size: 10px; }
 .m-mini-spinner { width: 10px; height: 10px; }
-.m-tool-list { border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface-2) 50%, var(--surface)); overflow: hidden; }
-.m-tool-list.standalone { border-radius: 11px; }
-.m-tool-list > :deep(* + *) { border-top: 1px solid var(--line); }
 .m-tool-only { align-self: stretch; }
 .m-live-status { display: flex; align-items: center; gap: 8px; padding: 2px 4px; color: var(--muted); font-size: 11.5px; }
-.m-live-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 16%, transparent); animation: pulse 1.6s infinite; }
+.m-live-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--agent, var(--brand)); box-shadow: 0 0 0 4px color-mix(in srgb, var(--agent, var(--brand)) 16%, transparent); animation: pulse 1.6s infinite; }
 .m-live-phase { font-weight: 650; color: var(--ink-2); }
 .m-live-model { font-size: 9.5px; color: var(--faint); }
 .m-run-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 4px 0; border-top: 1px dashed var(--line); color: var(--faint); font-size: 10.5px; }

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRouter } from 'vue-router'
 import { closeSessionTab, closeSessionTabs, loadActivity, reorderSessionTabs, renameSession, selectSession, startNewTask, state, toggleNotes } from '../stores/app'
 import { kindLabel, sessionTitle, t } from '../i18n'
+import { agentClass } from '../utils/agent'
 import AccountMenu from '../components/AccountMenu.vue'
 import AiOrb from '../components/AiOrb.vue'
 import ApprovalCard from '../components/ApprovalCard.vue'
@@ -247,7 +248,7 @@ function goConsole() {
       </button>
       <div class="topbar-left">
         <div class="topbar-title-row">
-          <AiOrb :status="session?.status || 'idle'" :size="28" />
+          <AiOrb :status="session?.status || 'idle'" :size="28" :class="agentClass(session?.kind)" />
           <div class="topbar-title" @click="editTitle" :title="t('session.clickToRename')">
             {{ currentTitle }}
           </div>
@@ -285,12 +286,12 @@ function goConsole() {
         v-for="tab in tabs"
         :key="tab.id"
         class="session-tab"
-        :class="{
+        :class="[agentClass(tab.kind), {
           active: tab.id === state.currentId,
           dragging: tabDrag.id === tab.id,
           'drop-before': tabDrag.overId === tab.id && tabDrag.edge === 'before',
           'drop-after': tabDrag.overId === tab.id && tabDrag.edge === 'after'
-        }"
+        }]""
         role="tab"
         tabindex="0"
         :aria-selected="tab.id === state.currentId"
@@ -395,7 +396,7 @@ function goConsole() {
 .topbar-left { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .topbar-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .topbar-title { font-size: 13.5px; font-weight: 620; letter-spacing: -.01em; cursor: pointer; max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.topbar-title:hover { color: var(--brand); }
+.topbar-title:hover { color: var(--agent, var(--brand)); }
 .new-chat-btn {
   display: inline-grid;
   place-items: center;
@@ -442,7 +443,7 @@ function goConsole() {
   transition: background .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease);
 }
 .session-tab:hover { background: var(--surface); border-color: var(--line-strong); color: var(--ink-2); }
-.session-tab.active { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
+.session-tab.active { background: var(--agent-soft, var(--brand-soft)); border-color: var(--agent-line, var(--brand-line)); color: var(--agent, var(--brand)); }
 .session-tab .tab-title { max-width: 160px; }
 .session-tab.active .tab-title { color: var(--ink); font-weight: 600; }
 .session-tab .status-dot { flex: 0 0 5px; width: 5px; height: 5px; }

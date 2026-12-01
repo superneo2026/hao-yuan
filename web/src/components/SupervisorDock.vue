@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, supervisorChatStream } from '../api/client'
 import { state, toast } from '../stores/app'
 import { t } from '../i18n'
+import { agentClass } from '../utils/agent'
 import { resolveMessageLinks } from '../utils/links'
 import Icon from './Icon.vue'
 import Markdown from './Markdown.vue'
@@ -531,7 +532,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="sup-dock" :class="{ open, expanded, collapsed: state.sidebarCollapsed }" :style="dockStyle">
+  <div class="sup-dock" :class="[agentClass('supervisor'), { open, expanded, collapsed: state.sidebarCollapsed }]" :style="dockStyle">
     <transition name="sup-pop">
       <section
         v-show="open"
@@ -693,9 +694,9 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   color: #fff;
-  background: linear-gradient(140deg, var(--brand), var(--brand-2));
-  border: 1px solid color-mix(in srgb, var(--brand) 40%, transparent);
-  box-shadow: 0 16px 36px color-mix(in srgb, var(--brand) 42%, transparent);
+  background: linear-gradient(140deg, var(--agent, var(--brand)), var(--agent-2, var(--brand-2)));
+  border: 1px solid color-mix(in srgb, var(--agent, var(--brand)) 40%, transparent);
+  box-shadow: 0 16px 36px color-mix(in srgb, var(--agent, var(--brand)) 42%, transparent);
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -770,7 +771,7 @@ onBeforeUnmount(() => {
   place-items: center;
   font-weight: 800;
   color: #fff;
-  background: linear-gradient(140deg, var(--brand), var(--brand-2));
+  background: linear-gradient(140deg, var(--agent, var(--brand)), var(--agent-2, var(--brand-2)));
   flex: 0 0 30px;
 }
 .sup-title { display: flex; flex-direction: column; min-width: 0; }
@@ -798,7 +799,7 @@ onBeforeUnmount(() => {
   font-size: 10.5px;
   cursor: pointer;
 }
-.sup-id:hover { border-color: var(--brand-line); color: var(--brand); }
+.sup-id:hover { border-color: var(--agent-line, var(--brand-line)); color: var(--agent, var(--brand)); }
 .sup-id-label { font-size: 9.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
 .sup-id code { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-2); }
 .sup-link { width: 24px; height: 24px; flex: 0 0 24px; }
@@ -825,7 +826,7 @@ onBeforeUnmount(() => {
 .sup-hint p { font-size: 12px; max-width: 280px; line-height: 1.6; }
 .sup-empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; padding: 30px; }
 .chip { padding: 6px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); font-size: 11.5px; cursor: pointer; }
-.chip:hover { border-color: var(--brand-line); color: var(--brand); }
+.chip:hover { border-color: var(--agent-line, var(--brand-line)); color: var(--agent, var(--brand)); }
 .sup-msg { display: flex; gap: 8px; max-width: 100%; }
 .sup-msg.user { justify-content: flex-end; }
 .msg-avatar {
@@ -838,7 +839,7 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 800;
   color: #fff;
-  background: linear-gradient(140deg, var(--brand), var(--brand-2));
+  background: linear-gradient(140deg, var(--agent, var(--brand)), var(--agent-2, var(--brand-2)));
   margin-top: 2px;
 }
 .msg-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 88%; }
@@ -852,8 +853,8 @@ onBeforeUnmount(() => {
 }
 .sup-msg.user .bubble {
   white-space: pre-wrap;
-  background: var(--brand-soft);
-  border: 1px solid var(--brand-line);
+  background: var(--agent-soft, var(--brand-soft));
+  border: 1px solid var(--agent-line, var(--brand-line));
   color: var(--ink);
   border-bottom-right-radius: 5px;
 }
@@ -882,14 +883,14 @@ onBeforeUnmount(() => {
 .sup-msg.assistant .bubble :deep(code) {
   font-family: var(--font-mono);
   font-size: .9em;
-  background: color-mix(in srgb, var(--brand) 10%, var(--surface-3));
+  background: color-mix(in srgb, var(--agent, var(--brand)) 10%, var(--surface-3));
   padding: .08em .34em;
   border-radius: 4px;
 }
 .sup-msg.assistant .bubble :deep(pre) { margin: 7px 0; padding: 9px 11px; border-radius: 9px; font-size: 11px; line-height: 1.5; }
 .sup-msg.assistant .bubble :deep(pre code) { background: transparent; padding: 0; font-size: inherit; }
-.sup-msg.assistant .bubble :deep(blockquote) { margin: 6px 0; padding: .1em 0 .1em .7em; border-left: 2px solid var(--brand-line); color: var(--muted); }
-.sup-msg.assistant .bubble :deep(a) { color: var(--brand); text-decoration: underline; text-underline-offset: 2px; }
+.sup-msg.assistant .bubble :deep(blockquote) { margin: 6px 0; padding: .1em 0 .1em .7em; border-left: 2px solid var(--agent-line, var(--brand-line)); color: var(--muted); }
+.sup-msg.assistant .bubble :deep(a) { color: var(--agent, var(--brand)); text-decoration: underline; text-underline-offset: 2px; }
 .sup-msg.assistant .bubble :deep(hr) { margin: 10px 0; border: none; border-top: 1px solid var(--line); }
 .sup-msg.assistant .bubble :deep(table) { width: 100%; border-collapse: collapse; margin: 7px 0; font-size: 11px; }
 .sup-msg.assistant .bubble :deep(th),
@@ -912,15 +913,15 @@ onBeforeUnmount(() => {
 }
 .msg-copy:hover { color: var(--ink); background: var(--surface-3); border-color: var(--line); }
 .msg-copy.done { color: var(--good); }
-.caret { display: inline-block; width: 2px; height: 13px; margin-left: 2px; vertical-align: -2px; background: var(--brand); animation: sup-blink 1s steps(2) infinite; }
+.caret { display: inline-block; width: 2px; height: 13px; margin-left: 2px; vertical-align: -2px; background: var(--agent, var(--brand)); animation: sup-blink 1s steps(2) infinite; }
 @keyframes sup-blink { 50% { opacity: 0; } }
 .sup-typing { display: flex; align-items: center; gap: 7px; color: var(--muted); }
 .sup-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 .sup-action { font-size: 10.5px; padding: 3px 8px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); }
 .history-list { display: flex; flex-direction: column; gap: 6px; }
 .history-item { display: flex; align-items: center; gap: 8px; padding: 10px 11px; border-radius: 11px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; transition: border-color .15s var(--ease), background .15s var(--ease); }
-.history-item:hover { border-color: var(--brand-line); }
-.history-item.active { border-color: var(--brand-line); background: var(--brand-soft); }
+.history-item:hover { border-color: var(--agent-line, var(--brand-line)); }
+.history-item.active { border-color: var(--agent-line, var(--brand-line)); background: var(--agent-soft, var(--brand-soft)); }
 .history-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .history-main b { font-size: 12.5px; }
 .history-sub { font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

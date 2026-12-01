@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { artifactUrl } from '../../api/client'
 import { currentSession, hideSession, purgeSession, renameSession, selectSession, state, toast } from '../../stores/app'
 import { sessionTitle, t } from '../../i18n'
+import { agentClass } from '../../utils/agent'
 import AiOrb from '../../components/AiOrb.vue'
 import ApprovalCard from '../../components/ApprovalCard.vue'
 import Icon from '../../components/Icon.vue'
@@ -135,7 +136,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="chat-view" :style="swipe.active && swipe.dx ? { transform: `translateX(${Math.min(swipe.dx, 48)}px)` } : null">
+  <section class="chat-view" :class="agentClass(session?.kind)" :style="swipe.active && swipe.dx ? { transform: `translateX(${Math.min(swipe.dx, 48)}px)` } : null">
     <header class="chat-head">
       <button type="button" class="chat-icon-btn" :aria-label="t('common.back')" @click="goBack">
         <Icon name="chevron-left" :size="22" />

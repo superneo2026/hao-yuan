@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, supervisorChatStream } from '../../api/client'
 import { state, toast } from '../../stores/app'
 import { t } from '../../i18n'
+import { agentClass } from '../../utils/agent'
 import AiOrb from '../../components/AiOrb.vue'
 import Icon from '../../components/Icon.vue'
 import Markdown from '../../components/Markdown.vue'
@@ -228,7 +229,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="sup">
+  <section class="sup" :class="agentClass('supervisor')">
     <header class="sup-head">
       <AiOrb :status="busy ? 'running' : 'idle'" :size="42" />
       <div class="sup-head-copy">
@@ -263,7 +264,7 @@ onMounted(() => {
               <div v-if="message.streaming && !message.content" class="sup-typing">
                 <span class="spinner" /> {{ t('supervisor.thinking') }}
               </div>
-              <Markdown v-else :content="message.content" />
+              <Markdown v-else :content="message.content" :streaming="message.streaming" />
               <span v-if="message.streaming && message.content" class="sup-caret" />
             </template>
             <template v-else>{{ message.content }}</template>

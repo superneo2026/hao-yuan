@@ -84,26 +84,26 @@ const statusLabel = {
 .plan-empty b { font-size: 12.5px; color: var(--ink-2); }
 .plan-empty p { margin: 0; max-width: 220px; font-size: 11px; line-height: 1.55; color: var(--faint); }
 
-.plan-hero { display: flex; align-items: center; gap: 12px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 14px; background: linear-gradient(150deg, var(--surface), color-mix(in srgb, var(--brand) 5%, var(--surface))); }
+.plan-hero { display: flex; align-items: center; gap: 12px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 14px; background: linear-gradient(150deg, var(--surface), color-mix(in srgb, var(--agent, var(--brand)) 5%, var(--surface))); }
 .hero-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .hero-kicker { font-size: 9px; text-transform: uppercase; letter-spacing: .1em; font-weight: 680; color: var(--muted); }
-.hero-kicker.doing { color: var(--brand); }
+.hero-kicker.doing { color: var(--agent, var(--brand)); }
 .hero-kicker.bad { color: var(--bad); }
 .hero-copy b { font-size: 13px; font-weight: 640; letter-spacing: -.01em; line-height: 1.35; word-break: break-word; }
 .hero-sub { font-size: 10.5px; color: var(--faint); }
-.gauge { position: relative; width: 48px; height: 48px; flex: 0 0 48px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--brand) var(--angle), var(--surface-3) 0); transition: background .45s var(--ease); }
+.gauge { position: relative; width: 48px; height: 48px; flex: 0 0 48px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--agent, var(--brand)) var(--angle), var(--surface-3) 0); transition: background .45s var(--ease); }
 .gauge::before { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--surface); }
 .gauge span { position: relative; font-size: 11.5px; font-weight: 740; color: var(--ink-2); letter-spacing: -.03em; }
 .gauge i { font-style: normal; font-size: 8px; font-weight: 600; color: var(--faint); margin-left: 1px; }
 
-.plan-now { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 11px; background: var(--brand-soft); border: 1px solid var(--brand-line); }
-.now-pulse { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--brand); margin-top: 6px; animation: plan-pulse 1.6s infinite; }
+.plan-now { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 11px; background: var(--agent-soft, var(--brand-soft)); border: 1px solid var(--agent-line, var(--brand-line)); }
+.now-pulse { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--agent, var(--brand)); margin-top: 6px; animation: plan-pulse 1.6s infinite; }
 .now-pulse.waiting { background: var(--faint); animation: none; }
 .now-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.now-copy span { font-size: 8.5px; text-transform: uppercase; letter-spacing: .09em; font-weight: 680; color: var(--brand); }
+.now-copy span { font-size: 8.5px; text-transform: uppercase; letter-spacing: .09em; font-weight: 680; color: var(--agent, var(--brand)); }
 .now-copy b { font-size: 11.5px; font-weight: 560; color: var(--ink); line-height: 1.4; word-break: break-word; }
 @keyframes plan-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 40%, transparent); }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--agent, var(--brand)) 40%, transparent); }
   70% { box-shadow: 0 0 0 6px transparent; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
@@ -123,7 +123,7 @@ const statusLabel = {
   60% { transform: scale(1.12); }
   100% { transform: scale(1); }
 }
-.plan-step.doing .step-marker { background: var(--brand-soft); color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 12%, transparent); }
+.plan-step.doing .step-marker { background: var(--agent-soft, var(--brand-soft)); color: var(--agent, var(--brand)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent, var(--brand)) 12%, transparent); }
 .plan-step.failed .step-marker { background: var(--bad-soft); color: var(--bad); }
 .plan-step.skipped .step-marker { background: var(--surface-3); color: var(--faint); }
 .step-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
@@ -133,6 +133,6 @@ const statusLabel = {
 .step-note { font-size: 10.5px; color: var(--faint); line-height: 1.45; word-break: break-word; }
 .step-state { flex: 0 0 auto; margin-top: 2px; font-size: 9px; font-weight: 650; text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
 .plan-step.done .step-state { color: var(--good); }
-.plan-step.doing .step-state { color: var(--brand); }
+.plan-step.doing .step-state { color: var(--agent, var(--brand)); }
 .plan-step.failed .step-state { color: var(--bad); }
 </style>

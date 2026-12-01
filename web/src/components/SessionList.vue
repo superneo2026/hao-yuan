@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { state, selectSession, hideSession, purgeSession } from '../stores/app'
 import { formatRelativeTime, kindLabel, sessionTitle, t } from '../i18n'
+import { agentClass, agentIcon } from '../utils/agent'
 import Icon from './Icon.vue'
 
 const emit = defineEmits(['new'])
@@ -11,16 +12,6 @@ const router = useRouter()
 const pageSize = 20
 const currentPage = ref(1)
 const pageInput = ref('1')
-
-const kindIcon = {
-  auto: 'sparkles',
-  dev: 'terminal',
-  coding: 'terminal',
-  plan: 'document',
-  video: 'video',
-  robot: 'cpu',
-  general: 'message'
-}
 
 const groups = computed(() => {
   const active = []
@@ -175,9 +166,9 @@ async function hide(session) {
         :class="{ active: state.currentId === session.id, hidden: session.hidden }"
         @click="open(session)"
       >
-        <span class="session-icon" :class="{ running: ['running','queued'].includes(session.status) }">
+        <span class="session-icon" :class="[agentClass(session.kind), { running: ['running','queued'].includes(session.status) }]">
           <span v-if="['running','queued'].includes(session.status)" class="spinner" style="width: 12px; height: 12px" />
-          <Icon v-else :name="kindIcon[session.kind] || 'message'" :size="14" />
+          <Icon v-else :name="agentIcon(session.kind)" :size="14" />
         </span>
         <span class="session-copy">
           <span class="session-title truncate">{{ sessionTitle(session) }}</span>
@@ -243,16 +234,16 @@ async function hide(session) {
   color: var(--ink-2); transition: background .15s var(--ease), border-color .15s var(--ease);
 }
 .session-item:hover { background: var(--surface-2); }
-.session-item.active { background: var(--brand-soft); border-color: var(--brand-line); color: var(--ink); }
+.session-item.active { background: var(--agent-soft, var(--brand-soft)); border-color: var(--agent-line, var(--brand-line)); color: var(--ink); }
 .session-item.hidden { opacity: .55; }
-.session-icon { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--surface-2); color: var(--muted); flex: 0 0 24px; margin-top: 1px; }
-.session-item.active .session-icon { color: var(--brand); background: color-mix(in srgb, var(--brand) 14%, transparent); }
+.session-icon { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--agent-soft, var(--surface-2)); color: var(--agent, var(--muted)); border: 1px solid color-mix(in srgb, var(--agent, var(--line)) 16%, transparent); flex: 0 0 24px; margin-top: 1px; }
+.session-item.active .session-icon { color: var(--agent, var(--brand)); background: var(--agent-soft, var(--brand-soft)); border-color: var(--agent-line, var(--brand-line)); }
 .session-icon.running { color: var(--brand-2); }
 .session-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .session-title { font-size: 13px; font-weight: 540; }
 .session-meta { display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 10.5px; }
 .session-meta .status-dot { width: 5px; height: 5px; flex-basis: 5px; }
-.plan-mini { color: var(--brand); }
+.plan-mini { color: var(--agent, var(--brand)); }
 .session-actions { display: none; gap: 2px; margin-top: -2px; }
 .session-item:hover .session-actions { display: flex; }
 .session-pager { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px 2px; }

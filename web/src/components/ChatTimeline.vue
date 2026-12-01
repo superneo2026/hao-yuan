@@ -2,11 +2,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { currentSession, state, toast } from '../stores/app'
 import { t } from '../i18n'
+import { agentClass } from '../utils/agent'
 import { resolveMessageLinks } from '../utils/links'
 import AiOrb from './AiOrb.vue'
+import ExecutionTrace from './ExecutionTrace.vue'
 import Icon from './Icon.vue'
 import Markdown from './Markdown.vue'
-import ToolCard from './ToolCard.vue'
 
 const scroller = ref(null)
 const autoScroll = ref(true)
@@ -378,7 +379,7 @@ function timeLabel(value) {
 </script>
 
 <template>
-  <div class="timeline-wrap">
+  <div class="timeline-wrap" :class="agentClass(currentSession?.kind)">
     <div ref="scroller" class="timeline scroll-y" @scroll="onScroll">
       <div v-if="state.switching" class="empty-state">
         <div class="empty-inner">
@@ -390,7 +391,7 @@ function timeLabel(value) {
       <div v-else-if="showEmpty" class="empty-state">
         <div class="empty-inner">
           <div class="welcome-mark">
-            <AiOrb :status="isBusy ? 'running' : 'idle'" :size="70" />
+            <AiOrb :status="currentSession?.status || 'idle'" :size="70" />
           </div>
           <h2>{{ t('chat.whatBuild') }}</h2>
           <p>
@@ -443,7 +444,7 @@ function timeLabel(value) {
                     <Icon :name="activityVisible(segment.id) ? 'chevron-down' : 'chevron-right'" :size="12" />
                   </button>
                   <div v-show="activityVisible(segment.id)" class="tool-list">
-                    <ToolCard v-for="tool in segment.tools" :key="tool.call_id" :item="tool" :step="tool.step" />
+                    <ExecutionTrace :tools="segment.tools" />
                   </div>
                 </div>
               </template>
@@ -453,7 +454,7 @@ function timeLabel(value) {
           <template v-else>
             <div class="log-row tool-only">
               <div class="tool-list">
-                <ToolCard v-for="tool in group.tools" :key="tool.call_id" :item="tool" />
+                <ExecutionTrace :tools="group.tools" />
               </div>
             </div>
           </template>
@@ -481,7 +482,7 @@ function timeLabel(value) {
             </div>
 
             <div v-if="liveText" class="assistant-text" :class="{ streaming: isBusy }">
-              <Markdown :content="liveText" />
+              <Markdown :content="liveText" :streaming="isBusy" />
             </div>
 
             <div v-if="liveTools.length" class="tool-group">
@@ -495,7 +496,7 @@ function timeLabel(value) {
                 <Icon :name="liveActivityOpen ? 'chevron-down' : 'chevron-right'" :size="12" />
               </button>
               <div v-show="liveActivityOpen" class="tool-list">
-                <ToolCard v-for="(tool, index) in liveTools" :key="tool.call_id" :item="tool" :step="index + 1" />
+                <ExecutionTrace :tools="liveTools" />
               </div>
             </div>
           </div>
@@ -587,8 +588,8 @@ function timeLabel(value) {
   border: 1px solid var(--ai-border);
   border-radius: 18px;
   background:
-    radial-gradient(460px 220px at 2% -12%, color-mix(in srgb, var(--brand) 12%, transparent), transparent 72%),
-    radial-gradient(380px 200px at 102% 124%, color-mix(in srgb, var(--brand-2) 7%, transparent), transparent 70%),
+    radial-gradient(460px 220px at 2% -12%, color-mix(in srgb, var(--agent, var(--brand)) 12%, transparent), transparent 72%),
+    radial-gradient(380px 200px at 102% 124%, color-mix(in srgb, var(--agent-2, var(--brand-2)) 7%, transparent), transparent 70%),
     radial-gradient(300px 180px at 88% 108%, var(--accent-soft), transparent 72%),
     var(--ai-bubble);
   box-shadow: var(--ai-shadow);
@@ -602,8 +603,8 @@ function timeLabel(value) {
   bottom: 12px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: linear-gradient(var(--brand), var(--brand-2));
-  box-shadow: 0 0 18px color-mix(in srgb, var(--brand) 62%, transparent);
+  background: linear-gradient(var(--agent, var(--brand)), var(--agent-2, var(--brand-2)));
+  box-shadow: 0 0 18px color-mix(in srgb, var(--agent, var(--brand)) 62%, transparent);
   opacity: .92;
   pointer-events: none;
 }
@@ -612,7 +613,7 @@ function timeLabel(value) {
   position: absolute;
   inset: 0 0 auto 0;
   height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 42%, transparent), color-mix(in srgb, var(--brand-2) 30%, transparent), transparent);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--agent, var(--brand)) 42%, transparent), color-mix(in srgb, var(--agent-2, var(--brand-2)) 30%, transparent), transparent);
   opacity: .55;
   pointer-events: none;
 }
@@ -627,7 +628,7 @@ function timeLabel(value) {
   height: 1.02em;
   margin-left: 2px;
   border-radius: 2px;
-  background: var(--brand);
+  background: var(--agent, var(--brand));
   vertical-align: text-bottom;
   animation: caret 1s steps(1) infinite;
 }
@@ -651,8 +652,7 @@ function timeLabel(value) {
 .tool-group-head .spacer { flex: 1; }
 .tool-group-count { font-size: 9.5px; padding: 0 5px; height: 15px; display: inline-flex; align-items: center; border-radius: 4px; background: var(--surface-3); color: var(--muted); }
 .tool-group-dur { font-size: 10px; color: var(--faint); }
-.tool-list { border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface-2) 45%, var(--surface)); overflow: hidden; }
-.tool-list > * + * { border-top: 1px solid var(--line); }
+.tool-list { min-width: 0; }
 
 .live-run { display: flex; align-items: center; gap: 9px; padding: 2px 2px; font-size: 11.5px; color: var(--muted); }
 .live-run-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 16%, transparent); animation: pulse 1.6s infinite; }

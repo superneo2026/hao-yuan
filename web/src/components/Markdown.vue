@@ -1,12 +1,13 @@
 <script setup>
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { i18n, t } from '../i18n'
 import { resolveMessageLinks } from '../utils/links'
 
 const props = defineProps({
-  content: { type: String, default: '' }
+  content: { type: String, default: '' },
+  streaming: { type: Boolean, default: false }
 })
 
 const root = ref(null)
@@ -17,6 +18,8 @@ function render(value) {
 }
 
 const html = ref(render(props.content))
+let frame = 0
+let pending = props.content
 
 function decorate() {
   nextTick(() => {
@@ -49,25 +52,50 @@ function decorate() {
   })
 }
 
+function apply(value) {
+  html.value = render(value)
+  decorate()
+}
+
+function schedule(value) {
+  pending = value
+  if (frame) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    apply(pending)
+  })
+}
+
 watch(
   () => props.content,
   (value) => {
-    html.value = render(value)
-    decorate()
+    if (props.streaming) {
+      schedule(value)
+      return
+    }
+    if (frame) {
+      cancelAnimationFrame(frame)
+      frame = 0
+    }
+    apply(value)
   }
 )
 
 watch(
   () => i18n.locale,
   () => {
-    html.value = render(props.content)
-    decorate()
+    if (frame) cancelAnimationFrame(frame)
+    frame = 0
+    apply(props.content)
   }
 )
 
 onMounted(decorate)
+onBeforeUnmount(() => {
+  if (frame) cancelAnimationFrame(frame)
+})
 </script>
 
 <template>
-  <div ref="root" class="markdown" v-html="html" />
+  <div ref="root" class="markdown" :class="{ 'is-streaming': streaming }" v-html="html" />
 </template>

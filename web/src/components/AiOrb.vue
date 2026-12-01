@@ -35,8 +35,8 @@ const style = computed(() => ({ '--orb-size': px.value }))
 
 <style scoped>
 .ai-orb {
-  --orb-tone: var(--brand);
-  --orb-tone-2: var(--brand-2);
+  --orb-tone: var(--agent, var(--brand));
+  --orb-tone-2: var(--agent-2, var(--brand-2));
   position: relative;
   width: var(--orb-size);
   height: var(--orb-size);

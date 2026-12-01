@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { artifactUrl } from '../api/client'
 import { currentSession, revertStep, state } from '../stores/app'
+import { agentClass } from '../utils/agent'
 import { t } from '../i18n'
 import Icon from './Icon.vue'
 import PlanPanel from './PlanPanel.vue'
@@ -37,7 +38,7 @@ function isImage(item) {
 </script>
 
 <template>
-  <aside class="right-panel">
+  <aside class="right-panel" :class="agentClass(session?.kind)">
     <header class="panel-head">
       <span class="panel-icon"><Icon name="layers" :size="15" /></span>
       <div class="panel-title">
@@ -92,8 +93,8 @@ function isImage(item) {
 
 <style scoped>
 .right-panel { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 72%, transparent); backdrop-filter: blur(16px); }
-.panel-head { display: flex; align-items: center; gap: 9px; padding: 13px 12px 12px 14px; border-bottom: 1px solid var(--line); background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 6%, transparent), transparent 70%); }
-.panel-icon { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); border: 1px solid var(--brand-line); }
+.panel-head { display: flex; align-items: center; gap: 9px; padding: 13px 12px 12px 14px; border-bottom: 1px solid var(--line); background: linear-gradient(135deg, color-mix(in srgb, var(--agent, var(--brand)) 6%, transparent), transparent 70%); }
+.panel-icon { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9px; display: grid; place-items: center; background: var(--agent-soft, var(--brand-soft)); color: var(--agent, var(--brand)); border: 1px solid var(--agent-line, var(--brand-line)); }
 .panel-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
 .panel-title b { font-size: 12.5px; font-weight: 640; letter-spacing: -.01em; }
 .panel-title span { font-size: 10.5px; color: var(--muted); }

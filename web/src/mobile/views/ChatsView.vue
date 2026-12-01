@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { hideSession, loadSessions, purgeSession, renameSession, selectSession, state, toast } from '../../stores/app'
 import { formatRelativeTime, kindLabel, sessionTitle, t } from '../../i18n'
+import { agentClass, agentIcon } from '../../utils/agent'
 import AiOrb from '../../components/AiOrb.vue'
 import Icon from '../../components/Icon.vue'
 import PwaInstallButton from '../../components/PwaInstallButton.vue'
@@ -15,16 +16,6 @@ const searchOpen = ref(false)
 const menuOpen = ref(false)
 const menuSession = ref(null)
 let refreshTimer = null
-
-const kindIcon = {
-  auto: 'sparkles',
-  dev: 'terminal',
-  coding: 'terminal',
-  plan: 'document',
-  video: 'video',
-  robot: 'cpu',
-  general: 'message'
-}
 
 const quickKinds = [
   { id: 'dev', labelKey: 'newTask.coding', icon: 'terminal' },
@@ -218,7 +209,7 @@ onBeforeUnmount(() => {
           <Icon name="arrow-right" :size="15" class="hero-cta-arrow" />
         </button>
         <div class="hero-chips">
-          <button v-for="kind in quickKinds" :key="kind.id" type="button" class="hero-chip" @click="startTask(kind.id)">
+          <button v-for="kind in quickKinds" :key="kind.id" type="button" class="hero-chip" :class="agentClass(kind.id)" @click="startTask(kind.id)">
             <Icon :name="kind.icon" :size="12" />
             {{ t(kind.labelKey) }}
           </button>
@@ -231,16 +222,16 @@ onBeforeUnmount(() => {
           <span class="section-count">{{ activeSessions.length }}</span>
         </div>
         <div class="mission-scroller">
-          <button v-for="session in activeSessions" :key="session.id" type="button" class="mission-card" @click="open(session)">
+          <button v-for="session in activeSessions" :key="session.id" type="button" class="mission-card" :class="agentClass(session.kind)" @click="open(session)">
             <div class="mission-top">
-              <AiOrb :status="session.status" :size="30" :rings="false" />
+              <AiOrb :status="session.status" :size="30" :rings="false" :class="agentClass(session.kind)" />
               <span class="mission-status">{{ t(statusKey(session.status)) }}</span>
               <span class="spacer" />
               <span class="status-dot" :class="dotClass(session.status)" />
             </div>
             <b class="truncate">{{ sessionTitle(session) }}</b>
             <span class="mission-meta">
-              <Icon :name="kindIcon[session.kind] || 'message'" :size="11" />
+              <Icon :name="agentIcon(session.kind)" :size="11" />
               {{ kindLabel(session.kind) }} · {{ formatRelativeTime(session.updated_at) }}
             </span>
             <span class="mission-flow" />
@@ -271,8 +262,8 @@ onBeforeUnmount(() => {
             @click="open(session)"
             @keydown.enter.prevent="open(session)"
           >
-            <span class="session-icon" :class="{ active: ['running', 'queued', 'waiting_input'].includes(session.status) }">
-              <Icon :name="kindIcon[session.kind] || 'message'" :size="17" />
+            <span class="session-icon" :class="[agentClass(session.kind), { active: ['running', 'queued', 'waiting_input'].includes(session.status) }]">
+              <Icon :name="agentIcon(session.kind)" :size="17" />
               <span v-if="['running', 'queued'].includes(session.status)" class="session-ping" />
             </span>
             <div class="session-copy">
@@ -362,25 +353,25 @@ onBeforeUnmount(() => {
   overflow: hidden;
   margin-bottom: 16px;
   padding: 18px 16px 15px;
-  border: 1px solid var(--brand-line);
+  border: 1px solid var(--agent-line, var(--brand-line));
   border-radius: 26px;
   background:
-    radial-gradient(320px 190px at 92% 2%, color-mix(in srgb, var(--brand) 24%, transparent), transparent 68%),
+    radial-gradient(320px 190px at 92% 2%, color-mix(in srgb, var(--agent, var(--brand)) 24%, transparent), transparent 68%),
     radial-gradient(280px 200px at 0% 110%, var(--accent-soft), transparent 70%),
     linear-gradient(150deg, color-mix(in srgb, var(--surface) 92%, var(--brand) 8%), var(--surface));
-  box-shadow: 0 22px 54px color-mix(in srgb, var(--brand) 14%, transparent), var(--shadow-card);
+  box-shadow: 0 22px 54px color-mix(in srgb, var(--agent, var(--brand)) 14%, transparent), var(--shadow-card);
 }
 .hero-card::after {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
   height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 60%, transparent), color-mix(in srgb, var(--brand-2) 40%, transparent), transparent);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--agent, var(--brand)) 60%, transparent), color-mix(in srgb, var(--agent-2, var(--brand-2)) 40%, transparent), transparent);
   opacity: .8;
 }
 .hero-orb { position: absolute; top: -20px; right: -24px; opacity: .88; pointer-events: none; filter: saturate(1.08); }
-.hero-kicker { position: relative; display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--brand-line); border-radius: 999px; background: color-mix(in srgb, var(--brand) 8%, transparent); color: var(--brand); font-size: 9px; font-weight: 680; letter-spacing: .08em; text-transform: uppercase; }
-.hero-live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent); animation: pulse 1.8s infinite; }
+.hero-kicker { position: relative; display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--agent-line, var(--brand-line)); border-radius: 999px; background: var(--agent-soft, var(--brand-soft)); color: var(--agent, var(--brand)); font-size: 9px; font-weight: 680; letter-spacing: .08em; text-transform: uppercase; }
+.hero-live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--agent, var(--brand)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent, var(--brand)) 16%, transparent); animation: pulse 1.8s infinite; }
 .hero-card h1 { position: relative; margin: 12px 0 6px; max-width: 250px; font-size: 27px; line-height: 1.12; letter-spacing: -.045em; color: var(--ink); }
 .hero-card p { position: relative; margin: 0; max-width: 254px; color: var(--muted); font-size: 11.5px; line-height: 1.6; }
 .hero-cta {
@@ -393,11 +384,11 @@ onBeforeUnmount(() => {
   padding: 0 13px 0 8px;
   border: 0;
   border-radius: 14px;
-  background: var(--brand-gradient-vivid);
+  background: linear-gradient(135deg, var(--agent, var(--brand)), var(--agent-2, var(--brand-2)));
   color: #fff;
   font-size: 13px;
   font-weight: 640;
-  box-shadow: 0 12px 26px color-mix(in srgb, var(--brand) 32%, transparent), inset 0 1px 0 rgba(255,255,255,.25);
+  box-shadow: 0 12px 26px color-mix(in srgb, var(--agent, var(--brand)) 32%, transparent), inset 0 1px 0 rgba(255,255,255,.25);
   transition: transform .16s var(--ease), filter .16s var(--ease);
 }
 .hero-cta:active { transform: scale(.98); }
@@ -405,7 +396,8 @@ onBeforeUnmount(() => {
 .hero-cta-arrow { margin-left: 2px; opacity: .9; }
 .hero-chips { position: relative; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 13px; }
 .hero-chip { display: inline-flex; align-items: center; gap: 4px; height: 27px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; background: color-mix(in srgb, var(--surface) 72%, transparent); color: var(--muted); font-size: 10.5px; font-weight: 560; }
-.hero-chip:active { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand); }
+.hero-chip:active { border-color: var(--agent-line, var(--brand-line)); background: var(--agent-soft, var(--brand-soft)); color: var(--agent, var(--brand)); }
+.hero-chip svg { color: var(--agent, var(--brand)); }
 
 .section-head { display: flex; align-items: center; gap: 7px; padding: 0 5px 8px; color: var(--faint); font-size: 10px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; }
 .section-count { display: inline-grid; place-items: center; min-width: 18px; height: 16px; padding: 0 5px; border-radius: 5px; background: var(--surface-3); color: var(--muted); font-size: 9px; letter-spacing: 0; }
@@ -420,20 +412,21 @@ onBeforeUnmount(() => {
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 18px;
-  background: linear-gradient(155deg, color-mix(in srgb, var(--surface) 92%, var(--brand) 8%), var(--surface));
+  background: linear-gradient(155deg, color-mix(in srgb, var(--surface) 92%, var(--agent, var(--brand)) 8%), var(--surface));
   color: var(--ink);
   text-align: left;
   box-shadow: var(--shadow-card);
   scroll-snap-align: start;
   transition: transform .16s var(--ease), border-color .16s var(--ease);
 }
+.mission-card { border-color: var(--agent-line, var(--line)); }
 .mission-card:active { transform: scale(.985); }
 .mission-top { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 .mission-status { color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .04em; }
 .mission-card b { display: block; max-width: 180px; font-size: 13.5px; letter-spacing: -.02em; line-height: 1.35; }
 .mission-meta { display: flex; align-items: center; gap: 4px; margin-top: 5px; color: var(--faint); font-size: 9.5px; }
 .mission-flow { position: absolute; left: 12px; right: 12px; bottom: 10px; height: 2px; overflow: hidden; border-radius: 99px; background: var(--surface-3); }
-.mission-flow::after { content: ""; display: block; width: 46%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, transparent, var(--brand), var(--brand-2), transparent); animation: mission-flow 2.4s var(--ease) infinite; }
+.mission-flow::after { content: ""; display: block; width: 46%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, transparent, var(--agent, var(--brand)), var(--agent-2, var(--brand-2)), transparent); animation: mission-flow 2.4s var(--ease) infinite; }
 @keyframes mission-flow { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
 
 .recent { padding-bottom: 8px; }
@@ -443,8 +436,9 @@ onBeforeUnmount(() => {
 .session-row:active { background: var(--surface); border-color: var(--line); }
 .session-row + .session-row { margin-top: 1px; }
 .session-icon { position: relative; width: 38px; height: 38px; flex: 0 0 38px; display: grid; place-items: center; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); }
-.session-icon.active { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
-.session-ping { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent); animation: pulse 1.8s infinite; }
+.session-icon { color: var(--agent, var(--muted)); border-color: color-mix(in srgb, var(--agent, var(--line)) 18%, var(--line)); }
+.session-icon.active { background: var(--agent-soft, var(--brand-soft)); border-color: var(--agent-line, var(--brand-line)); color: var(--agent, var(--brand)); }
+.session-ping { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--agent, var(--brand)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent, var(--brand)) 18%, transparent); animation: pulse 1.8s infinite; }
 .session-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .session-copy b { font-size: 13.5px; font-weight: 620; letter-spacing: -.01em; color: var(--ink); }
 .session-meta { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 10px; color: var(--faint); }
