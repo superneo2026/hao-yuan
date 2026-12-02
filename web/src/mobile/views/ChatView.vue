@@ -57,6 +57,11 @@ function goBack() {
   else router.push('/m')
 }
 
+function openTerminal() {
+  menuOpen.value = false
+  router.push('/m/terminal')
+}
+
 async function rename() {
   menuOpen.value = false
   if (!session.value) return
@@ -150,6 +155,9 @@ onBeforeUnmount(() => {
           <span v-if="session?.workspace" class="chat-ws mono truncate">{{ session.workspace.split(/[\\/]/).filter(Boolean).pop() }}</span>
         </span>
       </div>
+      <button type="button" class="chat-icon-btn" :aria-label="t('terminal.title')" :title="t('terminal.title')" @click="openTerminal">
+        <Icon name="terminal" :size="20" />
+      </button>
       <button type="button" class="chat-icon-btn" :class="{ active: planOpen }" :aria-label="t('session.planTitle')" @click="planOpen = true">
         <Icon name="layers" :size="20" />
       </button>
@@ -167,6 +175,9 @@ onBeforeUnmount(() => {
         <button type="button" @click="openPlan">
           <Icon name="layers" :size="18" /><span>{{ t('session.planTitle') }}</span>
           <span v-if="planSteps.length" class="chat-action-count">{{ planSteps.length }}</span>
+        </button>
+        <button type="button" @click="openTerminal">
+          <Icon name="terminal" :size="18" /><span>{{ t('terminal.title') }}</span>
         </button>
         <button type="button" @click="rename">
           <Icon name="edit" :size="18" /><span>{{ t('session.renamePrompt') }}</span>

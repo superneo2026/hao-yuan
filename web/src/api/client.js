@@ -279,3 +279,12 @@ export function artifactUrl(id) {
 export function textArtifactUrl(id, download = false) {
   return `${BASE}/api/artifacts/${id}/file${download ? '?download=true' : ''}`
 }
+
+export async function listTerminalSessions() {
+  return request('/api/terminal/sessions')
+}
+
+export async function killTerminalSession(sessionId) {
+  if (!sessionId) return null
+  return request(`/api/terminal/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' })
+}

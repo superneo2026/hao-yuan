@@ -22,6 +22,7 @@ from configs.secrets import ensure_config_file
 from core.harness import harness_instance, init_harness
 from core.telemetry import telemetry
 from extensions import approvals, fs, marketplace, plugins, sessions, settings, skills, snapshots, supervisor, system, update, usage
+from extensions.terminal import terminal_endpoint, terminal_manager, router as terminal_router
 from extensions.ws import ws_endpoint
 
 
@@ -33,6 +34,7 @@ async def lifespan(app: FastAPI):
     telemetry.start()
     yield
     await telemetry.stop()
+    await terminal_manager.shutdown()
     await harness.shutdown()
 
 
@@ -59,10 +61,13 @@ else:
 for module in (system, sessions, skills, settings, fs, usage, plugins, marketplace, approvals, supervisor, snapshots, update):
     app.include_router(module.router)
 
+app.include_router(terminal_router)
+
 for middleware, kwargs in harness.plugin_middlewares:
     app.add_middleware(middleware, **kwargs)
 
 app.add_api_websocket_route("/ws", ws_endpoint)
+app.add_api_websocket_route("/ws/terminal", terminal_endpoint)
 
 
 @app.middleware("http")

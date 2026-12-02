@@ -14,6 +14,7 @@ import LanguageSelect from '../components/LanguageSelect.vue'
 import PwaInstallButton from '../components/PwaInstallButton.vue'
 import RightPanel from '../components/RightPanel.vue'
 import StatusPill from '../components/StatusPill.vue'
+import TerminalPanel from '../components/TerminalPanel.vue'
 
 const router = useRouter()
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -21,6 +22,12 @@ const shortcutLabel = isMac ? '⌘ N' : 'Ctrl N'
 const RIGHT_PANEL_KEY = 'hy.rightOpen.v2'
 const rightOpen = ref(window.innerWidth > 960 && localStorage.getItem(RIGHT_PANEL_KEY) === '1')
 const rightWidth = ref(Number(localStorage.getItem('hy.rightWidth') || 370))
+const TERMINAL_OPEN_KEY = 'hy.terminalOpen.v1'
+const TERMINAL_HEIGHT_KEY = 'hy.terminalHeight.v1'
+const termOpen = ref(localStorage.getItem(TERMINAL_OPEN_KEY) === '1')
+const storedTermHeight = Number(localStorage.getItem(TERMINAL_HEIGHT_KEY) || 300)
+const termHeight = ref(Math.max(180, Math.min(storedTermHeight || 300, window.innerHeight - 180)))
+let termHeightSaveTimer = 0
 
 const session = computed(() => state.session)
 const planSteps = computed(() => state.plan?.steps || [])
@@ -173,6 +180,31 @@ function toggleRight() {
   setRightOpen(!rightOpen.value)
 }
 
+function setTerminalOpen(open) {
+  termOpen.value = open
+  localStorage.setItem(TERMINAL_OPEN_KEY, open ? '1' : '0')
+}
+
+function toggleTerminal() {
+  setTerminalOpen(!termOpen.value)
+}
+
+function persistTerminalHeight(value) {
+  termHeight.value = value
+  clearTimeout(termHeightSaveTimer)
+  termHeightSaveTimer = setTimeout(() => {
+    localStorage.setItem(TERMINAL_HEIGHT_KEY, String(termHeight.value))
+  }, 180)
+}
+
+function onTerminalShortcut(event) {
+  const meta = event.metaKey || event.ctrlKey
+  if (meta && event.key === '`') {
+    event.preventDefault()
+    toggleTerminal()
+  }
+}
+
 watch(
   () => [state.currentId, planSteps.value.length],
   ([id, count], previous) => {
@@ -197,6 +229,8 @@ onMounted(() => {
   }
   window.addEventListener('mousedown', onTabMenuGlobalMouseDown)
   window.addEventListener('keydown', onTabMenuEscape)
+  window.addEventListener('keydown', onTerminalShortcut)
+  window.addEventListener('hy:toggle-terminal', toggleTerminal)
   window.addEventListener('scroll', onTabMenuDismiss, true)
   window.addEventListener('resize', onTabMenuDismiss)
 })
@@ -204,8 +238,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('mousedown', onTabMenuGlobalMouseDown)
   window.removeEventListener('keydown', onTabMenuEscape)
+  window.removeEventListener('keydown', onTerminalShortcut)
+  window.removeEventListener('hy:toggle-terminal', toggleTerminal)
   window.removeEventListener('scroll', onTabMenuDismiss, true)
   window.removeEventListener('resize', onTabMenuDismiss)
+  clearTimeout(termHeightSaveTimer)
 })
 
 function startResize(event) {
@@ -274,6 +311,7 @@ function goConsole() {
         <LanguageSelect />
         <button class="btn sm" :title="t('nav.newTask')" @click="openNew"><Icon name="plus" :size="14" /><span class="hide-sm">{{ t('nav.newTask') }}</span></button>
         <button class="icon-btn" :class="{ active: state.notesOpen }" :title="`${t('notes.button')} (Ctrl/⌘ + Alt + N)`" @click="toggleNotes"><Icon name="document" :size="17" /></button>
+        <button class="icon-btn" :class="{ active: termOpen }" :title="`${t('terminal.title')} (Ctrl + \`)`" @click="toggleTerminal"><Icon name="terminal" :size="17" /></button>
         <button class="icon-btn" :class="{ active: rightOpen }" :title="t('session.planTitle')" @click="toggleRight">
           <Icon name="layers" :size="17" />
         </button>
@@ -360,6 +398,15 @@ function goConsole() {
         <RightPanel @close="toggleRight" />
       </template>
     </div>
+
+    <TerminalPanel
+      v-if="termOpen"
+      :height="termHeight"
+      :workspace="session?.workspace || ''"
+      @update:height="persistTerminalHeight"
+      @close="setTerminalOpen(false)"
+    />
+
     <div v-if="rightOpen" class="right-backdrop" @click="toggleRight" />
 
     <Teleport to="body">

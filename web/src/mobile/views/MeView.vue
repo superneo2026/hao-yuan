@@ -17,6 +17,7 @@ const isDark = computed(() => state.theme === 'dark')
 const installVisible = computed(() => showPwaInstall.value)
 
 const menu = [
+  { path: '/m/terminal', labelKey: 'terminal.title', icon: 'terminal' },
   { path: '/m/tasks', labelKey: 'nav.orchestrator', icon: 'network' },
   { path: '/m/skills', labelKey: 'nav.skills', icon: 'sparkles' },
   { path: '/m/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },

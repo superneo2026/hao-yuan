@@ -8,6 +8,7 @@ const routes = [
   { path: '/m', name: 'mobile-chats', component: () => import('../mobile/views/ChatsView.vue') },
   { path: '/m/c/:id', name: 'mobile-chat', component: () => import('../mobile/views/ChatView.vue') },
   { path: '/m/supervisor', name: 'mobile-supervisor', component: () => import('../mobile/views/SupervisorView.vue') },
+  { path: '/m/terminal', name: 'mobile-terminal', component: () => import('../mobile/views/MobileTerminalView.vue'), meta: { mobileTitle: 'terminal.title' } },
   { path: '/m/tasks', name: 'mobile-tasks', component: () => import('../views/Orchestrator.vue'), meta: { mobileTitle: 'nav.orchestrator', mobileBack: '/m/me' } },
   { path: '/m/me', name: 'mobile-me', component: () => import('../mobile/views/MeView.vue') },
   { path: '/m/settings', name: 'mobile-settings', component: () => import('../views/Settings.vue'), meta: { mobileTitle: 'nav.settings', mobileBack: '/m/me' } },
