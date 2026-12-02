@@ -718,14 +718,8 @@ async function chat(options = {}) {
     if (type === "approval.required") {
       endLine();
       state.approval = payload;
-      process.stdout.write(
-        `${C.yellow}[审批]${C.reset} ${payload.tool} 需要确认 ${C.dim}${shortJson(payload.args, 200)}${C.reset}\n`
-      );
-      if (payload.preview) {
-        process.stdout.write(`${C.dim}${shortJson(payload.preview, 400)}${C.reset}\n`);
-      }
-      rl.setPrompt(`${C.yellow}批准执行? (y/N)${C.reset} `);
-      rl.prompt();
+      if (payload.tool === "ask_user") renderQuestion(payload);
+      else renderApprovalMenu(payload);
       return;
     }
 
@@ -760,7 +754,66 @@ async function chat(options = {}) {
     }
   }
 
-  async function resolveApproval(approved) {
+  function renderApprovalMenu(payload) {
+    process.stdout.write(
+      `${C.yellow}[审批]${C.reset} ${payload.tool} 需要确认 ${C.dim}${shortJson(payload.args, 200)}${C.reset}\n`
+    );
+    if (payload.preview) {
+      process.stdout.write(`${C.dim}${shortJson(payload.preview, 400)}${C.reset}\n`);
+    }
+    process.stdout.write(
+      [
+        `  ${C.bold}1${C.reset}) 授权一次（本次）`,
+        `  ${C.bold}2${C.reset}) 授权同类操作（本会话始终允许 ${payload.tool}）`,
+        `  ${C.bold}3${C.reset}) 放行全部权限（本会话不再逐项确认）`,
+        `  ${C.bold}4${C.reset}) 取消 / 拒绝本次`,
+        "",
+      ].join("\n")
+    );
+    rl.setPrompt(`${C.yellow}选择 1-4（y=授权一次, n=拒绝）>${C.reset} `);
+    rl.prompt();
+  }
+
+  function renderQuestion(payload) {
+    const question = String(payload.args?.question || payload.preview || "").trim();
+    const context = String(payload.args?.context || "").trim();
+    const options = Array.isArray(payload.args?.options)
+      ? payload.args.options.map((item) => String(item)).filter((item) => item.trim())
+      : [];
+    process.stdout.write(`${C.yellow}[提问]${C.reset} ${question || "需要你的回答"}\n`);
+    if (context) process.stdout.write(`${C.dim}${context}${C.reset}\n`);
+    options.forEach((option, i) => {
+      process.stdout.write(`  ${C.bold}${i + 1}${C.reset}) ${option}\n`);
+    });
+    rl.setPrompt(
+      `${C.yellow}输入回答${options.length ? `或序号 1-${options.length}` : ""}（回车跳过）>${C.reset} `
+    );
+    rl.prompt();
+  }
+
+  async function patchGate(body) {
+    await apiJson(port, "PATCH", `/api/sessions/${encodeURIComponent(state.sessionId)}`, body);
+  }
+
+  async function currentAllowList() {
+    try {
+      const data = await apiJson(port, "GET", `/api/sessions/${encodeURIComponent(state.sessionId)}`);
+      const session = (data && data.session) || {};
+      let allow = session.gate_allow;
+      if (typeof allow === "string") {
+        try {
+          allow = JSON.parse(allow || "[]");
+        } catch {
+          allow = [];
+        }
+      }
+      return Array.isArray(allow) ? allow.filter((item) => typeof item === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function resolveApproval(approved, reason = "", note = "") {
     const approval = state.approval;
     state.approval = null;
     rl.setPrompt(`${C.cyan}>${C.reset} `);
@@ -768,12 +821,79 @@ async function chat(options = {}) {
     try {
       await apiJson(port, "POST", `/api/approvals/${encodeURIComponent(approval.approval_id)}/resolve`, {
         approved,
-        reason: approved ? "approved from CLI" : "rejected from CLI",
+        reason: reason || (approved ? "approved from CLI" : "rejected from CLI"),
       });
-      process.stdout.write(`${approved ? C.green : C.red}[${approved ? "已批准" : "已拒绝"}]${C.reset}\n`);
+      if (note) process.stdout.write(`${note}\n`);
+      else process.stdout.write(`${approved ? C.green : C.red}[${approved ? "已批准" : "已拒绝"}]${C.reset}\n`);
     } catch (err) {
       warn(`审批提交失败: ${err.message}`);
     }
+  }
+
+  async function handleApprovalInput(text) {
+    const approval = state.approval;
+    if (!approval) return prompt();
+
+    if (approval.tool === "ask_user") {
+      if (!text) {
+        const note = `${C.dim}[已跳过，AI 将自行判断]${C.reset}`;
+        await resolveApproval(true, "用户跳过，请按最佳判断继续。", note);
+        return prompt();
+      }
+      const options = Array.isArray(approval.args?.options)
+        ? approval.args.options.map((item) => String(item)).filter((item) => item.trim())
+        : [];
+      let answer = text;
+      if (/^\d+$/.test(text)) {
+        const idx = Number.parseInt(text, 10);
+        if (idx >= 1 && idx <= options.length) answer = options[idx - 1];
+      }
+      const note = `${C.green}[已回复]${C.reset} ${answer}`;
+      await resolveApproval(true, answer, note);
+      return prompt();
+    }
+
+    let choice = text.toLowerCase();
+    if (choice === "y" || choice === "yes" || choice === "是") choice = "1";
+    else if (choice === "n" || choice === "no" || choice === "否") choice = "4";
+    if (!["1", "2", "3", "4"].includes(choice)) {
+      process.stdout.write(`${C.dim}请输入 1-4，或 y 授权一次 / n 拒绝:${C.reset} `);
+      return;
+    }
+
+    if (choice === "1") {
+      await resolveApproval(true);
+      return prompt();
+    }
+
+    if (choice === "2") {
+      try {
+        const allow = await currentAllowList();
+        const next = Array.from(new Set([...allow, approval.tool]));
+        await patchGate({ gate_mode: "allow_list", gate_allow: next });
+        const note = `${C.green}[已授权同类操作]${C.reset} 本会话将自动允许 ${approval.tool}`;
+        await resolveApproval(true, "approved from CLI (tool allowlist)", note);
+      } catch (err) {
+        warn(`设置同类授权失败: ${err.message}（已按本次授权处理）`);
+        await resolveApproval(true);
+      }
+      return prompt();
+    }
+
+    if (choice === "3") {
+      try {
+        await patchGate({ gate_mode: "allow_all", gate_allow: [] });
+        const note = `${C.green}[已放行全部权限]${C.reset} 本会话后续高风险操作将自动执行`;
+        await resolveApproval(true, "approved from CLI (allow all)", note);
+      } catch (err) {
+        warn(`放行全部权限失败: ${err.message}（已按本次授权处理）`);
+        await resolveApproval(true);
+      }
+      return prompt();
+    }
+
+    await resolveApproval(false);
+    return prompt();
   }
 
   async function newSession() {
@@ -916,6 +1036,8 @@ async function chat(options = {}) {
   async function handleLine(line) {
     const text = line.trim();
     if (!text) {
+      if (state.approval) return handleApprovalInput("");
+      if (state.picking) return handlePick("");
       prompt();
       return;
     }
@@ -927,9 +1049,7 @@ async function chat(options = {}) {
     }
 
     if (state.approval) {
-      if (/^y(es)?$/i.test(text)) await resolveApproval(true);
-      else await resolveApproval(false);
-      prompt();
+      await handleApprovalInput(text);
       return;
     }
 

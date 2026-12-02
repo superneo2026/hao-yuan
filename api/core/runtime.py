@@ -2465,7 +2465,8 @@ class AgentRuntime:
                 text = await self._run_subagent(session, call.arguments, state)
             result = ToolResult(call_id=call.call_id, name=call.name, ok=True, result=text, summary=text[:200])
         else:
-            decision = await self.policy.authorize(spec, session)
+            fresh = await self.storage.get_session(session_id)
+            decision = await self.policy.authorize(spec, fresh or session)
             if decision.requires_approval:
                 from tools import dev as dev_tools
 
