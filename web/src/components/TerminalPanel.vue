@@ -173,7 +173,7 @@ function createTerminal(size) {
     lineHeight: 1.28,
     letterSpacing: 0.2,
     scrollback: 20000,
-    smoothScrollDuration: 90,
+    smoothScrollDuration: 0,
     macOptionIsMeta: true,
     rightClickSelectsWord: true,
     theme: terminalTheme.value,
