@@ -4,8 +4,10 @@ import asyncio
 import codecs
 import json
 import os
+import shutil
 import signal
 import subprocess
+import threading
 import time
 import uuid
 from collections import deque
@@ -26,6 +28,14 @@ try:  # POSIX only; Windows has no pty module.
 except ImportError:  # pragma: no cover - exercised only on Windows
     _POSIX = False
 
+try:  # ConPTY backend for Windows. Optional so Linux installs stay light.
+    from winpty import PtyProcess
+
+    _WINPTY = True
+except ImportError:  # pragma: no cover - depends on optional dependency
+    PtyProcess = None  # type: ignore[assignment]
+    _WINPTY = False
+
 DEFAULT_ROWS = 24
 DEFAULT_COLS = 80
 READ_CHUNK = 65536
@@ -35,16 +45,53 @@ IDLE_TTL = float(os.getenv("HAOYUAN_TERMINAL_IDLE_TTL", str(72 * 3600)))
 ENDED_TTL = float(os.getenv("HAOYUAN_TERMINAL_ENDED_TTL", str(24 * 3600)))
 MAX_SESSIONS = int(os.getenv("HAOYUAN_TERMINAL_MAX_SESSIONS", "40"))
 _SHELL_CANDIDATES = ("/bin/bash", "/bin/zsh", "/bin/sh")
+_WINDOWS_SHELL_CANDIDATES = ("powershell.exe", "pwsh.exe", "cmd.exe")
 
 
 def _resolve_shell() -> str:
-    shell = (os.environ.get("SHELL") or "").strip()
-    if shell and os.path.exists(shell):
-        return shell
-    for candidate in _SHELL_CANDIDATES:
-        if os.path.exists(candidate):
-            return candidate
-    return "/bin/sh"
+    explicit = (os.environ.get("HAOYUAN_TERMINAL_SHELL") or "").strip()
+    if explicit and (os.path.exists(explicit) or shutil.which(explicit)):
+        return explicit
+    if _POSIX:
+        shell = (os.environ.get("SHELL") or "").strip()
+        if shell and os.path.exists(shell):
+            return shell
+        for candidate in _SHELL_CANDIDATES:
+            if os.path.exists(candidate):
+                return candidate
+        return "/bin/sh"
+    comspec = (os.environ.get("COMSPEC") or "").strip()
+    if comspec and os.path.exists(comspec):
+        return comspec
+    for candidate in _WINDOWS_SHELL_CANDIDATES:
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return "cmd.exe"
+
+
+def _windows_shell_argv(shell: str) -> list[str]:
+    name = os.path.basename(shell).lower()
+    if name in {"cmd.exe", "cmd"}:
+        return [shell, "/Q", "/K", "chcp 65001>nul"]
+    if name in {"powershell.exe", "pwsh.exe", "powershell", "pwsh"}:
+        return [
+            shell,
+            "-NoLogo",
+            "-NoExit",
+            "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8",
+        ]
+    return [shell]
+
+
+def _returncode(process: Any) -> int | None:
+    if _POSIX:
+        return process.poll()
+    try:
+        return getattr(process, "exitstatus", None)
+    except Exception:
+        return None
 
 
 def _resolve_cwd(raw: str | None) -> str:
@@ -75,14 +122,23 @@ def _child_env(cwd: str) -> dict[str, str]:
     return env
 
 
-def _set_winsize(fd: int, rows: int, cols: int) -> None:
+def _set_winsize(handle: Any, rows: int, cols: int) -> None:
     rows = max(1, min(int(rows or DEFAULT_ROWS), 500))
     cols = max(1, min(int(cols or DEFAULT_COLS), 1000))
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    if _POSIX:
+        fcntl.ioctl(handle, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        return
+    handle.setwinsize(rows, cols)
 
 
-def spawn_terminal(cwd: str, rows: int = DEFAULT_ROWS, cols: int = DEFAULT_COLS) -> tuple[int, subprocess.Popen[bytes], str]:
-    """Spawn an interactive shell attached to a fresh PTY master fd."""
+def _write_terminal(handle: Any, text: str) -> None:
+    if _POSIX:
+        os.write(handle, text.encode("utf-8"))
+    else:
+        handle.write(text)
+
+
+def _spawn_posix(cwd: str, rows: int, cols: int) -> tuple[int, subprocess.Popen[bytes], str]:
     master, slave = pty.openpty()
     _set_winsize(master, rows, cols)
     shell = _resolve_shell()
@@ -105,7 +161,40 @@ def spawn_terminal(cwd: str, rows: int = DEFAULT_ROWS, cols: int = DEFAULT_COLS)
     return master, process, shell
 
 
-def terminate_terminal(master: int, process: subprocess.Popen[bytes]) -> None:
+def _spawn_winpty(cwd: str, rows: int, cols: int) -> tuple[Any, Any, str]:
+    shell = _resolve_shell()
+    process = PtyProcess.spawn(
+        _windows_shell_argv(shell),
+        cwd=cwd,
+        env=_child_env(cwd),
+        dimensions=(max(1, rows), max(1, cols)),
+    )
+    return process, process, shell
+
+
+def spawn_terminal(cwd: str, rows: int = DEFAULT_ROWS, cols: int = DEFAULT_COLS) -> tuple[Any, Any, str]:
+    """Spawn an interactive shell attached to a fresh PTY (POSIX or ConPTY)."""
+    if _POSIX:
+        return _spawn_posix(cwd, rows, cols)
+    if _WINPTY:
+        return _spawn_winpty(cwd, rows, cols)
+    raise RuntimeError(
+        "The integrated terminal requires the 'pywinpty' package on Windows. "
+        "Run `pip install pywinpty` and restart the service."
+    )
+
+
+def terminate_terminal(master: Any, process: Any) -> None:
+    if not _POSIX:
+        try:
+            process.terminate(force=True)
+        except Exception:
+            pass
+        try:
+            process.close(force=True)
+        except Exception:
+            pass
+        return
     try:
         os.close(master)
     except OSError:
@@ -142,8 +231,8 @@ class _Client:
 @dataclass
 class TerminalSession:
     id: str
-    master: int
-    process: subprocess.Popen[bytes]
+    master: Any
+    process: Any
     shell: str
     cwd: str
     created_at: float
@@ -230,8 +319,11 @@ class TerminalManager:
             self._cleanup = asyncio.create_task(self._cleanup_loop())
 
     async def create(self, cwd: str, rows: int, cols: int) -> TerminalSession:
-        if not _POSIX:
-            raise RuntimeError("The integrated terminal currently supports Linux and macOS only.")
+        if not (_POSIX or _WINPTY):
+            raise RuntimeError(
+                "The integrated terminal requires the 'pywinpty' package on Windows. "
+                "Run `pip install pywinpty` and restart the service."
+            )
         async with self._lock:
             self._evict_for_capacity()
             master, process, shell = spawn_terminal(cwd, rows, cols)
@@ -264,7 +356,7 @@ class TerminalManager:
     def _terminate(self, session: TerminalSession) -> None:
         terminate_terminal(session.master, session.process)
         session.ended = True
-        session.exit_code = session.process.poll()
+        session.exit_code = _returncode(session.process)
         session.ended_at = time.time()
         if session.reader and not session.reader.done():
             session.reader.cancel()
@@ -355,8 +447,8 @@ class TerminalManager:
                 data = message.get("data")
                 if isinstance(data, str) and data:
                     try:
-                        os.write(session.master, data.encode("utf-8"))
-                    except OSError:
+                        _write_terminal(session.master, data)
+                    except (OSError, EOFError):
                         return
                     session.last_active = time.time()
             elif kind == "resize":
@@ -370,19 +462,60 @@ class TerminalManager:
                     pass
                 session.last_active = time.time()
             elif kind == "ping":
-                await _send(client.ws, {"type": "pong", "pid": session.process.poll()})
+                await _send(client.ws, {"type": "pong", "pid": _returncode(session.process)})
             elif kind in {"close", "kill"}:
                 await self.close_session(session)
                 return
             elif kind == "signal":
                 sig = str(message.get("signal") or "").upper()
                 if sig in {"INT", "TERM", "KILL"}:
+                    if _POSIX:
+                        try:
+                            os.killpg(os.getpgid(session.process.pid), getattr(signal, f"SIG{sig}"))
+                        except (ProcessLookupError, OSError):
+                            pass
+                    elif sig == "INT":
+                        try:
+                            _write_terminal(session.master, "\x03")
+                        except (OSError, EOFError):
+                            pass
+                    else:
+                        terminate_terminal(session.master, session.process)
+
+    async def _deliver(self, session: TerminalSession, chunk: bytes) -> None:
+        text = session.decoder.decode(chunk)
+        if not text:
+            return
+        async with session.lock:
+            seq = session.append(text)
+            session.last_active = time.time()
+            for client in list(session.clients.values()):
+                try:
+                    client.queue.put_nowait((seq, text))
+                except asyncio.QueueFull:
                     try:
-                        os.killpg(os.getpgid(session.process.pid), getattr(signal, f"SIG{sig}"))
-                    except (ProcessLookupError, OSError):
+                        client.queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                    try:
+                        client.queue.put_nowait((seq, text))
+                    except asyncio.QueueFull:
                         pass
 
+    def _mark_ended(self, session: TerminalSession) -> None:
+        session.ended = True
+        session.exit_code = _returncode(session.process)
+        session.ended_at = time.time()
+        for client in list(session.clients.values()):
+            _notify(client)
+
     async def _read_loop(self, session: TerminalSession) -> None:
+        if _POSIX:
+            await self._read_loop_posix(session)
+        else:
+            await self._read_loop_winpty(session)
+
+    async def _read_loop_posix(self, session: TerminalSession) -> None:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[bytes] = asyncio.Queue()
         stopped = False
@@ -406,11 +539,7 @@ class TerminalManager:
         try:
             loop.add_reader(session.master, on_readable)
         except Exception:
-            session.ended = True
-            session.exit_code = session.process.poll()
-            session.ended_at = time.time()
-            for client in list(session.clients.values()):
-                _notify(client)
+            self._mark_ended(session)
             return
 
         try:
@@ -418,35 +547,48 @@ class TerminalManager:
                 chunk = await queue.get()
                 if not chunk:
                     break
-                text = session.decoder.decode(chunk)
-                if not text:
-                    continue
-                async with session.lock:
-                    seq = session.append(text)
-                    session.last_active = time.time()
-                    for client in list(session.clients.values()):
-                        try:
-                            client.queue.put_nowait((seq, text))
-                        except asyncio.QueueFull:
-                            try:
-                                client.queue.get_nowait()
-                            except asyncio.QueueEmpty:
-                                pass
-                            try:
-                                client.queue.put_nowait((seq, text))
-                            except asyncio.QueueFull:
-                                pass
+                await self._deliver(session, chunk)
         finally:
             stopped = True
             try:
                 loop.remove_reader(session.master)
             except Exception:
                 pass
-            session.ended = True
-            session.exit_code = session.process.poll()
-            session.ended_at = time.time()
-            for client in list(session.clients.values()):
-                _notify(client)
+            self._mark_ended(session)
+
+    async def _read_loop_winpty(self, session: TerminalSession) -> None:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[bytes] = asyncio.Queue()
+        stop = threading.Event()
+
+        def reader() -> None:
+            while not stop.is_set():
+                try:
+                    data = session.master.read(READ_CHUNK)
+                except (EOFError, OSError):
+                    break
+                except Exception:
+                    break
+                if not data:
+                    break
+                loop.call_soon_threadsafe(queue.put_nowait, data.encode("utf-8", "replace"))
+            loop.call_soon_threadsafe(queue.put_nowait, b"")
+
+        thread = threading.Thread(target=reader, name=f"haoyuan-term-{session.id}", daemon=True)
+        thread.start()
+        try:
+            while True:
+                chunk = await queue.get()
+                if not chunk:
+                    break
+                await self._deliver(session, chunk)
+        finally:
+            stop.set()
+            try:
+                session.master.close(force=True)
+            except Exception:
+                pass
+            self._mark_ended(session)
 
     async def close_session(self, session: TerminalSession) -> None:
         async with self._lock:
@@ -505,12 +647,15 @@ async def _send(ws: WebSocket, payload: dict[str, Any]) -> None:
 async def terminal_endpoint(ws: WebSocket):
     await ws.accept()
 
-    if not _POSIX:
+    if not (_POSIX or _WINPTY):
         await _send(
             ws,
             {
                 "type": "error",
-                "message": "The integrated terminal currently supports Linux and macOS only.",
+                "message": (
+                    "The integrated terminal requires the 'pywinpty' package on Windows. "
+                    "Run `pip install pywinpty` and restart the service."
+                ),
             },
         )
         await ws.close(code=1011)

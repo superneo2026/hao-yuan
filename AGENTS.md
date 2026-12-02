@@ -2,7 +2,8 @@
 
 ## Project commands
 
-- Unified engine: `python api/haoyuan_engine.py serve|status|stop|setup|doctor|version`
+- Unified engine: `python api/haoyuan_engine.py serve|status|stop|setup|doctor|deploy|version`
+- Deploy latest: `update.bat` (Windows) / `bash update.sh` (Linux) — pulls, reinstalls deps, rebuilds web, restarts
 - Engine smoke: `python api/haoyuan_engine.py serve --port 8199 --detach --no-web --data-dir <tmp>` then `status --data-dir <tmp>` and `stop --data-dir <tmp>`
 - Cross-platform engine shim: `node bin/haoyuan-engine.js <command>`
 - Backend tests: `cd api && python -m pytest -q` (includes `tests/test_engine.py`)

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
-import { currentSession, state, toast } from '../stores/app'
+import { currentSession, setIdeFocus, state, toast } from '../stores/app'
 import { t } from '../i18n'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
@@ -19,6 +19,8 @@ const router = useRouter()
 const TABS_KEY = 'hy.ideTabs.v1'
 const TERM_KEY = 'hy.ideTerminal.v1'
 const TERM_HEIGHT_KEY = 'hy.ideTerminalHeight.v1'
+const TERM_WIDTH_KEY = 'hy.ideTerminalWidth.v1'
+const TERM_PLACEMENT_KEY = 'hy.ideTerminalPlacement.v1'
 const WORKSPACE_KEY = 'hy.ideWorkspace.v1'
 
 const storedWorkspace = ref(localStorage.getItem(WORKSPACE_KEY) || '')
@@ -33,12 +35,22 @@ const opening = new Set()
 const termOpen = ref(localStorage.getItem(TERM_KEY) === '1')
 const storedHeight = Number(localStorage.getItem(TERM_HEIGHT_KEY) || 260)
 const termHeight = ref(Math.max(160, Math.min(storedHeight || 260, (typeof window !== 'undefined' ? window.innerHeight : 800) - 180)))
+const termPlacement = ref(localStorage.getItem(TERM_PLACEMENT_KEY) === 'right' ? 'right' : 'bottom')
+const storedWidth = Number(localStorage.getItem(TERM_WIDTH_KEY) || 460)
+const termWidth = ref(
+  Math.max(
+    300,
+    Math.min(storedWidth || 460, Math.max(320, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 360))
+  )
+)
 let termHeightSaveTimer = 0
+let termWidthSaveTimer = 0
 let initializedFor = ''
 
 const workspaceRoot = computed(() =>
   (props.workspace || storedWorkspace.value || currentSession.value?.workspace || state.settings?.default_workspace || '').trim()
 )
+const focusMode = computed(() => Boolean(state.ideFocus))
 const activeTab = computed(() => tabs.value.find((tab) => tab.path === activePath.value) || null)
 const dirtyPaths = computed(() => tabs.value.filter((tab) => tab.dirty).map((tab) => tab.path))
 
@@ -556,6 +568,10 @@ function toggleExplorer() {
   explorerOpen.value = !explorerOpen.value
 }
 
+function toggleFocus() {
+  setIdeFocus(!focusMode.value)
+}
+
 function setTerminalOpen(open) {
   termOpen.value = open
   localStorage.setItem(TERM_KEY, open ? '1' : '0')
@@ -571,6 +587,19 @@ function persistTermHeight(value) {
   termHeightSaveTimer = setTimeout(() => {
     localStorage.setItem(TERM_HEIGHT_KEY, String(termHeight.value))
   }, 180)
+}
+
+function persistTermWidth(value) {
+  termWidth.value = value
+  clearTimeout(termWidthSaveTimer)
+  termWidthSaveTimer = setTimeout(() => {
+    localStorage.setItem(TERM_WIDTH_KEY, String(termWidth.value))
+  }, 180)
+}
+
+function setTermPlacement(value) {
+  termPlacement.value = value === 'right' ? 'right' : 'bottom'
+  localStorage.setItem(TERM_PLACEMENT_KEY, termPlacement.value)
 }
 
 function goTerminal() {
@@ -611,6 +640,7 @@ watch(workspaceRoot, () => {
 })
 
 onMounted(() => {
+  setIdeFocus(false)
   initForWorkspace()
   window.addEventListener('keydown', onTerminalShortcut)
   window.addEventListener('hy:toggle-terminal', toggleTerminal)
@@ -622,6 +652,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  setIdeFocus(false)
   window.removeEventListener('keydown', onTerminalShortcut)
   window.removeEventListener('hy:toggle-terminal', toggleTerminal)
   window.removeEventListener('beforeunload', onBeforeUnload)
@@ -630,11 +661,12 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', closeTabMenu, true)
   window.removeEventListener('resize', closeTabMenu)
   clearTimeout(termHeightSaveTimer)
+  clearTimeout(termWidthSaveTimer)
 })
 </script>
 
 <template>
-  <section class="ide" :class="{ mobile }">
+  <section class="ide" :class="{ mobile, focus: focusMode }">
     <header class="ide-toolbar">
       <button type="button" class="ide-btn" :class="{ active: explorerOpen }" :title="t('ide.explorer')" @click="toggleExplorer">
         <Icon name="menu" :size="mobile ? 18 : 16" />
@@ -658,6 +690,9 @@ onBeforeUnmount(() => {
       <button v-if="!mobile" type="button" class="ide-btn" :class="{ active: termOpen }" :title="t('ide.terminal')" @click="toggleTerminal">
         <Icon name="terminal" :size="16" />
       </button>
+      <button v-if="!mobile" type="button" class="ide-btn" :class="{ active: focusMode }" :title="focusMode ? t('ide.restore') : t('ide.maximize')" @click="toggleFocus">
+        <Icon :name="focusMode ? 'minimize' : 'maximize'" :size="16" />
+      </button>
       <button v-else type="button" class="ide-btn" :title="t('ide.terminal')" @click="goTerminal">
         <Icon name="terminal" :size="18" />
       </button>
@@ -674,6 +709,7 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else>
+      <div class="ide-content" :class="`term-${termPlacement}`">
       <div class="ide-body">
         <aside v-if="!mobile && explorerOpen" class="ide-explorer">
           <FileExplorer
@@ -753,11 +789,17 @@ onBeforeUnmount(() => {
 
       <TerminalPanel
         v-if="!mobile && termOpen"
+        dockable
         :height="termHeight"
+        :width="termWidth"
+        :placement="termPlacement"
         :workspace="workspaceRoot"
         @update:height="persistTermHeight"
+        @update:width="persistTermWidth"
+        @update:placement="setTermPlacement"
         @close="setTerminalOpen(false)"
       />
+      </div>
     </template>
 
     <Modal
@@ -878,7 +920,10 @@ onBeforeUnmount(() => {
   border: 1px solid color-mix(in srgb, var(--warn) 34%, var(--line)); background: var(--warn-soft);
   color: var(--warn); font-size: 10px; font-weight: 600;
 }
-.ide-body { flex: 1; min-height: 0; display: flex; }
+.ide-content { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.ide-content.term-bottom { flex-direction: column; }
+.ide-content.term-right { flex-direction: row; }
+.ide-body { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .ide-explorer {
   flex: 0 0 auto; width: 250px; min-height: 0; border-right: 1px solid var(--line);
   background: var(--surface);

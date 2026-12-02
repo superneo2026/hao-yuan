@@ -133,9 +133,12 @@ def _venv_python(venv: Path) -> Path:
 
 
 def _deps_ok(python: Path) -> bool:
+    modules = "import fastapi, uvicorn, aiosqlite"
+    if IS_WINDOWS:
+        modules += ", winpty"
     try:
         result = subprocess.run(
-            [str(python), "-c", "import fastapi, uvicorn, aiosqlite"],
+            [str(python), "-c", modules],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=30,
@@ -240,6 +243,41 @@ def _resolve_web_dist() -> Path:
     return Path(os.getenv("HAOYUAN_WEB_DIST_DIR", WEB_DIR / "dist")).expanduser().resolve()
 
 
+def _web_dist_stale(dist: Path) -> bool:
+    """True when frontend sources are newer than the built ``dist``.
+
+    ``web/dist`` is git-ignored, so a source checkout that was updated without
+    rebuilding would keep serving the previous UI. Comparing mtimes makes
+    ``start.*`` and ``deploy`` pick up the latest frontend automatically.
+    """
+    index = dist / "index.html"
+    try:
+        dist_mtime = index.stat().st_mtime
+    except OSError:
+        return True
+    sources: list[Path] = [
+        WEB_DIR / "index.html",
+        WEB_DIR / "package.json",
+        WEB_DIR / "package-lock.json",
+        WEB_DIR / "vite.config.js",
+    ]
+    for sub in ("src", "public"):
+        base = WEB_DIR / sub
+        if not base.is_dir():
+            continue
+        try:
+            sources.extend(path for path in base.rglob("*") if path.is_file())
+        except OSError:
+            pass
+    for path in sources:
+        try:
+            if path.is_file() and path.stat().st_mtime > dist_mtime:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _npm_command() -> str | None:
     for name in ("npm.cmd", "npm"):
         found = shutil.which(name)
@@ -248,9 +286,40 @@ def _npm_command() -> str | None:
     return None
 
 
+def _node_modules_stale(web_dir: Path) -> bool:
+    """True when ``node_modules`` is missing or older than the lock files."""
+    modules = web_dir / "node_modules"
+    if not modules.is_dir():
+        return True
+    try:
+        stamp = (modules / ".package-lock.json").stat().st_mtime
+    except OSError:
+        return True
+    for name in ("package.json", "package-lock.json"):
+        try:
+            manifest = web_dir / name
+            if manifest.is_file() and manifest.stat().st_mtime > stamp:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _npm_install(npm: str) -> None:
+    npm_args = [npm, "install", "--no-audit", "--no-fund"]
+    registry = os.getenv("HAOYUAN_NPM_REGISTRY", "").strip()
+    if registry:
+        npm_args.extend(["--registry", registry])
+    _run(npm_args, cwd=WEB_DIR, check=True, label="安装前端依赖 ...")
+
+
 def _ensure_web(args: argparse.Namespace) -> Path:
     dist = _resolve_web_dist()
-    if (dist / "index.html").is_file() and not getattr(args, "rebuild_web", False):
+    if (
+        (dist / "index.html").is_file()
+        and not getattr(args, "rebuild_web", False)
+        and not _web_dist_stale(dist)
+    ):
         return dist
     if getattr(args, "no_build_web", False):
         if (dist / "index.html").is_file():
@@ -267,14 +336,19 @@ def _ensure_web(args: argparse.Namespace) -> Path:
         raise EngineError("未找到 npm，无法构建前端。请安装 Node.js 18+。")
 
     vite = WEB_DIR / "node_modules" / "vite" / "package.json"
-    if not vite.is_file():
-        npm_args = [npm, "install", "--no-audit", "--no-fund"]
-        registry = os.getenv("HAOYUAN_NPM_REGISTRY", "").strip()
-        if registry:
-            npm_args.extend(["--registry", registry])
-        _run(npm_args, cwd=WEB_DIR, check=True, label="安装前端依赖 ...")
+    installed = False
+    if not vite.is_file() or _node_modules_stale(WEB_DIR):
+        _npm_install(npm)
+        installed = True
 
     result = _run([npm, "run", "build"], cwd=WEB_DIR, check=False, label="构建前端 ...")
+    if result.returncode != 0 and not installed:
+        # A half-finished or outdated node_modules often shows up as unresolved
+        # imports during build; reinstall once and retry before falling back.
+        _warn("前端构建失败，重新安装前端依赖后重试 ...")
+        _npm_install(npm)
+        installed = True
+        result = _run([npm, "run", "build"], cwd=WEB_DIR, check=False, label="构建前端 ...")
     if result.returncode != 0:
         if (dist / "index.html").is_file():
             _warn("前端构建失败，继续使用现有的 web/dist。")
@@ -1286,6 +1360,97 @@ def cmd_version(args: argparse.Namespace) -> int:
     return 0
 
 
+def _git_pull_latest() -> None:
+    """Fast-forward the source checkout to the latest remote branch."""
+    root = ROOT
+    if not (root / ".git").is_dir():
+        _log("当前不是 git 工作区，跳过拉取（直接部署当前代码）。")
+        return
+    git = shutil.which("git")
+    if not git:
+        _warn("未找到 git，跳过拉取（直接部署当前代码）。")
+        return
+    remote = os.getenv("HAOYUAN_UPDATE_REMOTE", "origin").strip() or "origin"
+    branch = os.getenv("HAOYUAN_UPDATE_BRANCH", "master").strip() or "master"
+    status = _run([git, "-C", str(root), "status", "--porcelain"], capture=True)
+    if status.returncode == 0 and (status.stdout or "").strip():
+        _warn("工作区有未提交修改，跳过 git 拉取，直接部署当前代码。")
+        return
+    _log(f"拉取最新代码: {remote}/{branch} ...")
+    fetch = _run([git, "-C", str(root), "fetch", "--prune", remote, branch], capture=True)
+    if fetch.returncode != 0:
+        _warn("git fetch 失败，继续使用当前代码部署。")
+        return
+    merge = _run(
+        [git, "-C", str(root), "merge", "--ff-only", f"{remote}/{branch}"],
+        capture=True,
+    )
+    if merge.returncode != 0:
+        _warn("git merge --ff-only 失败（本地可能领先或存在分叉），继续使用当前代码部署。")
+        return
+    _log("代码已更新到最新版本。")
+
+
+def _install_backend_deps(python: Path) -> None:
+    """Reinstall backend dependencies so new requirements are picked up."""
+    requirements = API_DIR / "requirements.txt"
+    if not requirements.is_file():
+        return
+    try:
+        _pip_install(python, ["-r", str(requirements)], label="更新后端依赖")
+    except EngineError as exc:
+        _warn(f"后端依赖更新失败，继续使用现有依赖: {exc}")
+
+
+def _stop_running_instance(data_dir: Path, runtime_file: Path, *, port: int = 0) -> None:
+    """Stop the instance owning ``runtime_file`` so a fresh build can start."""
+    lock_file = data_dir / "engine.lock"
+    existing = _read_json(runtime_file)
+    port = port or int(existing.get("api_port") or 0)
+    if not existing and not lock_file.exists() and not (port and _pids_on_port(port)):
+        return
+    _log("停止正在运行的旧服务 ...")
+    pids = _terminate_instance(runtime_file, lock_file, existing, port_fallback=port)
+    if pids:
+        _log(f"已停止进程: {', '.join(str(pid) for pid in sorted(pids))}")
+    time.sleep(0.8)
+
+
+def cmd_deploy(args: argparse.Namespace) -> int:
+    """Pull latest code, reinstall deps, rebuild web and restart the service."""
+    global JSON_MODE
+    JSON_MODE = bool(args.json)
+    _maybe_reexec_updated(args)
+
+    if not getattr(args, "no_pull", False):
+        _git_pull_latest()
+
+    data_dir = _resolve_data_dir(args)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    runtime_file = _resolve_runtime_file(args, data_dir)
+
+    python, runtime_info = _ensure_runtime(args)
+    _log(f"运行时: {python}（{runtime_info.get('mode')}）")
+    _install_backend_deps(python)
+
+    host = _base_host(args)
+    base_port = _base_port(args)
+    _stop_running_instance(data_dir, runtime_file, port=base_port)
+
+    # Force a full frontend rebuild even when an old dist/index.html exists.
+    args.rebuild_web = not getattr(args, "no_build_web", False)
+    return _run_serve(
+        args,
+        data_dir=data_dir,
+        runtime_file=runtime_file,
+        lock_file=data_dir / "engine.lock",
+        host=host,
+        port_base=base_port,
+        restart=False,
+        strict_port=bool(getattr(args, "strict_port", False)),
+    )
+
+
 def cmd_update(args: argparse.Namespace) -> int:
     """Check Gitee and optionally pull/build/restart. Used by CLI and clients."""
     from core import updater
@@ -1356,6 +1521,17 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--no-web", action="store_true", help="不检查/构建前端（开发模式）")
     serve.add_argument("--no-build-web", action="store_true", help="不构建前端；缺少 web/dist 时失败")
     serve.add_argument("--rebuild-web", action="store_true", help="强制重新构建前端")
+
+    deploy = sub.add_parser("deploy", help="拉取最新代码、重装依赖、重建前端并重启服务")
+    _add_common(deploy)
+    deploy.add_argument("--open", action="store_true", help="启动后打开浏览器")
+    deploy.add_argument("--detach", action="store_true", help="后台启动后立即退出")
+    deploy.add_argument("--no-pull", action="store_true", help="跳过 git 拉取，直接部署当前代码")
+    deploy.add_argument("--no-web", action="store_true", help="跳过前端构建")
+    deploy.add_argument("--no-build-web", action="store_true", help="不构建前端；缺少 web/dist 时失败")
+    deploy.add_argument("--strict-port", action="store_true", help="端口被占用时失败而不是顺延")
+    deploy.add_argument("--timeout", type=float, default=180.0)
+    deploy.add_argument("--parent-pid", type=int, default=0, help="父进程退出时自动停止")
 
     status = sub.add_parser("status", help="查看引擎状态")
     _add_common(status)

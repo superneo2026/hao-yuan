@@ -73,6 +73,7 @@ export const state = reactive({
   opsNavOpen: localStorage.getItem('hy.opsNav') !== '0',
   remoteNavOpen: localStorage.getItem('hy.remoteNav') !== '0',
   mobileNavOpen: false,
+  ideFocus: false,
   homeRequested: false,
   notesOpen: false,
   paletteOpen: false,
@@ -182,6 +183,10 @@ export function dismissToast(id) {
 export function toggleSidebar() {
   state.sidebarCollapsed = !state.sidebarCollapsed
   localStorage.setItem(SIDEBAR, state.sidebarCollapsed ? '1' : '0')
+}
+
+export function setIdeFocus(value) {
+  state.ideFocus = Boolean(value)
 }
 
 export function openPalette() {

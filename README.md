@@ -97,7 +97,7 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
 - 同一会话支持多客户端同时接入，任意一端输入，其他端实时同步；显式关闭、shell 退出或空闲超时才回收。
 - 移动端提供独立入口 `/m/terminal`，手机上也能直接操作服务器终端。
 - 会话可列出与关闭（`GET /api/terminal/sessions`、`DELETE /api/terminal/sessions/{id}`）；默认最多 40 个会话、空闲 72 小时、结束后保留 24 小时，可用 `HAOYUAN_TERMINAL_*` 环境变量调整。
-- 平台限制：集成 PTY 目前仅在 Linux / macOS 可用；Windows 下仍可使用跨平台 `run_shell` 工具执行命令。
+- 平台支持：Linux / macOS 使用原生 PTY；Windows 使用 `pywinpty`（ConPTY，随后端依赖自动安装），同样支持交互式输入、彩色输出与窗口尺寸同步。Windows 默认启动 `cmd.exe`，可设置 `HAOYUAN_TERMINAL_SHELL` 改用 PowerShell 等其他 shell。
 
 ### 1.9 内置代码编辑器（v0.1.20261202-3）
 
@@ -200,7 +200,7 @@ node bin/haoyuan-engine.js doctor
 start.bat
 ```
 
-脚本现在只调用统一引擎：准备 `api/env1` 与 Python 依赖 → （仅当缺少 `web/dist` 时）安装前端依赖并构建 → 启动 API，并自动打开产品网页；若已有豪源在运行，则自动在下一个空闲端口启动新的独立实例。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，引擎会在构建时识别并重试，无需手动删除目录。
+脚本现在只调用统一引擎：准备 `api/env1` 与 Python 依赖 → 构建前端（缺少 `web/dist` 或前端源码比产物新时）→ 启动 API，并自动打开产品网页；若已有豪源在运行，则自动在下一个空闲端口启动新的独立实例。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，引擎会在构建时识别并重试，无需手动删除目录。
 
 **端口自动顺延**：后端默认 `8030`、前端默认 `8130`；启动时若端口被占用会自动 +1（8031、8032…）直到绑定成功。实际端口写入 `api/data/runtime.json`，启动脚本会读取后直接打开正确地址。也可用环境变量 `HAOYUAN_PORT` / `HAOYUAN_WEB_PORT`（前端）、`HAOYUAN_API_PORT`（前端代理目标）显式指定基准端口。
 
@@ -212,6 +212,20 @@ start.bat
 stop.bat
 ```
 
+### 一键更新并部署最新版本
+
+更新已有部署时使用更新脚本，而不是直接重复双击 `start.bat`。更新脚本会拉取最新代码、重装后端依赖、强制重新构建前端，并停止旧服务后以最新代码重新启动：
+
+```bat
+update.bat
+```
+
+```bash
+bash update.sh
+```
+
+可选参数：`--no-pull`（跳过 git 拉取，直接部署当前代码）、`--no-web`（只更新后端）、`--detach`（后台启动后退出）。Linux 服务器通常无需打开浏览器；更新完成后实际地址见 `api/data/runtime.json`。
+
 ### 客户端（内部构建）
 
 本仓库只包含引擎（`api/`）、Web 前端（`web/`）与终端客户端（`bin/`）。Windows 桌面端与 VS Code 扩展由内部构建流程维护，不在本仓库中，npm 包也不会包含客户端源码。桌面端与扩展的构建、发布请以内部流程为准。
@@ -221,6 +235,7 @@ stop.bat
 ```bash
 bash start.sh
 bash stop.sh
+bash update.sh
 ```
 
 内网或自定义镜像环境可显式指定下载源（不指定时自动使用 `~/.npmrc`、`pip.conf` 里已配置的源）：

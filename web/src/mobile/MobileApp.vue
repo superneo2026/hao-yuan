@@ -77,7 +77,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="m-shell" :class="{ 'with-tabs': showTabs }" :style="{ height: 'var(--m-vh, 100dvh)' }">
+  <div class="m-shell" :class="{ 'with-tabs': showTabs, 'ide-focus': state.ideFocus }" :style="{ height: 'var(--m-vh, 100dvh)' }">
     <header v-if="pageTitle" class="m-subhead">
       <button class="m-icon-btn" type="button" :aria-label="t('common.back')" @click="goBack">
         <Icon name="chevron-left" :size="21" />
@@ -156,6 +156,8 @@ onBeforeUnmount(() => {
 .m-subhead-title { flex: 1; min-width: 0; font-size: 15px; letter-spacing: -.02em; }
 .m-subhead-status { display: grid; place-items: center; width: 24px; }
 
+.m-shell.ide-focus .m-tabs,
+.m-shell.ide-focus .m-subhead { display: none; }
 .m-tabs {
   position: relative;
   z-index: 50;

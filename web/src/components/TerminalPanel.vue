@@ -12,10 +12,13 @@ import Icon from './Icon.vue'
 
 const props = defineProps({
   height: { type: Number, default: 280 },
+  width: { type: Number, default: 460 },
+  placement: { type: String, default: 'bottom' },
   workspace: { type: String, default: '' },
-  fullscreen: { type: Boolean, default: false }
+  fullscreen: { type: Boolean, default: false },
+  dockable: { type: Boolean, default: false }
 })
-const emit = defineEmits(['update:height', 'close'])
+const emit = defineEmits(['update:height', 'update:width', 'update:placement', 'close'])
 
 const FONT_STACK = '"JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace'
 
@@ -87,6 +90,7 @@ const dockStyle = computed(() => {
       borderRadius: '0'
     }
   }
+  if (props.placement === 'right') return { ...base, width: `${props.width}px` }
   return { ...base, height: `${props.height}px` }
 })
 
@@ -762,11 +766,21 @@ function toggleMaximize() {
 
 function startDrag(event) {
   if (maximized.value) maximized.value = false
+  const vertical = props.placement === 'right'
+  const startX = event.clientX
   const startY = event.clientY
+  const startWidth = props.width
   const startHeight = props.height
   dragging.value = true
   let frame = 0
   function move(moveEvent) {
+    if (vertical) {
+      const maxWidth = Math.max(320, window.innerWidth - 320)
+      const next = Math.max(280, Math.min(maxWidth, startWidth + (startX - moveEvent.clientX)))
+      if (frame) cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => emit('update:width', Math.round(next)))
+      return
+    }
     const next = Math.max(140, Math.min(window.innerHeight - 150, startHeight + (startY - moveEvent.clientY)))
     if (frame) cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => emit('update:height', Math.round(next)))
@@ -782,6 +796,10 @@ function startDrag(event) {
   window.addEventListener('mouseup', up)
 }
 
+function togglePlacement() {
+  emit('update:placement', props.placement === 'right' ? 'bottom' : 'right')
+}
+
 watch(
   () => state.theme,
   () => {
@@ -794,6 +812,16 @@ watch(
 watch(
   () => props.height,
   () => nextTick(() => setTimeout(fitAll, 30))
+)
+
+watch(
+  () => props.width,
+  () => nextTick(() => setTimeout(fitAll, 30))
+)
+
+watch(
+  () => props.placement,
+  () => nextTick(() => setTimeout(fitAll, 80))
 )
 
 async function restoreFromServer() {
@@ -863,10 +891,17 @@ onBeforeUnmount(() => {
     <section
       ref="dockRef"
       class="term-dock"
-      :class="{ dragging, maximized, fullscreen }"
+      :class="[placement, { dragging, maximized, fullscreen }]"
       :style="dockStyle"
     >
-    <div v-if="!fullscreen && !maximized" class="term-resize" role="separator" aria-orientation="horizontal" @mousedown.prevent="startDrag">
+    <div
+      v-if="!fullscreen && !maximized"
+      class="term-resize"
+      :class="placement"
+      role="separator"
+      :aria-orientation="placement === 'right' ? 'vertical' : 'horizontal'"
+      @mousedown.prevent="startDrag"
+    >
       <span class="term-grip" />
     </div>
 
@@ -913,6 +948,16 @@ onBeforeUnmount(() => {
         </button>
         <button type="button" class="term-btn" :title="t('terminal.reconnect')" :disabled="!activeSurface" @click="reconnectActive">
           <Icon name="refresh" :size="14" />
+        </button>
+        <button
+          v-if="dockable && !fullscreen && !maximized"
+          type="button"
+          class="term-btn"
+          :title="placement === 'right' ? t('terminal.dockBottom') : t('terminal.dockRight')"
+          :aria-label="placement === 'right' ? t('terminal.dockBottom') : t('terminal.dockRight')"
+          @click="togglePlacement"
+        >
+          <Icon :name="placement === 'right' ? 'dock-bottom' : 'dock-right'" :size="14" />
         </button>
         <button
           v-if="!fullscreen"
@@ -990,6 +1035,27 @@ onBeforeUnmount(() => {
   from { transform: translateY(14px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
+.term-dock.right {
+  height: 100%;
+  min-width: 0;
+  border-top: 0;
+  border-left: 1px solid var(--line-strong);
+  box-shadow: -18px 0 44px color-mix(in srgb, #000 12%, transparent);
+  animation: term-in-right .22s var(--ease);
+}
+.term-dock.right::before {
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  right: auto;
+  width: 1px;
+  height: auto;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--brand) 70%, transparent), color-mix(in srgb, var(--brand-2) 60%, transparent), transparent);
+}
+@keyframes term-in-right {
+  from { transform: translateX(18px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
 .term-dock.dragging { user-select: none; }
 .term-dock.maximized {
   flex: 0 0 auto;
@@ -1027,6 +1093,17 @@ onBeforeUnmount(() => {
   transition: background .16s var(--ease), width .16s var(--ease);
 }
 .term-resize:hover .term-grip { width: 66px; background: var(--brand); }
+.term-resize.right {
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: auto;
+  width: 8px;
+  height: auto;
+  cursor: col-resize;
+}
+.term-dock.right .term-grip { width: 3px; height: 46px; }
+.term-dock.right .term-resize:hover .term-grip { width: 3px; height: 66px; }
 
 .term-head {
   flex: 0 0 auto;
@@ -1126,6 +1203,7 @@ onBeforeUnmount(() => {
 .term-new:hover { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 
 .term-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 3px; }
+.term-dock.right .term-persist { display: none; }
 .term-persist {
   display: inline-flex;
   align-items: center;

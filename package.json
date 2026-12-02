@@ -1,6 +1,6 @@
 {
   "name": "haoyuan",
-  "version": "0.1.20261202-3",
+  "version": "0.1.20261203-1",
   "description": "豪源 · HaoYuan — 个人指挥 AI 实现多个 AI 员工异步并行工作的 AI 工作室",
   "bin": {
     "haoyuan": "bin/haoyuan.js",
@@ -25,8 +25,10 @@
     "docs/",
     "start.sh",
     "stop.sh",
+    "update.sh",
     "start.bat",
     "stop.bat",
+    "update.bat",
     "dev.bat",
     "README.md",
     "AGENTS.md"

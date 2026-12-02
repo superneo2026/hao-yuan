@@ -25,7 +25,6 @@ import AppTopbar from './components/AppTopbar.vue'
 import AuthGate from './components/AuthGate.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import Icon from './components/Icon.vue'
-import LanguageSelect from './components/LanguageSelect.vue'
 import Modal from './components/Modal.vue'
 import NewTaskModal from './components/NewTaskModal.vue'
 import NotesDrawer from './components/NotesDrawer.vue'
@@ -205,7 +204,7 @@ onBeforeUnmount(() => {
   <AuthGate v-if="authBlocked || state.authSetupOpen" />
   <MobileApp v-else-if="isMobileRoute" />
 
-  <div v-else class="app-shell" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, 'mobile-nav-open': state.mobileNavOpen }">
+  <div v-else class="app-shell" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, 'mobile-nav-open': state.mobileNavOpen, 'ide-focus': state.ideFocus }">
     <aside class="sidebar">
       <div class="sidebar-head">
         <button type="button" class="brand-btn" :title="t('nav.workbench')" @click="goHome">
@@ -336,7 +335,6 @@ onBeforeUnmount(() => {
         <span class="foot-version tiny muted">v{{ state.health?.version || '—' }}</span>
         <span class="spacer" />
         <template v-if="!showTopbar">
-          <LanguageSelect :compact="state.sidebarCollapsed" drop-up />
           <button class="icon-btn" :title="state.theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')" @click="setTheme(state.theme === 'dark' ? 'light' : 'dark')">
             <Icon :name="state.theme === 'dark' ? 'sun' : 'moon'" :size="15" />
           </button>

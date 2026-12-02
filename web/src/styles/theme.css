@@ -165,6 +165,9 @@ h1, h2, h3 { letter-spacing: -.03em; }
 .app-shell.sidebar-collapsed { grid-template-columns: 76px minmax(0, 1fr); }
 .app-shell.sidebar-collapsed .session-list,
 .app-shell.sidebar-collapsed .sidebar-divider { display: none; }
+.app-shell.ide-focus { grid-template-columns: minmax(0, 1fr); }
+.app-shell.ide-focus .sidebar,
+.app-shell.ide-focus .app-topbar { display: none; }
 
 .sidebar {
   min-width: 0;
