@@ -107,10 +107,10 @@ def test_data_query_still_requires_explicit_deliverable():
 
 def test_reference_path_named_analyze_does_not_disable_writes():
     text = (
-        "TTS模型训练与评测：D:\\Env\\git\\neo-tts\n"
-        "测试实现参考：D:\\Env\\git\\neo-tts\\test\\analyze\n"
+        "TTS模型训练与评测：D:\\work\\git\\demo\n"
+        "测试实现参考：D:\\work\\git\\demo\\test\\analyze\n"
         "请你分析为什么训练失败，判断 v4、v5、v3 哪个是冠军。\n"
-        "把HTML页面保存到：D:\\Env\\git\\html\\tts"
+        "把HTML页面保存到：D:\\work\\git\\html\\tts"
     )
     assert not read_only_requested(text)
     assert needs_write(text, False, "dev", True)
@@ -123,13 +123,13 @@ def test_reference_path_named_review_does_not_disable_writes():
 
 
 def test_explicit_output_overrides_read_only_wording():
-    text = "只做分析，不要修改代码，把评估报告导出到 D:\\Env\\git\\html\\tts\\report.html"
+    text = "只做分析，不要修改代码，把评估报告导出到 D:\\work\\git\\html\\tts\\report.html"
     assert read_only_requested(text)
     assert needs_write(text, False, "dev", True)
 
 
 def test_read_only_request_without_output_path_skips_writes():
-    text = "只分析 git/neo-tts/test/analyze 目录下的代码，review 一下模块划分"
+    text = "只分析 git/demo/test/analyze 目录下的代码，review 一下模块划分"
     assert read_only_requested(text)
     assert not needs_write(text, False, "dev", True)
 
@@ -152,7 +152,7 @@ def test_general_agent_has_web_fetch_without_workspace():
 def test_html_document_with_video_mentions_routes_to_coding():
     text = (
         "帮我书写一个个人副业创业成功的小说，一个HTML页面书写一季的内容。"
-        "第一季要录制10个推广视频发布到哔哩哔哩，输出到 D:\\Env\\git\\test\\haoyuan-xiaoshuo"
+        "第一季要录制10个推广视频发布到哔哩哔哩，输出到 D:\\work\\git\\test\\haoyuan-xiaoshuo"
     )
     assert detect_kind(text) == "dev"
 

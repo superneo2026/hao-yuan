@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from configs.configs import prefix
 from core.harness import get_harness
@@ -13,6 +14,39 @@ from extensions.common import fail, ok
 from harness.sandbox import SafeWorkspace, WorkspaceError
 
 router = APIRouter(prefix=prefix, tags=["files"])
+
+MAX_PREVIEW_BYTES = 5_000_000
+MAX_PREVIEW_CHARS = 600_000
+MAX_WRITE_CHARS = 2_000_000
+
+
+class FileSaveBody(BaseModel):
+    workspace: str
+    path: str
+    content: str
+    base_mtime: int | None = None
+    eol: str = "\n"
+    force: bool = False
+
+
+class PathCreateBody(BaseModel):
+    workspace: str
+    path: str
+    kind: str = "file"
+    content: str = ""
+
+
+class PathMoveBody(BaseModel):
+    workspace: str
+    src: str
+    dst: str
+
+
+def _normalize_eol(content: str, eol: str) -> str:
+    normalized = content.replace("\r\n", "\n")
+    if eol == "\r\n":
+        return normalized.replace("\n", "\r\n")
+    return normalized
 
 MAX_DIRS = 800
 LANG_BY_EXT = {
@@ -93,22 +127,130 @@ async def workspace_file(workspace: str, path: str):
         target = safe.resolve(path)
         if not target.is_file():
             return fail(f"file not found: {path}", 404)
+        stat = target.stat()
+        if stat.st_size > MAX_PREVIEW_BYTES:
+            return fail("file is too large to open in the editor", 413)
         raw = target.read_bytes()
         if b"\x00" in raw[:4000]:
             return fail("binary file preview is not supported", 415)
-        text = raw.decode("utf-8", errors="replace")
-        if len(text) > 600_000:
-            text = text[:600_000] + "\n... [preview truncated]"
+        try:
+            text = raw.decode("utf-8")
+            valid_utf8 = True
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
+            valid_utf8 = False
+        eol = "\r\n" if "\r\n" in text[:40000] else "\n"
+        text = text.replace("\r\n", "\n")
+        truncated = len(text) > MAX_PREVIEW_CHARS
+        if truncated:
+            text = text[:MAX_PREVIEW_CHARS] + "\n... [preview truncated]"
         return ok(
             {
-                "path": safe.relative(target),
+                "path": safe.lexical_relative(path),
                 "content": text,
                 "language": LANG_BY_EXT.get(target.suffix.lower(), "text"),
-                "size": target.stat().st_size,
+                "size": stat.st_size,
                 "lines": text.count("\n") + 1,
-                "mtime": int(target.stat().st_mtime),
+                "mtime": int(stat.st_mtime),
+                "eol": eol,
+                "editable": valid_utf8 and not truncated,
+                "truncated": truncated,
+                "encoding": "utf-8" if valid_utf8 else "non-utf8",
             }
         )
+    except Exception as exc:
+        return fail(f"{type(exc).__name__}: {exc}")
+
+
+@router.put("/workspace/file")
+async def workspace_save(body: FileSaveBody):
+    try:
+        safe = _workspace(body.workspace)
+        if not body.path.strip():
+            return fail("path is required", 400)
+        if len(body.content) > MAX_WRITE_CHARS:
+            return fail("file is too large to save", 413)
+        target = safe.resolve(body.path)
+        if target.exists():
+            if target.is_dir():
+                return fail("path is a directory", 409)
+            if not body.force and body.base_mtime is not None:
+                current = int(target.stat().st_mtime)
+                if current != int(body.base_mtime):
+                    return fail("file changed on disk", 409, {"mtime": current})
+        safe.write_text(body.path, _normalize_eol(body.content, body.eol))
+        stat = target.stat()
+        return ok(
+            {
+                "path": safe.lexical_relative(body.path),
+                "mtime": int(stat.st_mtime),
+                "size": stat.st_size,
+                "saved": True,
+            }
+        )
+    except WorkspaceError as exc:
+        return fail(str(exc), 400)
+    except Exception as exc:
+        return fail(f"{type(exc).__name__}: {exc}")
+
+
+@router.post("/workspace/create")
+async def workspace_create(body: PathCreateBody):
+    try:
+        safe = _workspace(body.workspace)
+        if not body.path.strip():
+            return fail("path is required", 400)
+        target = safe.resolve(body.path)
+        if target == safe.root:
+            return fail("workspace root already exists", 409)
+        if target.exists():
+            return fail("path already exists", 409)
+        kind = (body.kind or "file").strip().lower()
+        if kind == "dir":
+            target.mkdir(parents=True, exist_ok=False)
+        else:
+            if len(body.content or "") > MAX_WRITE_CHARS:
+                return fail("file is too large to save", 413)
+            safe.write_text(body.path, _normalize_eol(body.content or "", "\n"))
+        return ok({"path": safe.lexical_relative(body.path), "type": "dir" if kind == "dir" else "file"})
+    except WorkspaceError as exc:
+        return fail(str(exc), 400)
+    except Exception as exc:
+        return fail(f"{type(exc).__name__}: {exc}")
+
+
+@router.post("/workspace/move")
+async def workspace_move(body: PathMoveBody):
+    try:
+        safe = _workspace(body.workspace)
+        source = safe.resolve(body.src)
+        target = safe.resolve(body.dst)
+        if source == safe.root:
+            return fail("cannot move the workspace root", 400)
+        if not source.exists():
+            return fail("source not found", 404)
+        if target.exists():
+            return fail("destination already exists", 409)
+        safe.move(body.src, body.dst)
+        return ok({"src": body.src, "dst": body.dst})
+    except WorkspaceError as exc:
+        return fail(str(exc), 400)
+    except Exception as exc:
+        return fail(f"{type(exc).__name__}: {exc}")
+
+
+@router.delete("/workspace/path")
+async def workspace_delete(workspace: str, path: str, recursive: bool = False):
+    try:
+        safe = _workspace(workspace)
+        if safe.resolve(path) == safe.root:
+            return fail("refusing to delete the workspace root", 400)
+        result = safe.delete(path, recursive=recursive)
+        return ok({"path": path, "result": result})
+    except WorkspaceError as exc:
+        return fail(str(exc), 400)
+    except OSError as exc:
+        return fail(str(exc), 409)
     except Exception as exc:
         return fail(f"{type(exc).__name__}: {exc}")
 

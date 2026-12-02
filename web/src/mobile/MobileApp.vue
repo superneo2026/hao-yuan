@@ -11,7 +11,7 @@ const router = useRouter()
 
 const hasBack = computed(() => Boolean(route.meta?.mobileBack))
 const pageTitle = computed(() => (route.meta?.mobileTitle ? t(route.meta.mobileTitle) : ''))
-const showTabs = computed(() => !['mobile-chat', 'mobile-terminal'].includes(route.name))
+const showTabs = computed(() => !['mobile-chat', 'mobile-terminal', 'mobile-ide'].includes(route.name))
 const connectionClass = computed(() => (state.connection === 'connected' ? 'done' : state.connection === 'connecting' ? 'running' : 'error'))
 const connectionLabel = computed(() => {
   if (state.connection === 'connected') return t('conn.live')

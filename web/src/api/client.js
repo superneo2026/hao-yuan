@@ -251,6 +251,11 @@ export const api = {
   file: (workspace, path) => request(`/api/workspace/file${qs({ workspace, path })}`),
   changes: (workspace) => request(`/api/workspace/changes${qs({ workspace })}`),
   diff: (workspace, path = '') => request(`/api/workspace/diff${qs({ workspace, path })}`),
+  saveFile: (payload) => request('/api/workspace/file', { method: 'PUT', body: JSON.stringify(payload) }),
+  createPath: (payload) => request('/api/workspace/create', { method: 'POST', body: JSON.stringify(payload) }),
+  movePath: (payload) => request('/api/workspace/move', { method: 'POST', body: JSON.stringify(payload) }),
+  deletePath: (workspace, path, recursive = false) =>
+    request(`/api/workspace/path${qs({ workspace, path, recursive: recursive ? 'true' : '' })}`, { method: 'DELETE' }),
 
   usageToday: () => request('/api/usage/today'),
   usageDaily: (days = 14) => request(`/api/usage/daily${qs({ days })}`),

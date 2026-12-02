@@ -14,8 +14,8 @@
 
 ## Architecture invariants
 
-- Client shells live in the sibling `../hao-yuan-clients` repo (desktop-tauri, vscode). They consume this repo's `api/`, `web/dist` and `package.json` at build time; never copy engine source into the clients repo. Build the engine here first, then run the client build with the sibling default or `HAOYUAN_ENGINE_DIR`.
-- Client ownership: this repo owns exactly two clients — web (`web/`) and terminal (`bin/`). Desktop (Tauri) and VS Code clients belong to `../hao-yuan-clients`; never add desktop/vscode code here.
+- Desktop and editor-extension client shells are maintained in a separate internal repository. They consume this repo's `api/`, `web/dist` and `package.json` at build time; never copy engine source into the clients repo. Build the engine here first, then build the clients through the internal release process (or point `HAOYUAN_ENGINE_DIR` at this engine).
+- Client ownership: this repo owns exactly two clients — web (`web/`) and terminal (`bin/`). Desktop and editor-extension clients are maintained externally; never add their code here.
 - Unified heartbeat: `api/core/telemetry.py` is the single heartbeat implementation for web, terminal, desktop and VS Code. It reports to `HAOYUAN_PLUGIN_CENTER_URL` (default `https://hao-yuan.conductorer.com`) and tags the source with `client=web|terminal|desktop|vscode`. Launchers set `HAOYUAN_CLIENT` (`bin/haoyuan.js` sets terminal/web; packaged shells set desktop/vscode). Do not add separate per-client heartbeat code. Set `HAOYUAN_TELEMETRY=0` to disable.
 - `core/` is the kernel. It must not import from `plugins/`.
 - `api/haoyuan_engine.py` is the only runtime/launcher implementation. npm CLI, `start.*`, `dev.bat`, desktop and VS Code are thin shells; they must delegate venv/pip/npm/port/health/lifecycle to it instead of re-implementing. The stable shell contract is the `HAOYUAN_READY {json}` line plus `runtime.json`.
@@ -31,7 +31,7 @@
 
 ## Verification discipline
 
-- After client-related changes: validate in `../hao-yuan-clients` (see its `AGENTS.md`). This repo only needs the engine/frontend gates below.
+- After client-related changes: validate through the internal client build/release process. This repo only needs the engine/frontend gates below.
 - After backend changes: run `python -m pytest -q` in `api/`.
 - After frontend changes: run `npm run build` in `web/`.
 - After engine/launcher changes: run `python api/haoyuan_engine.py doctor` and a temp-data smoke test (`serve --detach --no-web --port 0 --data-dir <tmp>` → `status` → `stop`).

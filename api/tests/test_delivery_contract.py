@@ -6,16 +6,16 @@ from core.runtime import budget_contract, extract_output_targets, output_target_
 
 
 def test_extract_output_targets_reads_output_hint():
-    prompt = "参考页：D:/ref/page.html。请输出评估方案到：D:/Env/out/eval"
-    targets = extract_output_targets(prompt, r"D:\Env")
+    prompt = "参考页：D:/ref/page.html。请输出评估方案到：D:/work/out/eval"
+    targets = extract_output_targets(prompt, r"D:\work")
     normalized = [os.path.normpath(item) for item in targets]
-    assert os.path.normpath(r"D:\Env\out\eval") in normalized
+    assert os.path.normpath(r"D:\work\out\eval") in normalized
     assert all(not item.lower().endswith("page.html") for item in normalized)
 
 
 def test_extract_output_targets_normalizes_file_uri():
     prompt = "输出方案到：file:///C:/Users/Administrator/Downloads/plan"
-    targets = extract_output_targets(prompt, r"D:\Env")
+    targets = extract_output_targets(prompt, r"D:\work")
     normalized = [os.path.normpath(item) for item in targets]
     assert os.path.normpath(r"C:\Users\Administrator\Downloads\plan") in normalized
     assert all(not item.lower().startswith("e:") for item in normalized)
@@ -23,30 +23,30 @@ def test_extract_output_targets_normalizes_file_uri():
 
 def test_extract_output_targets_skips_reference_and_previous_plan_links():
     prompt = (
-        "输出对比报告 参考：file:///D:/Env/git/html/ref.html\n"
-        "输出对比报告 已完成预训练计划：file:///D:/Env/git/neo-tts/v2/test/plan/neo-tts-v2-pretrain-plan.html\n"
-        "输出评测报告到：D:\\Env\\git\\neo-tts\\v2\\test\\testing\n"
+        "输出对比报告 参考：file:///D:/work/git/html/ref.html\n"
+        "输出对比报告 已完成预训练计划：file:///D:/work/git/demo/v2/test/plan/demo-v2-pretrain-plan.html\n"
+        "输出评测报告到：D:\\work\\git\\demo\\v2\\test\\testing\n"
     )
-    targets = extract_output_targets(prompt, r"D:\Env")
+    targets = extract_output_targets(prompt, r"D:\work")
     normalized = [os.path.normpath(item) for item in targets]
-    assert os.path.normpath(r"D:\Env\git\neo-tts\v2\test\testing") in normalized
+    assert os.path.normpath(r"D:\work\git\demo\v2\test\testing") in normalized
     assert not any(item.lower().endswith("ref.html") for item in normalized)
-    assert not any(item.lower().endswith("neo-tts-v2-pretrain-plan.html") for item in normalized)
+    assert not any(item.lower().endswith("demo-v2-pretrain-plan.html") for item in normalized)
 
 
 def test_extract_output_targets_keeps_local_plan_output():
-    prompt = "输出训练计划：D:\\Env\\out\\plan.html"
-    targets = extract_output_targets(prompt, r"D:\Env")
+    prompt = "输出训练计划：D:\\work\\out\\plan.html"
+    targets = extract_output_targets(prompt, r"D:\work")
     assert [os.path.normpath(item) for item in targets] == [
-        os.path.normpath(r"D:\Env\out\plan.html")
+        os.path.normpath(r"D:\work\out\plan.html")
     ]
 
 
 def test_extract_output_targets_repairs_duplicate_drive_prefix():
-    prompt = "输出到：e:\\D:\\Env\\git\\neo-tts\\v2\\test\\plan"
-    targets = extract_output_targets(prompt, r"D:\Env")
+    prompt = "输出到：e:\\D:\\work\\git\\demo\\v2\\test\\plan"
+    targets = extract_output_targets(prompt, r"D:\work")
     assert [os.path.normpath(item) for item in targets] == [
-        os.path.normpath(r"D:\Env\git\neo-tts\v2\test\plan")
+        os.path.normpath(r"D:\work\git\demo\v2\test\plan")
     ]
 
 

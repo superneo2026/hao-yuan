@@ -1,6 +1,6 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { pwa, showPwaInstall, markInstallGuided, triggerPwaInstall } from '../pwa'
+import { computed, ref } from 'vue'
+import { pwa, showPwaInstall, requestPwaInstall } from '../pwa'
 import { t } from '../i18n'
 import { toast } from '../stores/app'
 import Icon from './Icon.vue'
@@ -8,40 +8,22 @@ import Modal from './Modal.vue'
 
 const guideOpen = ref(false)
 const busy = ref(false)
-const graceElapsed = ref(false)
 
 const hintText = computed(() => (pwa.ios ? t('pwa.iosHint') : t('pwa.androidHint')))
-// On Chromium the native prompt fires shortly after load; wait for it before
-// revealing the icon so a tap always triggers the real install flow.
-const visible = computed(
-  () => showPwaInstall.value && (pwa.canPrompt || pwa.installed || pwa.ios || graceElapsed.value)
-)
-
-onMounted(() => {
-  window.setTimeout(() => {
-    graceElapsed.value = true
-  }, 2500)
-})
 
 function openGuide() {
-  // Remember that this browser already saw the manual install steps. iOS has no
-  // API to detect an installed PWA, so repeating the guide is what led to
-  // duplicate home-screen icons.
-  markInstallGuided()
   guideOpen.value = true
 }
 
 async function onInstallClick() {
   if (busy.value) return
-  // No beforeinstallprompt means the browser has no native install UI to show.
-  if (!pwa.canPrompt) {
-    openGuide()
-    return
-  }
   busy.value = true
   try {
-    const outcome = await triggerPwaInstall()
-    if (outcome === 'unavailable') openGuide()
+    // Install state is resolved at tap time: if the app is already on this
+    // device we stop here instead of creating a second home-screen copy.
+    const outcome = await requestPwaInstall()
+    if (outcome === 'installed') toast(t('pwa.alreadyInstalled'), 'info', 4200)
+    else if (outcome === 'unavailable') openGuide()
     else if (outcome === 'dismissed') toast(hintText.value, 'info', 5200)
   } finally {
     busy.value = false
@@ -51,7 +33,7 @@ async function onInstallClick() {
 
 <template>
   <button
-    v-if="visible"
+    v-if="showPwaInstall"
     type="button"
     class="icon-btn pwa-install-btn"
     :class="{ 'is-busy': busy }"

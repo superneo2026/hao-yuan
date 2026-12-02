@@ -78,6 +78,7 @@ const navItems = [
     labelKey: 'nav.capability',
     icon: 'layers',
     children: [
+      { path: '/ide', labelKey: 'ide.title', icon: 'code' },
       { path: '/orchestrator', labelKey: 'nav.orchestrator', icon: 'network' },
       { path: '/skills', labelKey: 'nav.skills', icon: 'sparkles' },
       { path: '/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
@@ -96,7 +97,7 @@ const navItems = [
 ]
 
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
-const capabilityGroupActive = computed(() => ['orchestrator', 'skills', 'plugins', 'plugin-center'].includes(route.name))
+const capabilityGroupActive = computed(() => ['ide', 'orchestrator', 'skills', 'plugins', 'plugin-center'].includes(route.name))
 const opsGroupActive = computed(() => ['console', 'usage', 'remote', 'remote-system'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name))
 const remoteReady = computed(() => state.remote.enabled)

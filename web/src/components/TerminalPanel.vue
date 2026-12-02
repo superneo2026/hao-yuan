@@ -71,11 +71,33 @@ const lightTheme = {
 
 const terminalTheme = computed(() => (state.theme === 'dark' ? darkTheme : lightTheme))
 
+const dockStyle = computed(() => {
+  const base = { '--term-bg': terminalTheme.value.background, '--term-fg': terminalTheme.value.foreground }
+  if (props.fullscreen) return base
+  if (maximized.value && overlayRect.value) {
+    const rect = overlayRect.value
+    return {
+      ...base,
+      position: 'fixed',
+      top: `${rect.top}px`,
+      left: `${rect.left}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+      zIndex: 75,
+      borderRadius: '0'
+    }
+  }
+  return { ...base, height: `${props.height}px` }
+})
+
 const tabs = reactive([])
 const activeId = ref('')
 const maximized = ref(false)
 const dragging = ref(false)
 const heightBeforeMax = ref(props.height)
+const dockRef = ref(null)
+const overlayRect = ref(null)
+let overlayObserver = null
 const surfaces = new Map()
 const surfaceTick = ref(0)
 const activeTab = computed(() => tabs.find((tab) => tab.id === activeId.value) || null)
@@ -150,8 +172,8 @@ function createTerminal(size) {
     fontWeightBold: '600',
     lineHeight: 1.28,
     letterSpacing: 0.2,
-    scrollback: 8000,
-    smoothScrollDuration: 120,
+    scrollback: 20000,
+    smoothScrollDuration: 90,
     macOptionIsMeta: true,
     rightClickSelectsWord: true,
     theme: terminalTheme.value,
@@ -193,7 +215,12 @@ function bindSurface(id, el) {
     resizeTimer: null,
     reconnectTimer: null,
     ro: null,
-    keyHandler: null
+    keyHandler: null,
+    viewOffset: 0,
+    offsetTimer: null,
+    scrollRemainder: 0,
+    touch: null,
+    disposers: []
   }
   surfaces.set(id, surface)
   surfaceTick.value += 1
@@ -216,9 +243,22 @@ function bindSurface(id, el) {
     }
   }
 
-  term.onData((data) => sendInput(surface, data))
+  term.onData((data) => {
+    resetViewOffset(surface, true)
+    surface.scrollRemainder = 0
+    sendInput(surface, data)
+  })
   term.onResize(({ cols, rows }) => sendResize(surface, cols, rows, 90))
   term.attachCustomKeyEventHandler((event) => handleKey(surface, event))
+  term.onScroll(() => {
+    const item = tabs.find((entry) => entry.id === id)
+    if (!item) return
+    const buffer = term.buffer.active
+    const up = buffer.viewportY < buffer.baseY
+    if (item.scrolledUp !== up) item.scrolledUp = up
+  })
+
+  attachScrollControls(surface, el)
 
   if (typeof ResizeObserver !== 'undefined') {
     surface.ro = new ResizeObserver(() => {
@@ -242,6 +282,17 @@ function handleKey(surface, event) {
     event.preventDefault()
     event.stopPropagation()
     window.dispatchEvent(new CustomEvent('hy:toggle-terminal'))
+    return false
+  }
+  if (meta && key === 'end') {
+    event.preventDefault()
+    scrollToBottom()
+    return false
+  }
+  if (meta && key === 'home') {
+    event.preventDefault()
+    surface.term.scrollToTop()
+    resetViewOffset(surface, true)
     return false
   }
   if (meta && event.shiftKey && key === 'c' && surface.term.hasSelection()) {
@@ -323,6 +374,7 @@ function connect(surface) {
     }
     if (message.type === 'output') {
       if (typeof message.seq === 'number') surface.lastSeq = Math.max(surface.lastSeq || 0, message.seq)
+      if (surface.viewOffset) resetViewOffset(surface, true)
       surface.term.write(message.data)
     } else if (message.type === 'ready') {
       surface.status = message.ended ? 'exited' : 'connected'
@@ -409,6 +461,7 @@ function writeNotice(surface, text) {
 function fitSurface(surface) {
   if (!surface || !surface.el || !surface.term) return
   if (!surface.el.offsetParent) return
+  if (surface.viewOffset) resetViewOffset(surface, true)
   try {
     surface.fit.fit()
   } catch {
@@ -420,13 +473,143 @@ function fitAll() {
   for (const surface of surfaces.values()) fitSurface(surface)
 }
 
+function cellHeight(surface) {
+  const screen = surface.el?.querySelector('.xterm-screen')
+  const height = screen?.clientHeight || surface.el?.clientHeight || 0
+  const rows = surface.term?.rows || 1
+  return height > 0 ? height / rows : 16
+}
+
+function setViewOffset(surface, value, smooth = false) {
+  const limit = Math.min(180, Math.max(90, (surface.el?.clientHeight || 280) * 0.42))
+  const next = Math.max(-limit, Math.min(limit, value))
+  surface.viewOffset = next
+  const element = surface.term?.element
+  if (!element) return
+  element.style.transition = smooth ? 'transform .24s cubic-bezier(.2, .8, .2, 1)' : ''
+  element.style.transform = next ? `translate3d(0, ${next.toFixed(1)}px, 0)` : ''
+}
+
+function resetViewOffset(surface, smooth = true) {
+  if (!surface || !surface.viewOffset) return
+  clearTimeout(surface.offsetTimer)
+  surface.offsetTimer = null
+  setViewOffset(surface, 0, smooth)
+}
+
+function scheduleOffsetReset(surface) {
+  clearTimeout(surface.offsetTimer)
+  surface.offsetTimer = setTimeout(() => {
+    surface.offsetTimer = null
+    resetViewOffset(surface, true)
+  }, 1500)
+}
+
+function scrollByPixels(surface, deltaPx) {
+  if (!surface?.term) return
+  const buffer = surface.term.buffer.active
+  const cell = cellHeight(surface)
+  if (surface.viewOffset !== 0) {
+    const next = surface.viewOffset - deltaPx * 0.6
+    const crossed = (surface.viewOffset < 0 && next > 0) || (surface.viewOffset > 0 && next < 0)
+    if (!crossed) {
+      setViewOffset(surface, next, false)
+      scheduleOffsetReset(surface)
+      return
+    }
+    resetViewOffset(surface, true)
+  }
+  const atBottom = buffer.viewportY >= buffer.baseY
+  const atTop = buffer.viewportY <= 0
+  if (deltaPx > 0 && atBottom) {
+    setViewOffset(surface, -Math.min(44, Math.max(3, deltaPx * 0.6)), false)
+    scheduleOffsetReset(surface)
+    return
+  }
+  if (deltaPx < 0 && atTop) {
+    setViewOffset(surface, Math.min(44, Math.max(3, -deltaPx * 0.6)), false)
+    scheduleOffsetReset(surface)
+    return
+  }
+  surface.scrollRemainder += deltaPx
+  const lines = Math.trunc(surface.scrollRemainder / cell)
+  if (!lines) return
+  surface.scrollRemainder -= lines * cell
+  surface.term.scrollLines(lines)
+}
+
+function attachScrollControls(surface, el) {
+  const add = (target, type, handler, options) => {
+    target.addEventListener(type, handler, options)
+    surface.disposers.push(() => target.removeEventListener(type, handler, options))
+  }
+  surface.wheelHandler = (event) => {
+    if (event.ctrlKey || event.metaKey || !event.deltaY) return
+    event.preventDefault()
+    event.stopPropagation()
+    scrollByPixels(surface, event.deltaY)
+  }
+  add(el, 'wheel', surface.wheelHandler, { passive: false, capture: true })
+
+  surface.touchStart = (event) => {
+    if (event.touches.length !== 1) {
+      surface.touch = null
+      return
+    }
+    const touch = event.touches[0]
+    surface.touch = { startX: touch.clientX, startY: touch.clientY, lastY: touch.clientY, moved: false }
+  }
+  surface.touchMove = (event) => {
+    const state = surface.touch
+    if (!state || event.touches.length !== 1) return
+    const touch = event.touches[0]
+    const dx = touch.clientX - state.startX
+    const dy = touch.clientY - state.startY
+    if (!state.moved) {
+      if (Math.abs(dy) < 5) return
+      if (Math.abs(dx) > Math.abs(dy)) {
+        surface.touch = null
+        return
+      }
+      state.moved = true
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    const step = touch.clientY - state.lastY
+    state.lastY = touch.clientY
+    scrollByPixels(surface, -step)
+  }
+  surface.touchEnd = (event) => {
+    const state = surface.touch
+    surface.touch = null
+    if (state?.moved) {
+      event.preventDefault()
+      scheduleOffsetReset(surface)
+    }
+  }
+  add(el, 'touchstart', surface.touchStart, { passive: true })
+  add(el, 'touchmove', surface.touchMove, { passive: false })
+  add(el, 'touchend', surface.touchEnd)
+  add(el, 'touchcancel', surface.touchEnd)
+}
+
+function scrollToBottom() {
+  const surface = activeSurface.value
+  if (!surface) return
+  surface.scrollRemainder = 0
+  surface.term.scrollToBottom()
+  resetViewOffset(surface, true)
+  if (activeTab.value) activeTab.value.scrolledUp = false
+}
+
 function addTab(activate = true, options = {}) {
   const tab = {
     id: options.id || makeTabId(),
     sessionId: options.sessionId || '',
     title: options.title || '',
     cwd: options.cwd !== undefined ? options.cwd : (props.workspace || ''),
-    status: options.status || 'connecting'
+    status: options.status || 'connecting',
+    scrolledUp: false
   }
   tabs.push(tab)
   if (activate) {
@@ -444,6 +627,8 @@ function addTab(activate = true, options = {}) {
 function activateTab(id) {
   activeId.value = id
   persistTabs()
+  const surface = surfaces.get(id)
+  if (surface) resetViewOffset(surface, true)
   nextTick(() => {
     fitSurface(surfaces.get(id))
     surfaces.get(id)?.term.focus()
@@ -458,6 +643,14 @@ function destroySurface(id) {
   surface.intentionalClose = true
   clearTimeout(surface.resizeTimer)
   clearTimeout(surface.reconnectTimer)
+  clearTimeout(surface.offsetTimer)
+  for (const dispose of surface.disposers || []) {
+    try {
+      dispose()
+    } catch {
+      /* ignore */
+    }
+  }
   try {
     surface.ws?.close()
   } catch {
@@ -514,16 +707,57 @@ function reconnectActive() {
   surface.term.focus()
 }
 
+function measureOverlay() {
+  const main = dockRef.value?.closest('.main') || document.querySelector('.main')
+  const rect = main?.getBoundingClientRect()
+  if (rect && rect.width > 0 && rect.height > 0) {
+    overlayRect.value = { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
+  } else {
+    overlayRect.value = { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight }
+  }
+}
+
+function stopOverlayObserver() {
+  try {
+    overlayObserver?.disconnect()
+  } catch {
+    /* ignore */
+  }
+  overlayObserver = null
+}
+
+function startOverlayObserver() {
+  stopOverlayObserver()
+  const main = dockRef.value?.closest('.main') || document.querySelector('.main')
+  if (!main || typeof ResizeObserver === 'undefined') return
+  overlayObserver = new ResizeObserver(() => {
+    if (!maximized.value) return
+    measureOverlay()
+    nextTick(() => setTimeout(fitAll, 30))
+  })
+  overlayObserver.observe(main)
+}
+
+function onOverlayResize() {
+  if (!maximized.value) return
+  measureOverlay()
+  setTimeout(fitAll, 30)
+}
+
 function toggleMaximize() {
   if (!maximized.value) {
     heightBeforeMax.value = props.height
     maximized.value = true
-    emit('update:height', Math.max(260, Math.round(window.innerHeight - 168)))
+    measureOverlay()
+    startOverlayObserver()
+    nextTick(() => setTimeout(fitAll, 60))
   } else {
     maximized.value = false
+    stopOverlayObserver()
+    overlayRect.value = null
     emit('update:height', heightBeforeMax.value)
+    nextTick(() => setTimeout(fitAll, 60))
   }
-  nextTick(() => setTimeout(fitAll, 60))
 }
 
 function startDrag(event) {
@@ -613,23 +847,26 @@ function initTabs() {
 
 onMounted(() => {
   initTabs()
+  window.addEventListener('resize', onOverlayResize)
 })
 
 onBeforeUnmount(() => {
   disposed = true
+  window.removeEventListener('resize', onOverlayResize)
+  stopOverlayObserver()
   for (const id of [...surfaces.keys()]) destroySurface(id)
 })
 </script>
 
 <template>
-  <section
-    class="term-dock"
-    :class="{ dragging, maximized, fullscreen }"
-    :style="fullscreen
-      ? { '--term-bg': terminalTheme.background, '--term-fg': terminalTheme.foreground }
-      : { height: `${height}px`, '--term-bg': terminalTheme.background, '--term-fg': terminalTheme.foreground }"
-  >
-    <div v-if="!fullscreen" class="term-resize" role="separator" aria-orientation="horizontal" @mousedown.prevent="startDrag">
+  <Teleport to="body" :disabled="!maximized">
+    <section
+      ref="dockRef"
+      class="term-dock"
+      :class="{ dragging, maximized, fullscreen }"
+      :style="dockStyle"
+    >
+    <div v-if="!fullscreen && !maximized" class="term-resize" role="separator" aria-orientation="horizontal" @mousedown.prevent="startDrag">
       <span class="term-grip" />
     </div>
 
@@ -710,8 +947,19 @@ onBeforeUnmount(() => {
         class="term-host"
         :style="{ background: terminalTheme.background }"
       />
+      <button
+        v-if="activeTab?.scrolledUp"
+        type="button"
+        class="term-jump-bottom"
+        :title="t('terminal.toBottom')"
+        @click="scrollToBottom"
+      >
+        <Icon name="chevron-down" :size="13" />
+        <span>{{ t('terminal.toBottom') }}</span>
+      </button>
     </div>
-  </section>
+    </section>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -743,6 +991,13 @@ onBeforeUnmount(() => {
   to { transform: translateY(0); opacity: 1; }
 }
 .term-dock.dragging { user-select: none; }
+.term-dock.maximized {
+  flex: 0 0 auto;
+  border-top: 0;
+  border-radius: 0;
+  box-shadow: 0 24px 80px color-mix(in srgb, #000 28%, transparent);
+  animation: none;
+}
 .term-dock.fullscreen {
   flex: 1 1 auto;
   min-height: 0;
@@ -951,8 +1206,38 @@ onBeforeUnmount(() => {
   inset: 0;
   padding: 7px 10px 4px;
   overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: contain;
 }
-.term-host :deep(.xterm) { height: 100%; }
+.term-host :deep(.xterm) { height: 100%; will-change: transform; }
+.term-jump-bottom {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 8px 22px color-mix(in srgb, #000 18%, transparent);
+  backdrop-filter: blur(12px);
+  cursor: pointer;
+  animation: term-fade-in .18s var(--ease);
+  transition: color .14s var(--ease), border-color .14s var(--ease), background .14s var(--ease);
+}
+.term-jump-bottom:hover { color: var(--brand); border-color: var(--brand-line); background: var(--surface); }
+.term-dock.fullscreen .term-jump-bottom { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+@keyframes term-fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
 .term-host :deep(.xterm-viewport) {
   scrollbar-width: thin;
   background: transparent !important;

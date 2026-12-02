@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,18 @@ class SafeWorkspace:
             rel = target.resolve().relative_to(self.root)
         except ValueError as exc:
             raise WorkspaceError(f"path outside workspace: {target}") from exc
+        return str(rel).replace("\\", "/") or "."
+
+    def lexical_relative(self, path: str | None) -> str:
+        """Relative path that keeps symlink names instead of resolving them."""
+        raw = (path or ".").strip().replace("\\", "/")
+        candidate = Path(raw)
+        target = candidate if candidate.is_absolute() else self.root / candidate
+        normalized = Path(os.path.normpath(str(target)))
+        try:
+            rel = normalized.relative_to(self.root)
+        except ValueError as exc:
+            raise WorkspaceError(f"path escapes workspace: {path}") from exc
         return str(rel).replace("\\", "/") or "."
 
     def read_text(self, relative_path: str, max_chars: int = 200_000) -> str:
@@ -124,39 +137,44 @@ class SafeWorkspace:
         skip = {
             ".git", "node_modules", "__pycache__", ".venv", "venv", "env1", "dist", "build",
             ".pytest_cache", ".idea", ".vscode", ".next", ".cache",
+            "proc", "sys", "dev", "run", "lost+found",
         }
         out: list[dict[str, Any]] = []
-        root_depth = len(self.root.parts)
+        queue: deque[tuple[Path, int]] = deque([(self.root, 0)])
 
-        def walk(directory: Path) -> None:
-            if len(out) >= max_entries:
-                return
+        while queue and len(out) < max_entries:
+            directory, depth = queue.popleft()
+            if depth >= max_depth:
+                continue
             try:
                 children = sorted(directory.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
             except OSError:
-                return
+                continue
             for child in children:
                 if len(out) >= max_entries:
-                    return
+                    break
                 if child.name in skip:
-                    continue
-                depth = len(child.parts) - root_depth
-                if depth > max_depth:
                     continue
                 try:
                     stat = child.stat()
                 except OSError:
                     continue
-                item = {
-                    "name": child.name,
-                    "path": self.relative(child),
-                    "type": "dir" if child.is_dir() else "file",
-                    "size": stat.st_size if child.is_file() else 0,
-                    "mtime": int(stat.st_mtime),
-                }
-                out.append(item)
-                if child.is_dir():
-                    walk(child)
-
-        walk(self.root)
+                is_symlink = child.is_symlink()
+                is_dir = child.is_dir()
+                try:
+                    rel = str(child.relative_to(self.root)).replace("\\", "/")
+                except ValueError:
+                    continue
+                out.append(
+                    {
+                        "name": child.name,
+                        "path": rel,
+                        "type": "dir" if is_dir else "file",
+                        "size": stat.st_size if child.is_file() else 0,
+                        "mtime": int(stat.st_mtime),
+                    }
+                )
+                # Never follow directory symlinks: avoids duplicate paths and cycles.
+                if is_dir and not is_symlink and depth + 1 < max_depth:
+                    queue.append((child, depth + 1))
         return out

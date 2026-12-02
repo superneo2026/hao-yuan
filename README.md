@@ -22,7 +22,7 @@
 | 精准读取 | `read_file`、`read_range`、行号定位 |
 | 最小编辑 | `apply_patch`（unified diff / SEARCH-REPLACE）、`edit_file`、`multi_edit` |
 | 文件操作 | `write_file`、`glob`、`grep`、`list_dir`、`delete_path`、`move_path` |
-| 命令验证 | `run_shell`（UTF-8、超时、结构化错误摘要）、`git` 封装 |
+| 命令验证 | `run_shell`（UTF-8、超时、结构化错误摘要）、`git` 封装；另有可直接操作的集成终端（见 1.8） |
 | 验证门禁 | 代码写完后强制要求跑测试/lint/build，避免「只改不验」 |
 | 测试修复环 | pytest 失败结构化解析 → 定位行 → 最小修复 → 失败指纹升级策略 |
 | 子代理 | `task` 在独立上下文侦察，只回填结论，避免污染主上下文 |
@@ -89,6 +89,23 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
 - 侧栏可收起为 76px 图标栏；收起后顶部保留明确的「展开侧栏」按钮，会话列表自动隐藏，恢复后完整还原。
 - 右侧洞察面板默认收起，给对话区留出更多空间；点击右上角按钮打开，用户选择会持久化。
 - 内置技能标题、描述，插件标题、描述，状态、按钮、提示、审批、计划、用量、编排等 UI 文案均已完成 11 种语言覆盖。
+
+### 1.8 内置交互式终端（v0.1.20261202-2）
+
+- 工作台内嵌真实 PTY 终端，``Ctrl + ` `` 或顶栏终端按钮开关，支持多标签、全彩、清屏、最大化与拖拽调整高度。
+- 会话在服务端常驻：刷新页面、关闭浏览器或客户端断线后，shell 进程与滚动缓冲仍保留在服务端（服务端进程重启除外）；重连时按 `last_seq` 增量回放，不丢输出。
+- 同一会话支持多客户端同时接入，任意一端输入，其他端实时同步；显式关闭、shell 退出或空闲超时才回收。
+- 移动端提供独立入口 `/m/terminal`，手机上也能直接操作服务器终端。
+- 会话可列出与关闭（`GET /api/terminal/sessions`、`DELETE /api/terminal/sessions/{id}`）；默认最多 40 个会话、空闲 72 小时、结束后保留 24 小时，可用 `HAOYUAN_TERMINAL_*` 环境变量调整。
+- 平台限制：集成 PTY 目前仅在 Linux / macOS 可用；Windows 下仍可使用跨平台 `run_shell` 工具执行命令。
+
+### 1.9 内置代码编辑器（v0.1.20261202-3）
+
+- 新增 PC 端 `/#/ide` 与移动端 `/#/m/ide`：左侧资源管理器 + 多标签代码编辑器 + 底部复用集成终端。
+- 支持打开 / 编辑 / 保存、新建文件与文件夹、重命名 / 移动、删除；使用应用内对话框、路径校验、脏状态与未保存确认。
+- 基于 CodeMirror 6，按需加载 JS / TS / Vue / HTML / CSS / JSON / Python / Markdown / YAML / XML / SQL / C / C++ / Java / Go / Rust 等语言，深浅色主题联动。
+- 写入接口基于 `SafeWorkspace`，阻止路径逃逸；保存带 mtime 冲突检测、CRLF/LF 保持；非 UTF-8 或超大文件自动只读。
+- 目录树保留软链名称、广度优先遍历且不递归软链；支持切换工作区并持久化；标签支持右击批量关闭（当前 / 左侧 / 右侧 / 其他 / 全部）。
 
 ---
 
@@ -195,22 +212,9 @@ start.bat
 stop.bat
 ```
 
-### 客户端（独立仓库）
+### 客户端（内部构建）
 
-Windows 桌面端和 VS Code 扩展已移到同级 `../hao-yuan-clients` 仓库，主仓库不再包含客户端源码，npm 包也不会带上客户端。
-
-```text
-D:\Env\git-299\
-  hao-yuan\             # 引擎：api + web
-  hao-yuan-clients\     # 客户端：desktop-tauri + vscode
-```
-
-- 桌面端：`cd ../hao-yuan-clients/desktop-tauri && npm install && npm run build`（便携 ZIP）
-- MSI：`npm run build:msi`
-- VS Code：`cd ../hao-yuan-clients/vscode && npm install && npm run package`（独立 VSIX）
-- 客户端构建默认从同级 `../hao-yuan` 读取 `api/`、`web/dist`、`package.json`；也可用 `HAOYUAN_ENGINE_DIR` 指定引擎目录。
-- 打包时会把引擎资源复制进桌面安装包/VSIX；最终用户不需要 `hao-yuan` 源码，只需要 Python 3.10+。
-- 当前构建好的用户包在 `../hao-yuan-clients/release/`（便携 ZIP、MSI、VSIX、SHA256SUMS）。
+本仓库只包含引擎（`api/`）、Web 前端（`web/`）与终端客户端（`bin/`）。Windows 桌面端与 VS Code 扩展由内部构建流程维护，不在本仓库中，npm 包也不会包含客户端源码。桌面端与扩展的构建、发布请以内部流程为准。
 
 ### Linux / macOS
 
@@ -358,6 +362,8 @@ $env:DEEPSEEK_API_KEY="sk-..."
 - `Ctrl / Cmd + K`：命令面板（导航、会话、动作）
 - `Ctrl / Cmd + N`：新建任务
 - `Ctrl / Cmd + B`：折叠 / 展开侧栏
+- ``Ctrl + ` ``：开关集成终端（右下角停靠，可拖拽高度 / 最大化；多标签、断线重连）
+- 移动端「我的 → 终端」或 `/#/m/terminal`：在手机上直接操作服务器终端
 - `Enter`：发送；`Shift + Enter`：换行（`Ctrl / Cmd + Enter` 同样发送）
 - 审批卡片：`A` 批准、`R` 拒绝
 - 语言切换：工作台右上角、任意页面侧栏底部、设置页「外观」
@@ -391,9 +397,9 @@ hao-yuan/
 │   ├── tools/                     builtin / dev / plan
 │   ├── adapters/providers/        deepseek / mimo / mock
 │   ├── plugins/                   coding / plans / supervisor / orchestrator / embodied
-│   ├── extensions/                系统 / 会话 / 技能 / 设置 / 文件 / 用量 / 插件 / 审批 / 实时事件（SSE / WebSocket）
+│   ├── extensions/                系统 / 会话 / 技能 / 设置 / 文件 / 用量 / 插件 / 审批 / 终端 / 实时事件（SSE / WebSocket）
 │   ├── skills/                    核心技能
-│   ├── tests/                     242 个后端测试
+│   ├── tests/                     273 个后端测试
 │   └── data/                      运行时数据（gitignore）
 ├── web/                           Vue 3 + Vite
 ├── docs/screenshots/              界面截图
@@ -523,11 +529,11 @@ async def shutdown(ctx):
 ```bash
 cd api
 python -m pytest -q
-# 242 passed, 3 skipped, 1 warning
+# 273 passed, 2 skipped, 2 warnings
 
 cd ../web
 npm run build
-# ✓ built, 97 modules transformed
+# ✓ 133 modules transformed, built in 5.69s
 ```
 
 测试覆盖：
@@ -550,6 +556,8 @@ npm run build
 - 会话独立路由：`/#/s/<session-id>` 深链、标签切换、地址栏编辑、刷新恢复与关闭回退
 - 会话标签右击：关闭当前 / 左侧 / 右侧 / 全部，批量关闭后自动切换相邻标签
 - 渠道模型刷新：失败渠道提示与非对话模型过滤
+- 交互式终端：PTY 启动与尺寸调整、WebSocket 收发、断线后 shell 存活、按 `seq` 重连回放、关闭终止、过期 `session_id` 自动新建（`api/tests/test_terminal.py`）
+- 代码编辑器：文件读取/保存/冲突、新建/移动/删除、路径逃逸拦截、软链与目录树（`api/tests/test_fs_editor.py`）
 
 另外用 Playwright + 本机 Chrome 对生产构建做了真实浏览器巡检：
 
@@ -639,6 +647,7 @@ python make_report.py
 | 编码工具链 | ✅ | 定位、最小 patch、验证、修复环、子代理 |
 | 上下文压缩 / 长程 | ✅ | 轮内压缩、老化、硬预算、检查点、幂等续跑 |
 | 多会话并行 | ✅ | 并发闸、FIFO、后台任务与前端解耦 |
+| 内置交互式终端 | ✅ | 真实 PTY，多标签、断线重连回放、移动端入口（见 8.1） |
 | 权限门禁 / diff 审批 | ✅ | 审批卡片、预览、超时、并发槽让出 |
 | 技能库 | ✅ | front-matter + 规则/BM25 + UI 编辑 |
 | 方案计划书 | ✅ | 独立 HTML 产物 |
@@ -649,6 +658,30 @@ python make_report.py
 | 飞书远程指挥 | ⏳ 未纳入本版 | 接口层已解耦，可作为插件补充 |
 | ASR / TTS / 视频渲染 | ⏳ 未纳入本版 | 当前聚焦 AI 编程主链路 |
 | 权威 Benchmark | ⏳ 公开基准未跑 | 已完成自建评测：5 任务 MiMo 公平评测 + 8 任务 deepseek 深度评测（见第 7 节）；SWE-bench 等公开基准未重跑 |
+
+### 8.1 交互式终端竞品对标（2026-12-02）
+
+> 只对比「产品内置、用户可直接操作」的交互式终端；不含仅让 Agent 调用的 shell 工具（后者各家均已具备，不属于本表范围）。
+
+| 产品 | 内置交互式终端 | 主要形态 | 会话持久 / 重连回放 | 移动端 |
+|---|---|---|---|---|
+| **豪源 HaoYuan** | ✅ | Web 工作台停靠面板 + 移动端整屏 | ✅ 服务端常驻，刷新 / 关浏览器 / 客户端断线后保留，按 `seq` 增量回放 | ✅ `/m/terminal` |
+| **DeepSeek Harness** | ✅ | Web terminal card（PTY） | ✅ 持久 PTY 会话 | 未见官方入口 |
+| **Codex** | ✅ | 桌面版集成终端抽屉（按项目 / worktree） | 未见跨重启回放说明 | 未见官方入口 |
+| **ZCode** | ✅ | ADE 侧边 Terminal 面板 | 未见跨重启回放说明 | 未见官方入口 |
+| **Open Code** | ❌ | 自身为 TUI / Web 聊天，命令在宿主终端 | — | — |
+| **Claude Code** | ❌ | CLI / TUI；VS Code 借用编辑器终端 | — | — |
+| **Hermes** | ❌（用户侧） | TUI / 桌面 / 消息端 | Agent 侧支持 `pty=true` 持久进程，但无用户终端面板 | — |
+| **Wodebuddy（WorkBuddy）** | ❌ / 未见 | 任务式「本地电脑 / 云电脑」执行 | 未见终端面板证据 | — |
+
+结论：
+
+- 具备面向用户的内置交互式终端：**豪源、DeepSeek Harness、Codex、ZCode**。
+- 同时具备「持久 PTY + Web 形态」的只有 **豪源** 与 **DeepSeek Harness**；豪源额外提供 **移动端入口** 与 **断线增量回放**，是当前主要差异化点。
+- **Open Code、Claude Code、Hermes、Wodebuddy / WorkBuddy** 没有独立的交互式终端面板（Hermes 的 PTY 能力在 Agent 侧，不是给用户直接操作的终端）。
+- Wodebuddy 未检索到同名独立产品，本表按腾讯 **WorkBuddy** 对标；若指其他产品需另行核实。
+
+资料来源：opencode.ai/docs/tools、code.claude.com/docs、developers.openai.com/codex、hermes-agent.nousresearch.com/docs、github.com/deepseek-ai/deepseek-harness、zcode.z.ai/en/docs/ADE-tools、workbuddy.cn/docs。
 
 ---
 
@@ -692,6 +725,7 @@ python make_report.py
 | 会话 | `POST /sessions`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}` |
 | 消息 | `POST /sessions/{id}/messages`、`GET /sessions/{id}/messages` |
 | 事件 | `GET /sessions/{id}/events?after_id=`、`GET /sessions/{id}/stream`、`WS /ws` |
+| 终端 | `GET /terminal/sessions`、`DELETE /terminal/sessions/{id}`、`WS /ws/terminal` |
 | 审批 | `GET /approvals`、`POST /approvals/{id}/resolve`、`POST /sessions/{id}/confirm` |
 | 技能 | `GET/POST /skills`、`GET/PUT/DELETE /skills/{name}` |
 | 文件 | `GET /workspace/tree`、`GET /workspace/file`、`GET /workspace/changes`、`GET /workspace/diff` |
@@ -714,14 +748,9 @@ python -m pytest -q
 cd ../web
 npm run build
 npm run dev        # 开发模式，/api 与 /ws 自动代理到后端实际端口
-
-cd ../hao-yuan-clients/desktop-tauri
-npm install
-npm run build      # 准备 resources + 生成便携 ZIP
-npm run build:msi  # 生成 MSI 安装包（推荐）
 ```
 
-客户端构建说明见 `../hao-yuan-clients/README.md`。桌面端需要 Rust stable、VS 2022 Build Tools（C++）、WebView2 和 Python 3.10+。
+桌面端与 VS Code 扩展由内部构建流程维护，不在本仓库构建。
 
 建议在 `AGENTS.md` 中记录团队的 lint / test / build 命令，豪源会自动把项目记忆注入上下文。
 

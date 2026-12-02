@@ -171,13 +171,31 @@ export function initPwa() {
   refreshOnVisible()
 }
 
-// Hide the install entry once the app is installed (standalone, appinstalled,
-// or detected as an installed related PWA). On iOS, where no detection API
-// exists, remember that the user was already walked through "Add to Home
-// Screen" so the same guidance is not repeated.
-export const showPwaInstall = computed(
-  () => pwa.mobile && !pwa.standalone && !pwa.installed && !pwa.guided
-)
+// The install entry always stays visible on mobile. Install state is only
+// checked when the user actually taps it, so a failed/skipped install (or a
+// stale localStorage flag) can never make the entry disappear on refresh.
+export const showPwaInstall = computed(() => pwa.mobile)
+
+// Live install check used at tap time. Intentionally ignores the remembered
+// localStorage flag: a previous failed attempt must not block re-installing,
+// while a genuinely installed app (standalone or reported by the platform)
+// prevents creating a duplicate home-screen copy.
+export async function detectInstalledNow() {
+  if (isStandalone()) return true
+  const related = await hasInstalledRelatedApp()
+  return related === true
+}
+
+// Returns 'installed' | 'accepted' | 'dismissed' | 'unavailable'. Callers
+// should show the manual guide when the result is 'unavailable'.
+export async function requestPwaInstall() {
+  if (await detectInstalledNow()) return 'installed'
+  if (!deferredPrompt) {
+    pwa.canPrompt = false
+    return 'unavailable'
+  }
+  return triggerPwaInstall()
+}
 
 export async function triggerPwaInstall() {
   if (!deferredPrompt) return 'unavailable'

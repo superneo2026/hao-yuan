@@ -62,6 +62,11 @@ function openTerminal() {
   router.push('/m/terminal')
 }
 
+function openIde() {
+  menuOpen.value = false
+  router.push('/m/ide')
+}
+
 async function rename() {
   menuOpen.value = false
   if (!session.value) return
@@ -178,6 +183,9 @@ onBeforeUnmount(() => {
         </button>
         <button type="button" @click="openTerminal">
           <Icon name="terminal" :size="18" /><span>{{ t('terminal.title') }}</span>
+        </button>
+        <button type="button" @click="openIde">
+          <Icon name="code" :size="18" /><span>{{ t('ide.title') }}</span>
         </button>
         <button type="button" @click="rename">
           <Icon name="edit" :size="18" /><span>{{ t('session.renamePrompt') }}</span>

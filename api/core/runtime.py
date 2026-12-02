@@ -1951,7 +1951,7 @@ class AgentRuntime:
                 path = _call_path(call)
                 if path and call.name in READONLY_TOOLS:
                     # Count per resolved path: the same file was read as both
-                    # "git/x/index.html" and "D:\Env\git\x\index.html" in one run.
+                    # "git/x/index.html" and "D:\work\git\x\index.html" in one run.
                     key = _normalize_path(path, workspace)
                     seen_path = state["read_path_counts"].get(key, 0)
                     state["read_path_counts"][key] = seen_path + 1

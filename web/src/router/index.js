@@ -9,6 +9,7 @@ const routes = [
   { path: '/m/c/:id', name: 'mobile-chat', component: () => import('../mobile/views/ChatView.vue') },
   { path: '/m/supervisor', name: 'mobile-supervisor', component: () => import('../mobile/views/SupervisorView.vue') },
   { path: '/m/terminal', name: 'mobile-terminal', component: () => import('../mobile/views/MobileTerminalView.vue'), meta: { mobileTitle: 'terminal.title' } },
+  { path: '/m/ide', name: 'mobile-ide', component: () => import('../mobile/views/MobileIdeView.vue'), meta: { mobileTitle: 'ide.title' } },
   { path: '/m/tasks', name: 'mobile-tasks', component: () => import('../views/Orchestrator.vue'), meta: { mobileTitle: 'nav.orchestrator', mobileBack: '/m/me' } },
   { path: '/m/me', name: 'mobile-me', component: () => import('../mobile/views/MeView.vue') },
   { path: '/m/settings', name: 'mobile-settings', component: () => import('../views/Settings.vue'), meta: { mobileTitle: 'nav.settings', mobileBack: '/m/me' } },
@@ -19,6 +20,7 @@ const routes = [
 
   { path: '/', name: 'workbench', component: () => import('../views/Workbench.vue') },
   { path: '/s/:id', name: 'session', component: () => import('../views/Workbench.vue') },
+  { path: '/ide', name: 'ide', component: () => import('../views/IdeView.vue') },
   { path: '/console', name: 'console', component: () => import('../views/Console.vue') },
   { path: '/skills', name: 'skills', component: () => import('../views/Skills.vue') },
   { path: '/plugins', name: 'plugins', component: () => import('../views/Plugins.vue') },
@@ -37,6 +39,7 @@ routes.push({ path: '/:pathMatch(.*)*', redirect: '/' })
 
 function mobilePathFor(to) {
   if (to.name === 'session') return `/m/c/${encodeURIComponent(to.params.id || '')}`
+  if (to.name === 'ide') return '/m/ide'
   if (to.name === 'console') return '/m/supervisor'
   if (to.name === 'orchestrator') return '/m/tasks'
   if (to.name === 'settings') return '/m/me'

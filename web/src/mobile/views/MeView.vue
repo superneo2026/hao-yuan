@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { logoutAccount, setTheme, state, toast } from '../../stores/app'
 import { t } from '../../i18n'
-import { pwa, showPwaInstall, triggerPwaInstall, markInstallGuided } from '../../pwa'
+import { pwa, showPwaInstall, requestPwaInstall } from '../../pwa'
 import { setLayoutPref } from '../../utils/layout'
 import Icon from '../../components/Icon.vue'
 import LanguageSelect from '../../components/LanguageSelect.vue'
@@ -17,6 +17,7 @@ const isDark = computed(() => state.theme === 'dark')
 const installVisible = computed(() => showPwaInstall.value)
 
 const menu = [
+  { path: '/m/ide', labelKey: 'ide.title', icon: 'code' },
   { path: '/m/terminal', labelKey: 'terminal.title', icon: 'terminal' },
   { path: '/m/tasks', labelKey: 'nav.orchestrator', icon: 'network' },
   { path: '/m/skills', labelKey: 'nav.skills', icon: 'sparkles' },
@@ -35,17 +36,14 @@ function openAccount() {
 }
 
 async function installApp() {
-  if (!installVisible.value) {
-    toast(pwa.installed ? t('pwa.confirmTitle') : t('pwa.iosHint'), 'info', 4200)
+  const outcome = await requestPwaInstall()
+  if (outcome === 'installed') {
+    toast(t('pwa.alreadyInstalled'), 'info', 4200)
     return
   }
-  if (!pwa.canPrompt) {
-    markInstallGuided()
+  if (outcome === 'unavailable' || outcome === 'dismissed') {
     toast(pwa.ios ? t('pwa.iosHint') : t('pwa.androidHint'), 'info', 5600)
-    return
   }
-  const outcome = await triggerPwaInstall()
-  if (outcome === 'unavailable') toast(pwa.ios ? t('pwa.iosHint') : t('pwa.androidHint'), 'info', 5600)
 }
 
 function useDesktop() {

@@ -12,10 +12,10 @@ def _truncated_write(path: str, content: str) -> str:
 
 def test_salvage_recovers_complete_lines_and_path():
     content = "</style>\n" + ("<div>section</div>\n" * 120)
-    raw = _truncated_write("git/neo-tts/v2/plan/index.html", content)
+    raw = _truncated_write("git/demo/v2/plan/index.html", content)
     recovered = salvage_truncated_write("write_file", raw)
     assert recovered is not None
-    assert recovered["path"] == "git/neo-tts/v2/plan/index.html"
+    assert recovered["path"] == "git/demo/v2/plan/index.html"
     assert recovered["content"].endswith("</div>\n")
     assert recovered["lines"] >= 120
 
