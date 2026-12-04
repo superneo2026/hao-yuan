@@ -27,7 +27,8 @@ const routes = [
   { path: '/plugins/center', name: 'plugin-center', component: () => import('../views/Plugins.vue') },
   { path: '/settings', name: 'settings', component: () => import('../views/Settings.vue') },
   { path: '/usage', name: 'usage', component: () => import('../views/Usage.vue') },
-  { path: '/orchestrator', name: 'orchestrator', component: () => import('../views/Orchestrator.vue') }
+  { path: '/orchestrator', name: 'orchestrator', component: () => import('../views/Orchestrator.vue') },
+  { path: '/plugin/:name', name: 'plugin-app', component: () => import('../views/PluginAppView.vue') }
 ]
 
 if (remoteView) {
@@ -51,6 +52,24 @@ function mobilePathFor(to) {
   return '/m'
 }
 
+function desktopPathFor(to) {
+  if (to.name === 'mobile-chat') {
+    const id = to.params.id
+    return id ? `/s/${encodeURIComponent(id)}` : '/'
+  }
+  if (to.name === 'mobile-supervisor') return '/console'
+  if (to.name === 'mobile-terminal') return '/'
+  if (to.name === 'mobile-ide') return '/ide'
+  if (to.name === 'mobile-tasks') return '/orchestrator'
+  if (to.name === 'mobile-me') return '/settings'
+  if (to.name === 'mobile-settings') return '/settings'
+  if (to.name === 'mobile-skills') return '/skills'
+  if (to.name === 'mobile-plugins') return '/plugins'
+  if (to.name === 'mobile-plugin-center') return '/plugins/center'
+  if (to.name === 'mobile-usage') return '/usage'
+  return '/'
+}
+
 const router = createRouter({
   history: createWebHashHistory(),
   routes,
@@ -63,6 +82,10 @@ router.beforeEach((to) => {
 
   if (!mobileRoute && (pref === 'mobile' || (pref === 'auto' && isMobileDevice()))) {
     return { path: mobilePathFor(to), query: to.query, hash: to.hash }
+  }
+
+  if (mobileRoute && (pref === 'desktop' || (pref === 'auto' && !isMobileDevice()))) {
+    return { path: desktopPathFor(to), query: to.query, hash: to.hash }
   }
 
   return true

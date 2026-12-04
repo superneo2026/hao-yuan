@@ -6,11 +6,9 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from configs.configs import prefix
-from core.harness import harness_instance
-from core.storage import new_id, now
+from plugin_api import API_PREFIX, harness_instance, new_id, now
 
-router = APIRouter(prefix=prefix, tags=["notes"])
+router = APIRouter(prefix=API_PREFIX, tags=["notes"])
 
 DEFAULT_PAGE_SIZE = 8
 MAX_PAGE_SIZE = 50
@@ -172,3 +170,7 @@ async def delete_note(note_id: str):
         await db.execute("DELETE FROM notes WHERE id=?", (note_id,))
         await db.commit()
     return {"code": 200, "data": {"id": note_id, "deleted": True}}
+
+
+def register(ctx) -> None:
+    ctx.add_router(router)

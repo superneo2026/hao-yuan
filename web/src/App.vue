@@ -70,7 +70,7 @@ watch(
   }
 )
 
-const navItems = [
+const baseNavItems = [
   { path: '/', labelKey: 'nav.workbench', icon: 'terminal' },
   {
     key: 'capability',
@@ -95,10 +95,29 @@ const navItems = [
   }
 ]
 
+const navItems = computed(() => {
+  const items = baseNavItems.map((item) => (item.children ? { ...item, children: [...item.children] } : item))
+  const extras = (state.pluginNav || []).filter((item) => item.path)
+  if (extras.length) {
+    const capability = items.find((item) => item.key === 'capability')
+    if (capability) {
+      for (const extra of extras) {
+        if (capability.children.some((child) => child.path === extra.path)) continue
+        capability.children.push({
+          path: extra.path,
+          label: extra.label || extra.plugin,
+          icon: extra.icon || 'puzzle'
+        })
+      }
+    }
+  }
+  return items
+})
+
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
-const capabilityGroupActive = computed(() => ['ide', 'orchestrator', 'skills', 'plugins', 'plugin-center'].includes(route.name))
+const capabilityGroupActive = computed(() => ['ide', 'orchestrator', 'skills', 'plugins', 'plugin-center', 'plugin-app'].includes(route.name) || route.path.startsWith('/plugin/'))
 const opsGroupActive = computed(() => ['console', 'usage', 'remote', 'remote-system'].includes(route.name))
-const showTopbar = computed(() => !['workbench', 'session'].includes(route.name))
+const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus)
 const remoteReady = computed(() => state.remote.enabled)
 const remoteSystems = computed(() => state.remote.outgoing || [])
 const remoteGroupActive = computed(() => ['remote', 'remote-system'].includes(route.name))
@@ -181,6 +200,13 @@ function onGlobalKey(event) {
   } else if (meta && event.key.toLowerCase() === 'b') {
     event.preventDefault()
     toggleSidebar()
+  } else if (event.key === 'Escape' && state.pluginFocus) {
+    event.preventDefault()
+    state.pluginFocus = false
+    document.querySelector('iframe.plugin-app-frame')?.contentWindow?.postMessage(
+      { type: 'haoyuan:plugin-focus', value: false },
+      window.location.origin
+    )
   } else if (event.key === 'Escape') {
     closePalette()
     state.mobileNavOpen = false
@@ -204,7 +230,7 @@ onBeforeUnmount(() => {
   <AuthGate v-if="authBlocked || state.authSetupOpen" />
   <MobileApp v-else-if="isMobileRoute" />
 
-  <div v-else class="app-shell" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, 'mobile-nav-open': state.mobileNavOpen, 'ide-focus': state.ideFocus }">
+  <div v-else class="app-shell" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, 'mobile-nav-open': state.mobileNavOpen, 'ide-focus': state.ideFocus, 'plugin-focus': state.pluginFocus }">
     <aside class="sidebar">
       <div class="sidebar-head">
         <button type="button" class="brand-btn" :title="t('nav.workbench')" @click="goHome">
@@ -266,7 +292,7 @@ onBeforeUnmount(() => {
                   @click="state.mobileNavOpen = false"
                 >
                   <Icon :name="child.icon" :size="14" class="icon" />
-                  <span>{{ t(child.labelKey) }}</span>
+                  <span>{{ child.labelKey ? t(child.labelKey) : child.label }}</span>
                 </router-link>
                 <template v-if="item.key === 'ops' && remoteReady">
                   <button
@@ -378,6 +404,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.app-shell.plugin-focus { grid-template-columns: minmax(0, 1fr); }
+.app-shell.plugin-focus .sidebar,
+.app-shell.plugin-focus .app-topbar { display: none; }
+.app-shell.plugin-focus .main { flex: 1; }
 .main-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .collapse-btn { margin-left: auto; }
 

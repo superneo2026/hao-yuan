@@ -8,6 +8,13 @@
   "backend": "plugin.py",
   "routes": "routes.py",
   "contributes": {
-    "routes": ["/notes"]
-  }
+    "routes": [
+      "/notes"
+    ]
+  },
+  "api_version": 1,
+  "permissions": [
+    "routers",
+    "storage"
+  ]
 }

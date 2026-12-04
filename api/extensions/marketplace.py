@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
 import json
 import re
@@ -26,6 +28,7 @@ from configs.configs import (
     prefix,
 )
 from core.harness import get_harness
+from core.plugin_contract import validate_manifest
 from core.telemetry import remember_center_url
 from extensions.common import fail, ok
 
@@ -33,8 +36,9 @@ router = APIRouter(prefix=prefix, tags=["marketplace"])
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 CORE_PLUGINS = {"coding", "plans", "orchestrator", "supervisor", "builder"}
-SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".mypy_cache"}
-SKIP_SUFFIXES = {".pyc", ".pyo"}
+SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".mypy_cache", "dist", "build"}
+SKIP_SUFFIXES = {".pyc", ".pyo", ".swp", ".tmp", ".pem", ".key", ".p12", ".pfx"}
+SKIP_NAMES = {".env", ".env.local", ".env.production", ".env.development", "id_rsa", "id_ed25519"}
 MANIFEST_MAX_BYTES = 256 * 1024
 BLOCKED_HOSTS = {"169.254.169.254", "metadata.google.internal"}
 
@@ -43,6 +47,7 @@ class InstallBody(BaseModel):
     name: str = ""
     center_url: str = ""
     download_url: str = ""
+    sha256: str = ""
 
 
 class SourceBody(BaseModel):
@@ -156,7 +161,37 @@ def _is_unsafe_info(info: zipfile.ZipInfo) -> bool:
     return stat.S_ISLNK(mode)
 
 
-def _extract_package(data: bytes, target_dir: Path | None = None) -> dict:
+def _skip_path(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    if any(part in SKIP_DIRS for part in path.parts):
+        return True
+    if path.name in SKIP_NAMES or path.name.startswith(".env."):
+        return True
+    return path.suffix.lower() in SKIP_SUFFIXES
+
+
+def _tree_sha256(directory: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file() or _skip_path(path):
+            continue
+        relative = path.relative_to(directory).as_posix().encode("utf-8")
+        size = str(path.stat().st_size).encode("ascii")
+        digest.update(relative)
+        digest.update(b"\0")
+        digest.update(size)
+        digest.update(b"\0")
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(64 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _extract_package(data: bytes, target_dir: Path | None = None, expected_sha256: str = "") -> dict:
     destination_root = Path(target_dir) if target_dir is not None else PLUGINS_DIR
     if not data:
         raise ValueError("插件包为空")
@@ -194,6 +229,8 @@ def _extract_package(data: bytes, target_dir: Path | None = None) -> dict:
                 raise ValueError("插件包包含不安全的路径")
             if any(part in SKIP_DIRS for part in target.parts):
                 continue
+            if target.name in SKIP_NAMES or target.name.startswith(".env."):
+                continue
             if target.suffix.lower() in SKIP_SUFFIXES:
                 continue
             destination = staging_root / target
@@ -222,6 +259,10 @@ def _extract_package(data: bytes, target_dir: Path | None = None) -> dict:
             raise ValueError("plugin.json 格式不正确") from exc
         if not isinstance(manifest, dict):
             raise ValueError("plugin.json 格式不正确")
+        try:
+            manifest = validate_manifest(manifest, staging_root, "staged")
+        except Exception as exc:
+            raise ValueError(f"plugin.json 不符合插件契约: {exc}") from exc
         name = str(manifest.get("name") or "").strip()
         if not NAME_RE.match(name):
             raise ValueError("plugin.json 中的 name 不合法")
@@ -234,6 +275,12 @@ def _extract_package(data: bytes, target_dir: Path | None = None) -> dict:
             value = manifest.get(key)
             if not isinstance(value, str) or not value.strip() or len(value) > limit:
                 raise ValueError(f"plugin.json 缺少或包含不合法的字段: {key}")
+
+        expected = str(expected_sha256 or "").strip().lower()
+        if expected:
+            actual = _tree_sha256(staging_root)
+            if not hmac.compare_digest(actual, expected):
+                raise ValueError("插件包完整性校验失败")
 
         destination_root.mkdir(parents=True, exist_ok=True)
         target = destination_root / name
@@ -336,6 +383,7 @@ async def marketplace_plugins(center: str = ""):
 async def install_plugin(body: InstallBody):
     download_url = (body.download_url or "").strip()
     title = body.name
+    expected_sha256 = (body.sha256 or "").strip().lower()
     try:
         url = _center_url(body.center_url)
         if body.center_url:
@@ -352,6 +400,8 @@ async def install_plugin(body: InstallBody):
                 candidate = f"/api/plugin-center/plugins/{body.name}/download"
             download_url = candidate
             title = match.get("title") or body.name
+            if not expected_sha256:
+                expected_sha256 = str(match.get("sha256") or "").strip().lower()
         download_url = urljoin(f"{url}/", download_url)
         if not _same_origin(url, download_url):
             raise ValueError("插件下载地址必须与插件中心同源")
@@ -362,7 +412,7 @@ async def install_plugin(body: InstallBody):
             30.0,
             "插件包",
         )
-        result = _extract_package(content)
+        result = _extract_package(content, expected_sha256=expected_sha256)
         harness = await get_harness()
         harness.plugins.discover()
         state = await _hot_activate(harness, result.get("name", ""))

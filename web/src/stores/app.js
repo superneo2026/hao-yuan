@@ -93,6 +93,8 @@ export const state = reactive({
   orchestrations: [],
   auth: { checked: false, enabled: false, configured: false, active: false, authenticated: false, username: '', maxFailures: 5, lockSeconds: 300, recoveryEmail: '', hasRecoveryEmail: false, emailConfigured: false, recoveryAvailable: false, loading: false },
   market: { loading: false, online: false, error: '', centerUrl: '', plugins: [] },
+  pluginNav: [],
+  pluginFocus: false,
   remote: {
     loading: false,
     enabled: false,
@@ -801,6 +803,7 @@ export async function boot() {
     state.plugins = plugins
     state.skills = skills
     state.settings = { ...state.settings, ...settings }
+    await loadPluginContributions()
     await loadRemoteManagement()
     await loadSessions()
     const routed = sessionIdFromHash()
@@ -1341,7 +1344,33 @@ export async function deleteSkill(name) {
 
 export async function loadPlugins() {
   state.plugins = await api.plugins()
+  await loadPluginContributions()
   return state.plugins
+}
+
+export function pluginReady(name) {
+  const plugin = (state.plugins || []).find((item) => item.name === name)
+  return !!(plugin && plugin.enabled && plugin.loaded && !plugin.error)
+}
+
+export function setPluginFocus(value) {
+  state.pluginFocus = !!value
+}
+
+export async function loadPluginContributions() {
+  try {
+    const data = await api.pluginContributions()
+    const ready = new Map(
+      (state.plugins || []).map((item) => [item.name, item.enabled && item.loaded && !item.error])
+    )
+    state.pluginNav = (data.nav || []).filter((item) => {
+      if (!item.path || item.path === '/' || !item.app) return false
+      return ready.get(item.plugin) !== false
+    })
+  } catch {
+    state.pluginNav = []
+  }
+  return state.pluginNav
 }
 
 function remotePluginReady() {
@@ -1492,7 +1521,7 @@ export async function loadMarketplace(center = '') {
 }
 
 export async function installPluginFromCenter(plugin) {
-  const data = await api.installPlugin({ name: plugin.name, center_url: state.market.centerUrl })
+  const data = await api.installPlugin({ name: plugin.name, center_url: state.market.centerUrl, sha256: plugin.sha256 || '' })
   await Promise.all([loadPlugins(), loadMarketplace()])
   await checkAuth()
   await loadRemoteManagement()

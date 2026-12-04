@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import sqlite3
@@ -8,6 +9,8 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+from core.plugin_contract import PluginPaths, plugin_paths, validate_manifest
 
 
 def _attr(obj: Any, *names: str, default: Any = None) -> Any:
@@ -120,31 +123,106 @@ def _coerce_agent_spec(spec: Any):
     )
 
 
+class PluginLogger:
+    def __init__(self, name: str):
+        self.name = name
+
+    def _emit(self, level: str, message: str) -> None:
+        print(f"[plugin:{self.name}] {level}: {message}")
+
+    def debug(self, message: str) -> None:
+        self._emit("debug", message)
+
+    def info(self, message: str) -> None:
+        self._emit("info", message)
+
+    def warning(self, message: str) -> None:
+        self._emit("warning", message)
+
+    def error(self, message: str) -> None:
+        self._emit("error", message)
+
+
 @dataclass
 class PluginContext:
     harness: Any
     manifest: dict[str, Any]
     plugin_dir: Path
     config: dict[str, Any] = field(default_factory=dict)
+    _hooks: list[tuple[str, Callable]] = field(default_factory=list, repr=False)
+    _tasks: set[Any] = field(default_factory=set, repr=False)
+    _middlewares: list[tuple[str, Any, dict[str, Any]]] = field(default_factory=list, repr=False)
+    _paths: PluginPaths | None = field(default=None, repr=False)
+    _logger: PluginLogger | None = field(default=None, repr=False)
+    _closed: bool = field(default=False, repr=False)
 
     @property
     def name(self) -> str:
         return self.manifest["name"]
 
     @property
+    def api_version(self) -> int:
+        return int(self.manifest.get("api_version", 1))
+
+    @property
+    def api_prefix(self) -> str:
+        from plugin_api import API_PREFIX
+
+        return API_PREFIX
+
+    @property
+    def host_version(self) -> str:
+        from configs.configs import APP_VERSION
+
+        return APP_VERSION
+
+    @property
+    def permissions(self) -> frozenset[str]:
+        declared = self.manifest.get("permissions")
+        return frozenset(declared) if isinstance(declared, list) else frozenset()
+
+    @property
+    def paths(self) -> PluginPaths:
+        if self._paths is None:
+            self._paths = plugin_paths(self.name)
+        return self._paths
+
+    @property
+    def data_dir(self) -> Path:
+        return self.paths.data_dir
+
+    @property
+    def logger(self) -> PluginLogger:
+        if self._logger is None:
+            self._logger = PluginLogger(self.name)
+        return self._logger
+
+    def allows(self, permission: str) -> bool:
+        declared = self.manifest.get("permissions")
+        return declared is None or permission in set(declared)
+
+    def _require(self, permission: str) -> None:
+        if not self.allows(permission):
+            raise PermissionError(f"plugin {self.name} is not allowed to use {permission}")
+
+    @property
     def tools(self):
+        self._require("tools")
         return self.harness.tools
 
     @property
     def agents(self):
+        self._require("agents")
         return self.harness.agents
 
     @property
     def storage(self):
+        self._require("storage")
         return self.harness.storage
 
     @property
     def events(self):
+        self._require("events")
         return self.harness.events
 
     @property
@@ -158,34 +236,79 @@ class PluginContext:
         return _agent_spec_compat
 
     def register_tool(self, spec, handler) -> None:
+        self._require("tools")
         spec = _coerce_tool_spec(spec)
         spec.source = self.name
         self.harness.tools.register(spec, handler)
 
     def register_agent(self, spec) -> None:
+        self._require("agents")
         spec = _coerce_agent_spec(spec)
         spec.source = self.name
         self.harness.agents.register(spec)
 
     def add_skill_dir(self, relative: str = "skills") -> None:
+        self._require("skills")
         directory = self.plugin_dir / relative
         if directory.is_dir():
             self.harness.skills.add_dir(directory, self.name)
 
     def add_router(self, router) -> None:
+        self._require("routers")
         if router is not None:
             self.harness.plugin_routers.append(router)
 
     def add_middleware(self, middleware, **kwargs) -> None:
+        self._require("middleware")
         if middleware is not None:
-            self.harness.plugin_middlewares.append((middleware, kwargs))
+            spec = (self.name, middleware, kwargs)
+            self._middlewares.append(spec)
+            self.harness.plugin_middlewares.append(spec)
 
-    def on(self, hook: str, callback: Callable) -> None:
+    def on(self, hook: str, callback: Callable):
+        self._require("hooks")
         self.harness.plugin_hooks.setdefault(hook, []).append(callback)
+        entry = (hook, callback)
+        self._hooks.append(entry)
+
+        def unsubscribe() -> None:
+            try:
+                self.harness.plugin_hooks.get(hook, []).remove(callback)
+            except ValueError:
+                pass
+            if entry in self._hooks:
+                self._hooks.remove(entry)
+
+        return unsubscribe
+
+    def create_task(self, coro):
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        for hook, callback in list(self._hooks):
+            try:
+                self.harness.plugin_hooks.get(hook, []).remove(callback)
+            except ValueError:
+                pass
+        self._hooks.clear()
+        for spec in list(self._middlewares):
+            try:
+                self.harness.plugin_middlewares.remove(spec)
+            except ValueError:
+                pass
+        self._middlewares.clear()
+        for task in list(self._tasks):
+            task.cancel()
+        self._tasks.clear()
 
     def log(self, message: str) -> None:
-        print(f"[plugin:{self.name}] {message}")
-
+        self.logger.info(message)
 
 class PluginManager:
     def __init__(self, harness: Any, plugins_dir: Path, db_path: Path, extra_dirs: tuple[Path, ...] = ()):
@@ -215,32 +338,54 @@ class PluginManager:
 
     def discover(self) -> list[dict[str, Any]]:
         states = self._read_states()
+        found: dict[str, dict[str, Any]] = {}
+        invalid: set[str] = set()
         for directory in self.plugin_dirs:
             if not directory.exists():
                 continue
+            source = "tracked" if directory.resolve() == self.plugins_dir.resolve() else "gitignored"
             for manifest_path in sorted(directory.glob("*/plugin.json")):
                 try:
-                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:
+                    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    manifest = validate_manifest(raw, manifest_path.parent, source)
+                except Exception as exc:
+                    key = manifest_path.parent.name
+                    invalid.add(key)
+                    self.errors[key] = f"manifest: {type(exc).__name__}: {exc}"
                     print(f"[plugin] invalid manifest {manifest_path}: {exc}")
                     continue
-                name = str(manifest.get("name") or manifest_path.parent.name)
-                if name in self.manifests:
+                name = manifest["name"]
+                if name in found:
+                    self.errors[name] = f"duplicate plugin name: {manifest_path.parent}"
                     continue
-                manifest["name"] = name
-                manifest["_dir"] = str(manifest_path.parent)
-                source = "tracked" if directory.resolve() == self.plugins_dir.resolve() else "gitignored"
-                manifest["_source"] = source
-                self.sources[name] = source
-                self.manifests[name] = manifest
-                state = states.get(name)
-                if state is not None:
-                    self.enabled[name] = state["enabled"]
-                elif manifest.get("ai_generated"):
-                    # AI 生成的插件一律默认关闭，必须由用户复核后手动启用。
-                    self.enabled[name] = False
-                else:
-                    self.enabled[name] = bool(manifest.get("default_enabled", True))
+                found[name] = manifest
+        for name in list(self.manifests):
+            if name in found:
+                continue
+            if self.loaded.get(name):
+                self.errors[name] = "plugin directory missing or invalid; restart required"
+                continue
+            self.manifests.pop(name, None)
+            self.sources.pop(name, None)
+            self.enabled.pop(name, None)
+            self.loaded.pop(name, None)
+            self.contexts.pop(name, None)
+            self.routers.pop(name, None)
+            if name not in invalid:
+                self.errors.pop(name, None)
+        for name, manifest in found.items():
+            if name in self.manifests and self.loaded.get(name):
+                continue
+            self.manifests[name] = manifest
+            self.sources[name] = str(manifest.get("_source") or "tracked")
+            state = states.get(name)
+            if state is not None:
+                self.enabled[name] = state["enabled"]
+            elif manifest.get("ai_generated"):
+                self.enabled[name] = False
+            else:
+                self.enabled[name] = bool(manifest.get("default_enabled", True))
+            self.errors.pop(name, None)
         return list(self.manifests.values())
 
     def _ordered(self) -> list[dict[str, Any]]:
@@ -305,12 +450,18 @@ class PluginManager:
                 routes_path = directory / routes
                 if routes_path.is_file():
                     module = self._load_module(f"haoyuan_plugin_{name}_routes", routes_path)
-                    router = getattr(module, "router", None)
-                    context.add_router(router)
+                    route_register = getattr(module, "register", None)
+                    if callable(route_register):
+                        route_register(context)
+                    else:
+                        router = getattr(module, "router", None)
+                        context.add_router(router)
             self.routers[name] = self.harness.plugin_routers[before:]
             self.loaded[name] = True
             self.errors.pop(name, None)
         except Exception as exc:
+            context.close()
+            del self.harness.plugin_routers[before:]
             self.contexts.pop(name, None)
             self.routers[name] = []
             self.loaded[name] = False
@@ -366,6 +517,8 @@ class PluginManager:
                 await hook(context)
             except Exception:
                 pass
+        if context is not None:
+            context.close()
         self._unregister_sources(name)
         for module_name in (f"haoyuan_plugin_{name}", f"haoyuan_plugin_{name}_routes"):
             sys.modules.pop(module_name, None)
@@ -396,6 +549,7 @@ class PluginManager:
                     await hook(context)
                 except Exception:
                     pass
+            context.close()
 
     def status(self) -> list[dict[str, Any]]:
         out = []
@@ -405,9 +559,12 @@ class PluginManager:
                     "name": name,
                     "title": manifest.get("title", name),
                     "version": manifest.get("version", "1.0.0"),
+                    "api_version": int(manifest.get("api_version", 1)),
                     "description": manifest.get("description", ""),
                     "author": manifest.get("author", ""),
                     "requires": manifest.get("requires", []),
+                    "system_deps": manifest.get("system_deps", []),
+                    "permissions": manifest.get("permissions"),
                     "default_enabled": bool(manifest.get("default_enabled", True)),
                     "enabled": self.enabled.get(name, False),
                     "loaded": self.loaded.get(name, False),

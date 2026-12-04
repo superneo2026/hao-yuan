@@ -7,7 +7,11 @@
   "requires": [],
   "default_enabled": true,
   "always_load": true,
-  "data_files": ["user_account.json", "smtp.json", "cli-secret"],
+  "data_files": [
+    "user_account.json",
+    "smtp.json",
+    "cli-secret"
+  ],
   "backend": "plugin.py",
   "contributes": {
     "routes": 6,
@@ -17,10 +21,21 @@
   },
   "marketplace": {
     "category": "security",
-    "tags": ["登录保护", "账号密码", "隐私", "访问控制"],
+    "tags": [
+      "登录保护",
+      "账号密码",
+      "隐私",
+      "访问控制"
+    ],
     "icon": "shield",
     "featured": true,
     "downloads": 1280,
     "homepage": ""
-  }
+  },
+  "api_version": 1,
+  "permissions": [
+    "hooks",
+    "middleware",
+    "routers"
+  ]
 }

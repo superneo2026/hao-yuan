@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any
 
 from configs.configs import (
@@ -51,6 +52,7 @@ class Harness:
         self.plugin_routers: list[Any] = []
         self.plugin_middlewares: list[Any] = []
         self.plugin_hooks: dict[str, list] = {}
+        self._route_lock = threading.RLock()
         self.app: Any = None
         self.plugins = PluginManager(
             self,
@@ -161,53 +163,72 @@ class Harness:
                 return index
         return len(routes)
 
-    def mount_plugin_routers(self, routers: list[Any]) -> None:
+    @staticmethod
+    def _route_identity(route: Any) -> tuple[str, frozenset[str], str] | None:
+        path = getattr(route, "path", None)
+        if not isinstance(path, str):
+            return None
+        methods = getattr(route, "methods", None)
+        return (path, frozenset(methods or ()), route.__class__.__name__)
+
+    def mount_plugin_routers(self, routers: list[Any], name: str = "") -> None:
         if self.app is None or not routers:
             return
-        routes = list(self.app.router.routes)
-        seen = {id(route) for route in routes}
-        index = self._route_insert_index()
-        added: list[Any] = []
-        for router in routers:
-            for route in getattr(router, "routes", []):
-                if id(route) not in seen:
+        with self._route_lock:
+            routes = list(self.app.router.routes)
+            seen = {id(route) for route in routes}
+            occupied = {key for route in routes if (key := self._route_identity(route)) is not None}
+            index = self._route_insert_index()
+            added: list[Any] = []
+            conflict = ""
+            for router in routers:
+                for route in getattr(router, "routes", []):
+                    if id(route) in seen:
+                        continue
+                    key = self._route_identity(route)
+                    if key is not None and key in occupied:
+                        conflict = conflict or key[0]
+                        continue
                     added.append(route)
                     seen.add(id(route))
-        if added:
-            self.app.router.routes = routes[:index] + added + routes[index:]
+                    if key is not None:
+                        occupied.add(key)
+            if added:
+                self.app.router.routes = routes[:index] + added + routes[index:]
+            if conflict and name:
+                self.plugins.errors[name] = f"route conflict: {conflict}"
 
     def mount_all_plugin_routers(self) -> None:
         for name, manifest in self.plugins.manifests.items():
             if self.plugins.loaded.get(name):
-                self.mount_plugin_routers(self.plugins.routers_for(name))
+                self.mount_plugin_routers(self.plugins.routers_for(name), name)
 
     def unmount_plugin_routers(self, routers: list[Any]) -> None:
         if self.app is None or not routers:
             return
-        remove: set[int] = set()
-        for router in routers:
-            for route in getattr(router, "routes", []):
-                remove.add(id(route))
-        if remove:
-            self.app.router.routes = [route for route in self.app.router.routes if id(route) not in remove]
+        with self._route_lock:
+            remove: set[int] = set()
+            for router in routers:
+                for route in getattr(router, "routes", []):
+                    remove.add(id(route))
+            if remove:
+                self.app.router.routes = [route for route in self.app.router.routes if id(route) not in remove]
 
     async def set_plugin_enabled(self, name: str, enabled: bool) -> bool:
         await self.storage.set_plugin_state(name, enabled)
         if name in self.plugins.enabled:
             self.plugins.enabled[name] = enabled
-        if name == "user-account":
-            # Account protection lives in a global middleware that is installed at
-            # boot; its on/off switch is handled by the plugin's own state file.
-            # Ensure the router is (re)mounted after a reinstall from the center.
+        manifest = self.plugins.manifests.get(name) or {}
+        if manifest.get("always_load"):
             if enabled and not self.plugins.loaded.get(name):
                 loaded = await self.plugins.load_one(name)
                 if loaded:
-                    self.mount_plugin_routers(self.plugins.routers_for(name))
+                    self.mount_plugin_routers(self.plugins.routers_for(name), name)
             return True
         if enabled:
             loaded = await self.plugins.load_one(name)
             if loaded:
-                self.mount_plugin_routers(self.plugins.routers_for(name))
+                self.mount_plugin_routers(self.plugins.routers_for(name), name)
             return loaded
         routers = self.plugins.routers_for(name)
         await self.plugins.unload_one(name)
@@ -216,7 +237,7 @@ class Harness:
 
     async def call_hook(self, name: str, *args, **kwargs) -> list[Any]:
         results = []
-        for callback in self.plugin_hooks.get(name, []):
+        for callback in list(self.plugin_hooks.get(name, [])):
             try:
                 result = callback(*args, **kwargs)
                 if asyncio.iscoroutine(result):

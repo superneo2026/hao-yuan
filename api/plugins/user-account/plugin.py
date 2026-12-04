@@ -21,8 +21,11 @@ from urllib.parse import parse_qs
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel
 
-from configs.configs import DATA_DIR, prefix
-from extensions.common import fail, ok
+try:
+    from plugin_api import API_PREFIX, DATA_ROOT, fail, ok
+except ImportError:
+    from configs.configs import DATA_DIR as DATA_ROOT, prefix as API_PREFIX
+    from extensions.common import fail, ok
 
 COOKIE_NAME = "haoyuan_session"
 TOKEN_TTL = 7 * 24 * 3600
@@ -30,9 +33,9 @@ PBKDF2_ITERATIONS = 210_000
 DEFAULT_MAX_FAILURES = 5
 MAX_FAILURES_LIMIT = 20
 LOCK_SECONDS = 5 * 60
-STATE_PATH = DATA_DIR / "user_account.json"
-CLI_SECRET_PATH = DATA_DIR / "cli-secret"
-MAIL_PATH = DATA_DIR / "smtp.json"
+STATE_PATH = DATA_ROOT / "user_account.json"
+CLI_SECRET_PATH = DATA_ROOT / "cli-secret"
+MAIL_PATH = DATA_ROOT / "smtp.json"
 
 RECOVERY_CODE_TTL = 10 * 60
 RECOVERY_MAX_ATTEMPTS = 5
@@ -592,7 +595,7 @@ def _format_wait(seconds: float) -> str:
 
 
 def build_router(store: AuthStore) -> APIRouter:
-    router = APIRouter(prefix=prefix, tags=["user-account"])
+    router = APIRouter(prefix=API_PREFIX, tags=["user-account"])
     failures: dict[str, dict[str, float]] = {}
 
     def client_key(request: Request) -> str:

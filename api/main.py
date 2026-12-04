@@ -20,6 +20,7 @@ from configs.configs import (
 from configs.runtime import resolve_free_port, update_runtime
 from configs.secrets import ensure_config_file
 from core.harness import harness_instance, init_harness
+from core.plugin_middleware import PluginMiddlewareDispatcher
 from core.telemetry import telemetry
 from extensions import approvals, fs, marketplace, plugins, sessions, settings, skills, snapshots, supervisor, system, update, usage
 from extensions.terminal import terminal_endpoint, terminal_manager, router as terminal_router
@@ -44,7 +45,7 @@ app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
 if CORS_ORIGINS:
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(CORS_ORIGINS),
+        allow_origins=[*CORS_ORIGINS, "null"],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -52,6 +53,7 @@ if CORS_ORIGINS:
 else:
     app.add_middleware(
         CORSMiddleware,
+        allow_origins=["null"],
         allow_origin_regex=CORS_ORIGIN_REGEX,
         allow_credentials=True,
         allow_methods=["*"],
@@ -63,8 +65,16 @@ for module in (system, sessions, skills, settings, fs, usage, plugins, marketpla
 
 app.include_router(terminal_router)
 
-for middleware, kwargs in harness.plugin_middlewares:
-    app.add_middleware(middleware, **kwargs)
+def _plugin_middleware_enabled(name: str) -> bool:
+    manifest = harness.plugins.manifests.get(name) or {}
+    return bool(manifest.get("always_load")) or bool(harness.plugins.enabled.get(name, False))
+
+
+app.add_middleware(
+    PluginMiddlewareDispatcher,
+    specs=lambda: harness.plugin_middlewares,
+    is_enabled=_plugin_middleware_enabled,
+)
 
 app.add_api_websocket_route("/ws", ws_endpoint)
 app.add_api_websocket_route("/ws/terminal", terminal_endpoint)
