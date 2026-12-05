@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -66,6 +67,13 @@ def package_version() -> str:
     except (OSError, ValueError):
         pass
     return os.getenv("HAOYUAN_VERSION", "").strip() or "0.0.0"
+
+
+def _version_key(value: str) -> tuple[int, ...]:
+    numbers = [int(part) for part in re.findall(r"\d+", value or "")]
+    while len(numbers) < 4:
+        numbers.append(0)
+    return tuple(numbers[:4])
 
 
 def _read_json(path: Path) -> dict:
@@ -1143,39 +1151,73 @@ def _serve_multi(args: argparse.Namespace) -> int:
     )
 
 
-def _maybe_reexec_updated(args: argparse.Namespace) -> None:
-    """Run a previously staged engine (desktop / VS Code archive updates)."""
+def _maybe_reexec_updated(args: argparse.Namespace) -> int | None:
+    """Run a previously staged engine (desktop / VS Code archive updates).
+
+    Returns the child exit code when the staged engine was used, otherwise
+    ``None`` so the caller continues with the bundled engine. The staged
+    engine runs as a child instead of replacing this process: on Windows
+    ``os.execve`` starts a new process and exits the current one with status 0,
+    which makes desktop/VS Code shells believe the engine failed before ready.
+    """
     if os.getenv("HAOYUAN_UPDATED_ENGINE", "").strip() == "1":
-        return
+        return None
     try:
         data_dir = _resolve_data_dir(args)
     except Exception:
-        return
+        return None
     try:
         spec = json.loads((data_dir / "updates" / "active.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return
+        return None
     engine = Path(str(spec.get("engine") or "")).expanduser()
     if not engine.is_file():
-        return
+        return None
     try:
         if engine.resolve() == Path(__file__).resolve():
-            return
+            return None
     except OSError:
-        return
+        return None
+    staged_version = str(spec.get("version") or "").strip()
+    if not staged_version:
+        try:
+            staged_version = str(
+                json.loads((engine.parent.parent / "package.json").read_text(encoding="utf-8")).get("version") or ""
+            ).strip()
+        except (OSError, ValueError):
+            staged_version = ""
+    current_version = package_version()
+    if (
+        staged_version
+        and current_version
+        and current_version != "0.0.0"
+        and _version_key(staged_version) < _version_key(current_version)
+    ):
+        _log(f"忽略较旧的已更新引擎: {engine}（{staged_version} < {current_version}）")
+        return None
     env = os.environ.copy()
     env["HAOYUAN_UPDATED_ENGINE"] = "1"
     web_dist = Path(str(spec.get("web_dist") or "")).expanduser()
     if web_dist.is_dir():
         env["HAOYUAN_WEB_DIST_DIR"] = str(web_dist)
     _log(f"使用已更新的引擎: {engine}")
-    os.execve(sys.executable, [sys.executable, str(engine), *sys.argv[1:]], env)
+    try:
+        result = subprocess.run(
+            [sys.executable, str(engine), *sys.argv[1:]],
+            env=env,
+        )
+    except OSError as exc:
+        _warn(f"已更新的引擎启动失败，继续使用内置引擎: {exc}")
+        return None
+    return int(result.returncode or 0)
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
     global JSON_MODE
     JSON_MODE = bool(args.json)
-    _maybe_reexec_updated(args)
+    handoff = _maybe_reexec_updated(args)
+    if handoff is not None:
+        return handoff
     if getattr(args, "multi", False):
         return _serve_multi(args)
     return _serve_single(args)
@@ -1420,7 +1462,9 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     """Pull latest code, reinstall deps, rebuild web and restart the service."""
     global JSON_MODE
     JSON_MODE = bool(args.json)
-    _maybe_reexec_updated(args)
+    handoff = _maybe_reexec_updated(args)
+    if handoff is not None:
+        return handoff
 
     if not getattr(args, "no_pull", False):
         _git_pull_latest()

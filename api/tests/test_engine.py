@@ -201,3 +201,48 @@ def test_terminate_instance_kills_and_clears_runtime(tmp_path, monkeypatch):
     assert killed == [111, 222]
     assert not runtime_file.exists()
     assert not lock_file.exists()
+
+
+def test_version_key_orders_date_and_build():
+    assert engine._version_key("0.1.20261205-1") < engine._version_key("0.1.20261206-1")
+    assert engine._version_key("0.1.20261206-1") < engine._version_key("0.1.20261206-2")
+
+
+def _stage_update(tmp_path: Path, version: str) -> Path:
+    staged = tmp_path / "updates" / "staged" / "api" / "haoyuan_engine.py"
+    staged.parent.mkdir(parents=True)
+    staged.write_text("# staged\n", encoding="utf-8")
+    active = tmp_path / "updates" / "active.json"
+    active.write_text(
+        '{"engine": "%s", "web_dist": "%s", "version": "%s"}\n'
+        % (str(staged).replace("\\", "\\\\"), str(tmp_path / "dist").replace("\\", "\\\\"), version),
+        encoding="utf-8",
+    )
+    return staged
+
+
+def test_older_staged_engine_is_ignored(tmp_path, monkeypatch):
+    _stage_update(tmp_path, "0.1.20261205-1")
+    monkeypatch.setattr(engine, "package_version", lambda: "0.1.20261206-1")
+    calls: list[tuple] = []
+    monkeypatch.setattr(engine.subprocess, "run", lambda *args, **kwargs: calls.append(args))
+    assert engine._maybe_reexec_updated(_args(data_dir=str(tmp_path))) is None
+    assert calls == []
+
+
+def test_staged_engine_handoff_returns_child_status(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    staged = _stage_update(tmp_path, "0.1.20261207-1")
+    monkeypatch.setattr(engine, "package_version", lambda: "0.1.20261206-1")
+    captured: dict = {}
+
+    def fake_run(cmd, env=None, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = env
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(engine.subprocess, "run", fake_run)
+    assert engine._maybe_reexec_updated(_args(data_dir=str(tmp_path))) == 0
+    assert captured["cmd"][1] == str(staged)
+    assert captured["env"]["HAOYUAN_UPDATED_ENGINE"] == "1"
