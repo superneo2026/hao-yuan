@@ -26,7 +26,6 @@ const icons = {
   orchestrator: 'network',
   embodied: 'cpu',
   'user-account': 'shield',
-  'remote-management': 'globe',
   builder: 'sparkles'
 }
 

@@ -2,13 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { artifactUrl } from '../../api/client'
-import { currentSession, hideSession, purgeSession, renameSession, selectSession, state, toast } from '../../stores/app'
+import { currentSession, hideSession, loadSessionTeams, purgeSession, renameSession, selectSession, state, stopOrchestration, toast } from '../../stores/app'
 import { sessionTitle, t } from '../../i18n'
 import { agentClass } from '../../utils/agent'
 import AiOrb from '../../components/AiOrb.vue'
 import ApprovalCard from '../../components/ApprovalCard.vue'
 import Icon from '../../components/Icon.vue'
 import PlanPanel from '../../components/PlanPanel.vue'
+import TeamApprovalCard from '../../components/TeamApprovalCard.vue'
+import TeamSummaryCard from '../../components/TeamSummaryCard.vue'
 import BottomSheet from '../components/BottomSheet.vue'
 import MobileComposer from '../components/MobileComposer.vue'
 import MobileMessageList from '../components/MobileMessageList.vue'
@@ -24,6 +26,75 @@ const title = computed(() => (session.value ? sessionTitle(session.value) : t('s
 const artifacts = computed(() => state.artifacts || [])
 const planSteps = computed(() => state.plan?.steps || [])
 const connection = computed(() => (['running', 'queued', 'waiting_input'].includes(session.value?.status) ? 'running' : session.value?.status || 'idle'))
+const teams = computed(() => state.sessionTeams)
+const primaryTeam = computed(
+  () =>
+    teams.value.find((team) => ['planning', 'running', 'merging'].includes(team.status)) ||
+    teams.value[0] ||
+    null
+)
+const teamRunning = computed(() =>
+  Boolean(primaryTeam.value && ['planning', 'running', 'merging'].includes(primaryTeam.value.status))
+)
+const teamTasks = computed(() => primaryTeam.value?.tasks || [])
+const teamDone = computed(() => teamTasks.value.filter((task) => task.status === 'done').length)
+const teamPending = computed(() =>
+  teams.value.some((team) => (team.tasks || []).some((task) => task.pending && task.pending.approval_id))
+)
+const viewMode = ref(teams.value.length ? 'team' : 'chat')
+
+function taskStatusLabel(status) {
+  return t(`orch.task.${status}`, {}, status)
+}
+
+function taskStatusTone(status) {
+  if (status === 'done') return 'good'
+  if (status === 'error') return 'bad'
+  if (status === 'running' || status === 'ready') return 'brand'
+  return ''
+}
+
+const stopping = ref(false)
+
+async function stopTeam() {
+  if (!primaryTeam.value || stopping.value) return
+  if (!window.confirm(t('orch.stopConfirm', {}, '停止正在执行的多 Agent 团队？'))) return
+  stopping.value = true
+  try {
+    await stopOrchestration(primaryTeam.value.id)
+    toast(t('orch.stopped', {}, '多 Agent 任务已停止'), 'good', 2600)
+  } catch (error) {
+    toast(error.message, 'bad', 7000)
+  } finally {
+    stopping.value = false
+  }
+}
+let teamsTimer = null
+
+watch(
+  () => teams.value.length,
+  (count) => {
+    viewMode.value = count ? 'team' : 'chat'
+  }
+)
+
+function loadTeams() {
+  if (state.currentId) loadSessionTeams(state.currentId)
+}
+
+function refreshTeamsIfRunning() {
+  if (!state.currentId) return
+  const active = state.sessionTeams.some((team) => ['planning', 'running', 'merging'].includes(team.status))
+  if (active) loadSessionTeams(state.currentId)
+}
+
+watch(
+  () => state.currentId,
+  (id) => {
+    if (id) loadSessionTeams(id)
+  },
+  { immediate: true }
+)
 
 function artifactName(item) {
   return item?.name || String(item?.path || '').split(/[\\/]/).pop() || 'artifact'
@@ -134,11 +205,14 @@ function onTouchEnd() {
 }
 
 onMounted(() => {
+  loadTeams()
+  teamsTimer = window.setInterval(refreshTeamsIfRunning, 5000)
   window.addEventListener('touchstart', onTouchStart, { passive: true })
   window.addEventListener('touchmove', onTouchMove, { passive: true })
   window.addEventListener('touchend', onTouchEnd, { passive: true })
 })
 onBeforeUnmount(() => {
+  if (teamsTimer) clearInterval(teamsTimer)
   window.removeEventListener('touchstart', onTouchStart)
   window.removeEventListener('touchmove', onTouchMove)
   window.removeEventListener('touchend', onTouchEnd)
@@ -171,8 +245,30 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
-    <MobileMessageList />
+    <div v-if="teams.length" class="m-view-switch">
+      <button type="button" :class="{ active: viewMode === 'chat' }" @click="viewMode = 'chat'">
+        <Icon name="message" :size="14" />
+        <span>{{ t('chat.tabChat', {}, '对话') }}</span>
+      </button>
+      <button type="button" :class="{ active: viewMode === 'team' }" @click="viewMode = 'team'">
+        <Icon name="network" :size="14" />
+        <span>{{ t('chat.multiAgent', {}, '多 Agent') }}</span>
+        <span v-if="teamRunning" class="m-view-live" />
+        <span class="m-view-count">{{ teams.length }}</span>
+      </button>
+    </div>
+
+    <MobileMessageList v-if="viewMode === 'chat' || !teams.length" />
+    <div v-else class="m-team-stage" :class="{ multi: teams.length > 1 }">
+      <TeamSummaryCard v-for="team in teams" :key="team.id" :team="team" />
+    </div>
+    <div class="m-team-approval"><TeamApprovalCard /></div>
     <ApprovalCard />
+    <div v-if="viewMode === 'chat' && (teamRunning || teamPending)" class="m-team-live" :class="{ warn: teamPending }">
+      <span class="m-team-live-dot" />
+      <span class="m-team-live-text">{{ teamPending ? t('approval.teamTitle', {}, '多 Agent 需要权限确认') : t('chat.multiAgentRunning', {}, '多 Agent 正在执行') }}</span>
+      <button type="button" @click="viewMode = 'team'">{{ t('chat.viewTeam', {}, '查看') }}</button>
+    </div>
     <MobileComposer />
 
     <BottomSheet v-if="menuOpen" :title="title" @close="menuOpen = false">
@@ -202,9 +298,36 @@ onBeforeUnmount(() => {
       </div>
     </BottomSheet>
 
-    <BottomSheet v-if="planOpen" :title="t('session.planTitle')" :subtitle="planSteps.length ? t('session.completeCount', { done: planSteps.filter((s) => s.s === 'done').length, total: planSteps.length }) : ''" full @close="planOpen = false">
+    <BottomSheet v-if="planOpen" :title="t('session.planTitle')" :subtitle="primaryTeam ? `${teamDone}/${teamTasks.length}` : planSteps.length ? t('session.completeCount', { done: planSteps.filter((s) => s.s === 'done').length, total: planSteps.length }) : ''" full @close="planOpen = false">
       <div class="chat-plan-sheet">
-        <PlanPanel />
+        <section v-if="primaryTeam" class="m-team-plan">
+          <div class="m-team-plan-head">
+            <Icon name="network" :size="14" />
+            <b>{{ t('chat.multiAgent', {}, '多 Agent') }}</b>
+            <span>{{ teamDone }}/{{ teamTasks.length }}</span>
+            <button v-if="teamRunning" type="button" class="m-team-stop" :disabled="stopping" @click="stopTeam">
+              {{ t('orch.stopTeam', {}, '停止') }}
+            </button>
+          </div>
+          <div class="m-team-plan-list">
+            <div
+              v-for="(task, index) in teamTasks"
+              :key="task.id"
+              class="m-team-plan-step"
+              :class="taskStatusTone(task.status)"
+            >
+              <span class="m-team-step-seq">{{ index + 1 }}</span>
+              <div class="m-team-step-copy">
+                <b>{{ task.title }}</b>
+                <span>{{ task.role }}</span>
+              </div>
+              <span v-if="task.pending" class="badge warn">{{ t('approval.pending', {}, '待审批') }}</span>
+              <span v-else-if="task.status === 'running'" class="spinner" style="width: 11px; height: 11px" />
+              <span v-else class="badge" :class="taskStatusTone(task.status)">{{ taskStatusLabel(task.status) }}</span>
+            </div>
+          </div>
+        </section>
+        <PlanPanel v-else />
         <section v-if="artifacts.length" class="chat-artifacts">
           <div class="chat-artifacts-head">
             <Icon name="package" :size="14" />
@@ -257,6 +380,26 @@ onBeforeUnmount(() => {
 .chat-sub { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--faint); font-size: 9.5px; }
 .chat-sub .status-dot { width: 5px; height: 5px; flex-basis: 5px; }
 .chat-ws { max-width: 42%; }
+.m-view-switch { flex: 0 0 auto; display: flex; gap: 4px; margin: 8px 10px 2px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface-2) 72%, transparent); }
+.m-view-switch button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; }
+.m-view-switch button.active { background: var(--surface); color: var(--brand); box-shadow: 0 3px 10px color-mix(in srgb, var(--brand) 12%, transparent); }
+.m-view-count { min-width: 16px; height: 16px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--brand-soft); color: var(--brand); font-size: 9.5px; }
+.m-view-live { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent); animation: mViewPulse 1.6s ease-in-out infinite; }
+@keyframes mViewPulse {
+  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 14%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--brand) 8%, transparent); }
+}
+.m-team-approval { flex: 0 0 auto; }
+.m-team-approval:has(.team-approval) { padding: 0 10px 8px; }
+.m-team-live { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 8px 10px; border: 1px solid var(--brand-line); border-radius: 11px; background: var(--brand-soft); color: var(--brand); font-size: 11.5px; }
+.m-team-live.warn { border-color: color-mix(in srgb, var(--warn) 42%, var(--line)); background: var(--warn-soft); color: var(--warn); }
+.m-team-live.warn .m-team-live-dot { background: var(--warn); }
+.m-team-live-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--brand); animation: mViewPulse 1.6s ease-in-out infinite; }
+.m-team-live-text { flex: 1; min-width: 0; font-weight: 600; }
+.m-team-live button { height: 24px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--brand-line); background: var(--surface); color: var(--brand); font: inherit; font-size: 10.5px; cursor: pointer; }
+.m-team-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 10px 10px 12px; overflow-y: auto; }
+.m-team-stage > :deep(.team-summary) { flex: 1 1 auto; min-height: 0; }
+.m-team-stage.multi > :deep(.team-summary) { flex: 0 0 auto; min-height: 360px; }
 .chat-action-list { display: flex; flex-direction: column; gap: 2px; }
 .chat-action-list button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 0 12px; border: 0; border-radius: 12px; background: transparent; color: var(--ink-2); font-size: 14px; text-align: left; }
 .chat-action-list button:active { background: var(--surface-2); }
@@ -265,6 +408,23 @@ onBeforeUnmount(() => {
 .chat-action-list button.danger svg { color: var(--bad); }
 .chat-action-count { margin-left: auto; padding: 0 6px; height: 18px; display: inline-flex; align-items: center; border-radius: 5px; background: var(--surface-3); color: var(--faint); font-size: 10px; }
 .chat-plan-sheet { display: flex; flex-direction: column; gap: 18px; }
+.m-team-plan-head { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
+.m-team-plan-head b { color: var(--ink-2); font-size: 12px; }
+.m-team-plan-head span { margin-left: auto; color: var(--faint); font-size: 10px; }
+.m-team-stop { height: 24px; padding: 0 9px; margin-left: 8px; border: 1px solid color-mix(in srgb, var(--bad) 28%, var(--line)); border-radius: 7px; background: var(--bad-soft); color: var(--bad); font: inherit; font-size: 10px; }
+.m-team-stop:disabled { opacity: .5; }
+.m-team-plan-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }
+.m-team-plan-step { display: flex; align-items: center; gap: 8px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
+.m-team-plan-step.brand { border-color: var(--brand-line); background: var(--brand-soft); }
+.m-team-plan-step.good { border-color: color-mix(in srgb, var(--good) 28%, var(--line)); }
+.m-team-plan-step.bad { border-color: color-mix(in srgb, var(--bad) 32%, var(--line)); }
+.m-team-step-seq { width: 20px; height: 20px; flex: 0 0 20px; display: grid; place-items: center; border-radius: 6px; background: var(--surface-3); color: var(--faint); font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; }
+.m-team-plan-step.brand .m-team-step-seq { background: var(--brand-soft); color: var(--brand); }
+.m-team-plan-step.good .m-team-step-seq { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--good); }
+.m-team-plan-step.bad .m-team-step-seq { background: var(--bad-soft); color: var(--bad); }
+.m-team-step-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.m-team-step-copy b { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-team-step-copy span { font-size: 9px; color: var(--faint); text-transform: uppercase; letter-spacing: .04em; }
 .chat-artifacts { padding-top: 14px; border-top: 1px solid var(--line); }
 .chat-artifacts-head { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; color: var(--muted); font-size: 11px; }
 .chat-artifacts-head b { color: var(--ink-2); font-size: 12px; }

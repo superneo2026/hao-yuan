@@ -1,15 +1,31 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { advanceOrchestration, createOrchestration, loadOrchestrations, mergeOrchestration, selectSession, state, toast, usableModels } from '../stores/app'
 import { t } from '../i18n'
 import { sessionPath } from '../utils/layout'
 import DirPicker from '../components/DirPicker.vue'
 import Icon from '../components/Icon.vue'
 
+const props = defineProps({
+  embedded: { type: Boolean, default: false },
+  initialId: { type: String, default: '' }
+})
+const route = useRoute()
 const router = useRouter()
-const goal = ref('')
-const workspace = ref(state.settings.default_workspace || '')
+const GOAL_KEY = 'hy.orch.goal'
+const WORKSPACE_KEY = 'hy.orch.workspace'
+
+function stored(key) {
+  try {
+    return localStorage.getItem(key) || ''
+  } catch {
+    return ''
+  }
+}
+
+const goal = ref(stored(GOAL_KEY))
+const workspace = ref(stored(WORKSPACE_KEY) || state.settings.default_workspace || '')
 const provider = ref('')
 const model = ref('')
 const showDir = ref(false)
@@ -109,7 +125,33 @@ function taskStatusLabel(status) {
   return t(`orch.task.${status}`, {}, status)
 }
 
+watch(goal, (value) => {
+  try {
+    localStorage.setItem(GOAL_KEY, value || '')
+  } catch {
+    /* storage is best-effort */
+  }
+})
+watch(workspace, (value) => {
+  try {
+    localStorage.setItem(WORKSPACE_KEY, value || '')
+  } catch {
+    /* storage is best-effort */
+  }
+})
+
+watch(
+  () => props.initialId,
+  (value) => {
+    if (!value) return
+    selectedId.value = String(value)
+    loadDetail(selectedId.value)
+  }
+)
+
 onMounted(() => {
+  if (props.initialId) selectedId.value = String(props.initialId)
+  else if (route.query.id) selectedId.value = String(route.query.id)
   load()
   timer = setInterval(() => {
     if (selectedId.value) loadDetail(selectedId.value)
@@ -120,8 +162,8 @@ onBeforeUnmount(() => clearInterval(timer))
 </script>
 
 <template>
-  <div class="page">
-    <header class="page-head">
+  <div class="page" :class="{ 'orch-embedded': embedded }">
+    <header v-if="!embedded" class="page-head">
       <div>
         <div class="page-kicker">{{ t('orch.kicker') }}</div>
         <h1>{{ t('orch.title') }}</h1>
@@ -160,7 +202,7 @@ onBeforeUnmount(() => clearInterval(timer))
         </div>
       </div>
       <div class="tiny faint" style="margin-top: 7px">
-        {{ t('orch.require') }}
+        {{ t('orch.requireShared', {}, '建议使用已提交的 Git 工作区；非 Git 目录会以共享工作区运行（无 worktree 隔离）。') }}
       </div>
     </section>
 
@@ -232,6 +274,7 @@ onBeforeUnmount(() => clearInterval(timer))
 </template>
 
 <style scoped>
+.orch-embedded { padding: 0; height: 100%; overflow: visible; }
 .create-card { padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 15px; margin-bottom: 14px; }
 .create-grid { display: flex; gap: 12px; align-items: flex-end; }
 .orch-grid { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 12px; align-items: start; }

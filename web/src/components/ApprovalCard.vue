@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { activeApproval, approveCurrent } from '../stores/app'
+import { activeApproval, approveCurrent, currentSession, patchSession } from '../stores/app'
 import { t } from '../i18n'
 import Icon from './Icon.vue'
 
@@ -54,6 +54,37 @@ async function decide(approved) {
   submitting.value = true
   try {
     await approveCurrent(approved, approved ? '' : 'rejected from UI')
+  } finally {
+    submitting.value = false
+  }
+}
+
+function sessionAllowList() {
+  const raw = currentSession.value?.gate_allow
+  if (Array.isArray(raw)) return raw
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const list = JSON.parse(raw)
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+async function remember(scope) {
+  if (!approval.value || submitting.value) return
+  submitting.value = true
+  try {
+    const tool = String(approval.value.tool || '')
+    if (scope === 'all') {
+      await patchSession({ gate_mode: 'allow_all', gate_allow: [] })
+    } else {
+      const list = Array.from(new Set([...sessionAllowList(), tool].filter(Boolean)))
+      await patchSession({ gate_mode: 'allow_list', gate_allow: list })
+    }
+    await approveCurrent(true)
   } finally {
     submitting.value = false
   }
@@ -140,6 +171,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <div v-else class="approval-foot">
       <span class="tiny faint"><span class="kbd">A</span> {{ t('approval.shortApprove') }} · <span class="kbd">R</span> {{ t('approval.shortReject') }}</span>
       <span class="spacer" />
+      <button class="btn sm" :disabled="submitting" @click="remember('tool')">{{ t('approval.alwaysAllowTool', {}, '始终放行同类权限') }}</button>
+      <button class="btn sm" :disabled="submitting" @click="remember('all')">{{ t('approval.allowAll', {}, '全部放行') }}</button>
       <button class="btn" :disabled="submitting" @click="decide(false)"><Icon name="x" :size="14" /> {{ t('approval.reject') }}</button>
       <button class="btn primary" :disabled="submitting" @click="decide(true)"><Icon name="check" :size="14" /> {{ submitting ? t('approval.resolving', {}, '正在继续…') : t('approval.approve') }}</button>
     </div>
@@ -159,7 +192,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .diff-line.del { color: #f28b98; }
 .diff-line.hunk { color: #8ea6ff; }
 .approval-args summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-.approval-foot { display: flex; align-items: center; gap: 8px; padding: 10px 15px; border-top: 1px solid color-mix(in srgb, var(--warn) 25%, var(--line)); background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.approval-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 15px; border-top: 1px solid color-mix(in srgb, var(--warn) 25%, var(--line)); background: color-mix(in srgb, var(--surface) 55%, transparent); }
 .kbd { font-family: var(--font-mono); border: 1px solid var(--line-strong); background: var(--surface-3); border-radius: 4px; padding: 0 4px; font-size: 10px; }
 
 .approval-card.question {

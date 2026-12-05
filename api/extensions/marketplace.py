@@ -36,6 +36,10 @@ router = APIRouter(prefix=prefix, tags=["marketplace"])
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 CORE_PLUGINS = {"coding", "plans", "orchestrator", "supervisor"}
+# Retired plugin packages: the capability now lives in the engine core, so the
+# market must not offer or install them anymore (even if a stale center still
+# lists them).
+RETIRED_PLUGINS = {"builder"}
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".mypy_cache", "dist", "build"}
 SKIP_SUFFIXES = {".pyc", ".pyo", ".swp", ".tmp", ".pem", ".key", ".p12", ".pfx"}
 SKIP_NAMES = {".env", ".env.local", ".env.production", ".env.development", "id_rsa", "id_ed25519"}
@@ -361,7 +365,7 @@ async def marketplace_plugins(center: str = ""):
     plugins = []
     for item in catalog:
         name = str(item.get("name") or "")
-        if not NAME_RE.match(name):
+        if not NAME_RE.match(name) or name in RETIRED_PLUGINS:
             continue
         manifest = installed.get(name, {})
         download_url = item.get("download_url")
@@ -381,6 +385,8 @@ async def marketplace_plugins(center: str = ""):
 
 @router.post("/marketplace/install")
 async def install_plugin(body: InstallBody):
+    if body.name in RETIRED_PLUGINS:
+        return fail("AI Builder 已内置到豪源内核，无需安装该插件", 400)
     download_url = (body.download_url or "").strip()
     title = body.name
     expected_sha256 = (body.sha256 or "").strip().lower()

@@ -16,7 +16,6 @@ import {
   toggleCapabilityNav,
   toggleNotes,
   toggleOpsNav,
-  toggleRemoteNav,
   toggleSidebar
 } from './stores/app'
 import { t } from './i18n'
@@ -81,7 +80,6 @@ const baseNavItems = [
       { path: '/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
       { path: '/plugins/center', labelKey: 'plugins.tabMarket', icon: 'cloud' },
       { path: '/connectors', labelKey: 'connectors.title', icon: 'key' },
-      { path: '/orchestrator', labelKey: 'nav.orchestrator', icon: 'network' },
       { path: '/ide', labelKey: 'ide.title', icon: 'code' }
     ]
   },
@@ -116,12 +114,9 @@ const navItems = computed(() => {
 })
 
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
-const capabilityGroupActive = computed(() => ['ide', 'orchestrator', 'skills', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/'))
-const opsGroupActive = computed(() => ['console', 'usage', 'remote', 'remote-system'].includes(route.name))
+const capabilityGroupActive = computed(() => ['ide', 'skills', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/'))
+const opsGroupActive = computed(() => ['console', 'usage'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus)
-const remoteReady = computed(() => state.remote.enabled)
-const remoteSystems = computed(() => state.remote.outgoing || [])
-const remoteGroupActive = computed(() => ['remote', 'remote-system'].includes(route.name))
 
 function isGroupActive(item) {
   return item.key === 'capability' ? capabilityGroupActive.value : opsGroupActive.value
@@ -139,11 +134,6 @@ function onGroupParent(item) {
   }
   if (item.key === 'capability') toggleCapabilityNav()
   else toggleOpsNav()
-}
-
-function onRemoteParent() {
-  if (state.sidebarCollapsed) router.push('/remote')
-  else toggleRemoteNav()
 }
 
 const brandStatus = computed(() => state.sessions.find((item) => ['running', 'queued', 'waiting_input'].includes(item.status))?.status || 'idle')
@@ -295,41 +285,6 @@ onBeforeUnmount(() => {
                   <Icon :name="child.icon" :size="14" class="icon" />
                   <span>{{ child.labelKey ? t(child.labelKey, {}, child.label || child.labelKey) : child.label }}</span>
                 </router-link>
-                <template v-if="item.key === 'ops' && remoteReady">
-                  <button
-                    type="button"
-                    class="nav-link nav-sublink nav-sub-parent"
-                    :class="{ 'router-link-active': remoteGroupActive }"
-                    @click="onRemoteParent"
-                  >
-                    <Icon name="globe" :size="14" class="icon" />
-                    <span>{{ t('nav.remote') }}</span>
-                    <Icon class="nav-caret" :class="{ open: state.remoteNavOpen }" name="chevron-down" :size="12" />
-                  </button>
-                  <div v-show="state.remoteNavOpen" class="nav-sub nav-sub-inner">
-                    <router-link
-                      to="/remote"
-                      class="nav-link nav-sub-sublink"
-                      exact-active-class="router-link-active"
-                      @click="state.mobileNavOpen = false"
-                    >
-                      <Icon name="network" :size="13" class="icon" />
-                      <span>{{ t('remote.overview') }}</span>
-                    </router-link>
-                    <router-link
-                      v-for="system in remoteSystems"
-                      :key="system.id"
-                      :to="`/remote/system/${system.id}`"
-                      class="nav-link nav-sub-sublink"
-                      active-class="nav-prefix"
-                      exact-active-class="router-link-active"
-                      @click="state.mobileNavOpen = false"
-                    >
-                      <span class="remote-status-dot" :class="system.status" />
-                      <span class="remote-nav-name">{{ system.name || system.target_name || system.url }}</span>
-                    </router-link>
-                  </div>
-                </template>
               </div>
             </div>
           </template>
@@ -556,15 +511,6 @@ onBeforeUnmount(() => {
 .nav-sub-inner { margin: 3px 0 4px 10px; padding-left: 8px; }
 .nav-sub-sublink { min-height: 30px; padding: 6px 9px; font-size: 12px; border-radius: 8px; }
 .nav-sub-sublink .icon { width: 13px; height: 13px; }
-.remote-nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.remote-status-dot {
-  width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%;
-  background: var(--faint);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--faint) 15%, transparent);
-}
-.remote-status-dot.approved { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 16%, transparent); }
-.remote-status-dot.pending { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 16%, transparent); }
-.remote-status-dot.revoked, .remote-status-dot.rejected { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 16%, transparent); }
 
 .sidebar-divider { height: 1px; background: var(--line); margin: 14px 10px; }
 .sidebar-foot {

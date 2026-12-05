@@ -311,13 +311,28 @@ def test_ask_user_pauses_and_resumes_same_task(client, tmp_path):
     assert any("继续" in (message.get("content") or "") for message in tool_messages)
 
 
-def test_orchestrator_requires_git(client, tmp_path):
+def test_orchestrator_allows_non_git_workspace(client, tmp_path):
     workspace = tmp_path / "not-git"
     workspace.mkdir()
-    response = client.post("/api/orchestrations", json={"goal": "build something", "workspace": str(workspace)})
+    response = client.post(
+        "/api/orchestrations",
+        json={
+            "goal": "build something",
+            "workspace": str(workspace),
+            "tasks": [
+                {
+                    "id": "only",
+                    "role": "backend",
+                    "title": "Only task",
+                    "instruction": "Update README.",
+                    "depends_on": [],
+                }
+            ],
+        },
+    )
     body = response.json()
-    assert body["code"] == 500
-    assert "git" in body["message"].lower()
+    assert body["code"] == 200, body
+    assert body["data"]["id"]
 
 
 def test_purge_all_sessions(client):

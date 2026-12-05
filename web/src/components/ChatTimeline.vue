@@ -5,6 +5,7 @@ import { t } from '../i18n'
 import { agentClass } from '../utils/agent'
 import { resolveMessageLinks } from '../utils/links'
 import AiOrb from './AiOrb.vue'
+import TeamSummaryCard from './TeamSummaryCard.vue'
 import ExecutionTrace from './ExecutionTrace.vue'
 import Icon from './Icon.vue'
 import Markdown from './Markdown.vue'
@@ -68,6 +69,11 @@ const groups = computed(() => {
   const callIndex = new Map()
   let turn = null
   for (const message of state.messages) {
+    if (message.role === 'system') {
+      turn = null
+      out.push({ kind: 'notice', id: message.id, content: message.content || '', created_at: message.created_at })
+      continue
+    }
     if (message.role === 'user') {
       turn = null
       out.push({ kind: 'user', id: message.id, content: message.content, created_at: message.created_at })
@@ -175,7 +181,12 @@ const liveReasoning = computed(() => {
 const liveTools = computed(() => state.live.toolOrder.map((id) => state.live.tools[id]).filter(Boolean))
 
 const isBusy = computed(() => ['running', 'queued', 'waiting_input'].includes(currentSession.value?.status))
-const showEmpty = computed(() => !state.messages.length && !liveText.value && liveTools.value.length === 0)
+const activeTeams = computed(() =>
+  (state.sessionTeams || []).filter((team) => ['planning', 'running', 'merging'].includes(team.status))
+)
+const showEmpty = computed(
+  () => !state.messages.length && !liveText.value && liveTools.value.length === 0 && !activeTeams.value.length
+)
 
 const liveDone = computed(() => liveTools.value.filter((tool) => tool.status === 'done').length)
 const liveFailed = computed(() => liveTools.value.filter((tool) => tool.status === 'error').length)
@@ -259,6 +270,10 @@ function syncActiveQuestion() {
 function onScroll() {
   autoScroll.value = atBottom()
   syncActiveQuestion()
+}
+
+function onTeamUpdate() {
+  if (autoScroll.value) scrollBottom(false)
 }
 
 function scrollBottom(smooth = true) {
@@ -451,6 +466,18 @@ function timeLabel(value) {
             </div>
           </template>
 
+          <template v-else-if="group.kind === 'notice'">
+            <div class="log-row notice-row">
+              <div class="system-notice">
+                <div class="system-notice-head">
+                  <Icon name="network" :size="13" />
+                  <span>{{ t('chat.orchNotice', {}, '编排通知') }}</span>
+                </div>
+                <Markdown :content="group.content" />
+              </div>
+            </div>
+          </template>
+
           <template v-else>
             <div class="log-row tool-only">
               <div class="tool-list">
@@ -513,6 +540,11 @@ function timeLabel(value) {
             <span v-if="runTokens" class="mono">Token {{ runTokens.toLocaleString() }}</span>
           </span>
         </div>
+
+        <div v-for="team in activeTeams" :key="team.id" class="timeline-team-run">
+          <TeamSummaryCard :team="team" embedded @update="onTeamUpdate" />
+        </div>
+
         <div style="height: 12px" />
       </div>
     </div>
@@ -552,6 +584,7 @@ function timeLabel(value) {
     radial-gradient(640px 400px at 6% 106%, var(--chat-wash-2), transparent 60%);
 }
 .timeline-inner { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 26px; }
+.timeline-team-run { min-width: 0; }
 .load-earlier { display: flex; justify-content: center; }
 .log-entry { display: flex; flex-direction: column; }
 .log-row { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
@@ -660,6 +693,32 @@ function timeLabel(value) {
 .live-run-fail { color: var(--bad); font-size: 10.5px; }
 .live-run-model { color: var(--faint); font-size: 10px; margin-left: auto; }
 
+.notice-row { align-items: stretch; }
+.system-notice {
+  border: 1px dashed color-mix(in srgb, var(--brand) 26%, var(--line));
+  border-radius: 13px;
+  background:
+    radial-gradient(360px 160px at 0% -20%, color-mix(in srgb, var(--brand) 7%, transparent), transparent 70%),
+    color-mix(in srgb, var(--surface-2) 52%, transparent);
+  padding: 10px 13px 11px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.68;
+}
+.system-notice-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  color: var(--brand);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.system-notice :deep(.markdown) { font-size: 12.5px; line-height: 1.7; }
+.system-notice :deep(.markdown > :first-child) { margin-top: 0; }
+.system-notice :deep(.markdown > :last-child) { margin-bottom: 0; }
 .run-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 2px 0; border-top: 1px dashed var(--line); color: var(--muted); font-size: 11px; }
 .run-summary b { color: var(--good); font-size: 11.5px; font-weight: 600; }
 .run-summary.hasError b { color: var(--bad); }
@@ -797,10 +856,10 @@ function timeLabel(value) {
   white-space: pre-wrap;
   word-break: break-word;
 }
-@container (max-width: 720px) {
+@container (max-width: 560px) {
   .question-rail { display: none; }
 }
-@media (max-width: 720px) {
+@media (max-width: 560px) {
   .question-rail { display: none; }
 }
 @media (max-width: 720px) {

@@ -1,9 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { getLayoutPref, isMobileDevice, isMobilePath } from '../utils/layout'
 
-const remoteViews = import.meta.glob('../views/RemoteManagement.vue')
-const remoteView = remoteViews['../views/RemoteManagement.vue']
-
 const routes = [
   { path: '/m', name: 'mobile-chats', component: () => import('../mobile/views/ChatsView.vue') },
   { path: '/m/c/:id', name: 'mobile-chat', component: () => import('../mobile/views/ChatView.vue') },
@@ -31,14 +28,8 @@ const routes = [
   { path: '/connectors/center', name: 'connector-center', component: () => import('../views/Connectors.vue') },
   { path: '/settings', name: 'settings', component: () => import('../views/Settings.vue') },
   { path: '/usage', name: 'usage', component: () => import('../views/Usage.vue') },
-  { path: '/orchestrator', name: 'orchestrator', component: () => import('../views/Orchestrator.vue') },
   { path: '/plugin/:name', name: 'plugin-app', component: () => import('../views/PluginAppView.vue') }
 ]
-
-if (remoteView) {
-  routes.push({ path: '/remote', name: 'remote', component: remoteView })
-  routes.push({ path: '/remote/system/:id', name: 'remote-system', component: remoteView })
-}
 
 routes.push({ path: '/:pathMatch(.*)*', redirect: '/' })
 
@@ -46,7 +37,6 @@ function mobilePathFor(to) {
   if (to.name === 'session') return `/m/c/${encodeURIComponent(to.params.id || '')}`
   if (to.name === 'ide') return '/m/ide'
   if (to.name === 'console') return '/m/supervisor'
-  if (to.name === 'orchestrator') return '/m/tasks'
   if (to.name === 'settings') return '/m/me'
   if (to.name === 'skills') return '/m/skills'
   if (to.name === 'plugins') return '/m/plugins'
@@ -54,7 +44,6 @@ function mobilePathFor(to) {
   if (to.name === 'connectors') return '/m/connectors'
   if (to.name === 'connector-center') return '/m/connectors/center'
   if (to.name === 'usage') return '/m/usage'
-  if (to.name === 'remote' || to.name === 'remote-system') return '/m'
   return '/m'
 }
 
@@ -66,7 +55,7 @@ function desktopPathFor(to) {
   if (to.name === 'mobile-supervisor') return '/console'
   if (to.name === 'mobile-terminal') return '/'
   if (to.name === 'mobile-ide') return '/ide'
-  if (to.name === 'mobile-tasks') return '/orchestrator'
+  if (to.name === 'mobile-tasks') return '/'
   if (to.name === 'mobile-me') return '/settings'
   if (to.name === 'mobile-settings') return '/settings'
   if (to.name === 'mobile-skills') return '/skills'

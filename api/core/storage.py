@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS orchestrations (
     id TEXT PRIMARY KEY,
     goal TEXT DEFAULT '',
     workspace TEXT DEFAULT '',
+    origin_session_id TEXT DEFAULT '',
     status TEXT DEFAULT 'planning',
     contract TEXT DEFAULT '',
     metrics TEXT DEFAULT '',
@@ -275,6 +276,14 @@ class Storage:
         for name, ddl in additions.items():
             if name not in columns:
                 await db.execute(f"ALTER TABLE supervisor_messages ADD COLUMN {name} {ddl}")
+        try:
+            cursor = await db.execute("PRAGMA table_info(orchestrations)")
+            orch_columns = {row[1] for row in await cursor.fetchall()}
+            await cursor.close()
+        except Exception:
+            return
+        if "origin_session_id" not in orch_columns:
+            await db.execute("ALTER TABLE orchestrations ADD COLUMN origin_session_id TEXT DEFAULT ''")
 
     @asynccontextmanager
     async def connect(self):
@@ -906,20 +915,27 @@ class Storage:
     async def clear_checkpoints(self, session_id: str) -> None:
         await self._write("DELETE FROM checkpoints WHERE session_id=?", (session_id,))
 
-    async def create_orchestration(self, goal: str, workspace: str, contract: str) -> dict[str, Any]:
+    async def create_orchestration(
+        self, goal: str, workspace: str, contract: str, origin_session_id: str = ""
+    ) -> dict[str, Any]:
         oid = new_id("o")
         ts = now()
         await self._write(
-            "INSERT INTO orchestrations(id, goal, workspace, status, contract, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (oid, goal, workspace, "planning", contract, ts, ts),
+            "INSERT INTO orchestrations(id, goal, workspace, origin_session_id, status, contract, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (oid, goal, workspace, origin_session_id, "planning", contract, ts, ts),
         )
         return (await self._one("SELECT * FROM orchestrations WHERE id=?", (oid,))) or {}
 
     async def get_orchestration(self, oid: str) -> dict[str, Any] | None:
         return await self._one("SELECT * FROM orchestrations WHERE id=?", (oid,))
 
-    async def list_orchestrations(self) -> list[dict[str, Any]]:
+    async def list_orchestrations(self, session_id: str = "") -> list[dict[str, Any]]:
+        if session_id:
+            return await self._fetch(
+                "SELECT * FROM orchestrations WHERE origin_session_id=? ORDER BY created_at DESC",
+                (session_id,),
+            )
         return await self._fetch("SELECT * FROM orchestrations ORDER BY created_at DESC")
 
     async def update_orchestration(self, oid: str, **fields: Any) -> None:
@@ -958,7 +974,7 @@ class Storage:
         return rows
 
     async def update_orch_task(self, task_id: str, **fields: Any) -> None:
-        allowed = {"status", "result", "session_id", "worktree", "branch", "ports"}
+        allowed = {"status", "result", "instruction", "session_id", "worktree", "branch", "ports"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return

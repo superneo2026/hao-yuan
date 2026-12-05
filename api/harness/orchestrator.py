@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import uuid
 from datetime import datetime
@@ -141,6 +142,148 @@ async def decompose(harness, goal: str, provider: str, model: str) -> tuple[list
     )
 
 
+PLAN_TASK_LIMIT = max(2, min(ORCH_MAX_TASKS, 6))
+
+PLAN_PROMPT = """You are the lead of an AI engineering team. Decide how the user's request should be executed.
+
+Return ONLY a JSON object, with no markdown fences and no prose:
+- Single agent:
+  {"mode":"single","reason":"one short sentence"}
+- Multi agent:
+  {"mode":"multi","reason":"one short sentence","tasks":[
+    {"id":"t1","role":"backend|frontend|test|docs|research|writer|reviewer|general","title":"...","instruction":"self-contained instruction with acceptance criteria","depends_on":[]}
+  ]}
+
+Decision rules:
+- Choose "single" for greetings, chit-chat, simple questions, explanations, translations, single-file edits, or any request one agent can finish coherently.
+- Choose "multi" ONLY when the work has clearly separable parts that genuinely benefit from parallel specialists (for example backend + frontend + tests, or research + writing + review).
+- For "multi", choose the minimum number of tasks that adds real parallelism (normally 2-4, hard maximum {max_tasks}). Each task must be self-contained, non-overlapping, and include acceptance criteria. Keep dependencies minimal.
+- Never create two tasks that research the same sources or produce the same artifact. Consolidate research into one task.
+- Only the task that actually produces the final artifact should mention its output path. Research/reviewer tasks must return findings or a review as text and must not be assigned the final deliverable file.
+- If the work is mostly sequential, tightly coupled, or coordination overhead would make it slower than one agent, choose "single".
+- Never invent unrelated work. If unsure, choose "single".
+- Write "reason", "title" and "instruction" in the same language as the user request.
+
+User request:
+{goal}"""
+
+
+def _extract_json_object(text: str) -> Any:
+    if not text:
+        return None
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        return json.loads(text[start : end + 1])
+    except Exception:
+        return None
+
+
+def _safe_task_id(value: Any) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "-", str(value or "")).strip("-_")
+    return cleaned or "task"
+
+
+def _normalize_plan_tasks(raw: Any, limit: int = PLAN_TASK_LIMIT) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    raw_ids = [
+        str(item.get("id") or f"t{index + 1}") if isinstance(item, dict) else f"t{index + 1}"
+        for index, item in enumerate(raw)
+    ]
+    used: set[str] = set()
+    safe_ids: list[str] = []
+    id_map: dict[str, str] = {}
+    for index, raw_id in enumerate(raw_ids):
+        base = _safe_task_id(raw_id) or f"t{index + 1}"
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base}-{suffix}"
+            suffix += 1
+        used.add(candidate)
+        safe_ids.append(candidate)
+        id_map[raw_id] = candidate
+    tasks: list[dict[str, Any]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        instruction = str(item.get("instruction") or "").strip()
+        if not instruction:
+            continue
+        raw_id = raw_ids[index]
+        task_id = safe_ids[index]
+        depends_on = []
+        for dep in item.get("depends_on") or []:
+            mapped = id_map.get(str(dep))
+            if mapped and mapped != task_id and mapped not in depends_on:
+                depends_on.append(mapped)
+        tasks.append(
+            {
+                "id": task_id,
+                "role": str(item.get("role") or "general").strip()[:40] or "general",
+                "title": str(item.get("title") or f"Task {index + 1}").strip()[:120] or f"Task {index + 1}",
+                "instruction": instruction,
+                "depends_on": depends_on,
+            }
+        )
+        if len(tasks) >= limit:
+            break
+    return tasks
+
+
+async def plan_agents(harness, goal: str, provider: str = "", model: str = "") -> dict[str, Any]:
+    """Let the model decide between a single agent and a model-authored multi-agent plan."""
+    goal = (goal or "").strip()
+    provider, model = resolve(provider, model)
+    if not goal:
+        return {"mode": "single", "reason": "empty_request", "source": "fallback", "provider": provider, "model": model}
+    prompt = PLAN_PROMPT.replace("{max_tasks}", str(PLAN_TASK_LIMIT)).replace("{goal}", goal)
+    try:
+        text = await harness.gateway.complete_text(
+            provider,
+            model,
+            [
+                {"role": "system", "content": "You are a technical lead who decides between one agent and a multi-agent team."},
+                {"role": "user", "content": prompt},
+            ],
+            thinking="off",
+        )
+        data = _extract_json_object(text)
+        if not isinstance(data, dict):
+            raise ValueError("planner returned no JSON object")
+        mode = str(data.get("mode") or "").strip().lower()
+        reason = str(data.get("reason") or "").strip()[:240]
+        tasks = _normalize_plan_tasks(data.get("tasks"))
+        if mode == "multi" and len(tasks) >= 2:
+            return {
+                "mode": "multi",
+                "reason": reason or "separable work benefits from parallel specialists",
+                "source": "llm",
+                "tasks": tasks,
+                "provider": provider,
+                "model": model,
+            }
+        return {
+            "mode": "single",
+            "reason": reason or "one agent can complete this request",
+            "source": "llm",
+            "provider": provider,
+            "model": model,
+        }
+    except Exception as exc:
+        return {
+            "mode": "single",
+            "reason": "planner_unavailable",
+            "detail": str(exc)[:240],
+            "source": "fallback",
+            "provider": provider,
+            "model": model,
+        }
+
+
 def _write_contract(repo: str, goal: str, tasks: list[dict[str, Any]]) -> str:
     lines = ["# Contract", "", f"Goal: {goal}", "", "## Responsibilities"]
     for task in tasks:
@@ -170,6 +313,181 @@ def append_blackboard(repo: str, line: str) -> None:
         pass
 
 
+def _clip_text(text: Any, limit: int) -> str:
+    value = str(text or "").strip()
+    if len(value) <= limit:
+        return value
+    return value[:limit].rstrip() + "\n…"
+
+
+async def _origin_markers(harness, session_id: str) -> dict[str, str]:
+    try:
+        rows = await harness.storage._fetch(
+            "SELECT DISTINCT tool_name, role FROM messages WHERE session_id=? AND tool_name LIKE 'orch-%'",
+            (session_id,),
+        )
+    except Exception:
+        rows = []
+    return {
+        str(row.get("tool_name")): str(row.get("role") or "")
+        for row in rows
+        if row.get("tool_name")
+    }
+
+
+async def _emit_origin_message(harness, session_id: str, role: str, content: str, marker: str = "") -> None:
+    if not session_id or not content:
+        return
+    row = await harness.storage.add_message(session_id, "", role, content, tool_name=marker)
+    await harness.events.emit(
+        session_id,
+        "message.saved",
+        {"msg_id": (row or {}).get("id"), "role": role, "content": content, "source": "orchestrator"},
+    )
+
+
+def _format_team_start(tasks: list[dict[str, Any]]) -> str:
+    lines = ["**多 Agent 已启动**", "", f"共 {len(tasks)} 位 AI 员工："]
+    for task in tasks:
+        lines.append(f"- `{task.get('role') or 'worker'}` · {task.get('title') or '任务'}")
+    lines += ["", "员工会话在后台自动执行，工具调用无需逐个审批。", "执行过程可在「多 Agent」面板中实时查看。"]
+    return "\n".join(lines)
+
+
+def _format_team_summary(orch: dict[str, Any], tasks: list[dict[str, Any]]) -> str:
+    done = sum(1 for task in tasks if task.get("status") == "done")
+    label = "已完成" if orch.get("status") == "done" else "执行失败"
+    lines = [f"**多 Agent 执行结果 · {label}**", "", f"完成 {done}/{len(tasks)} 位员工，目标：{orch.get('goal') or ''}", ""]
+    for index, task in enumerate(tasks, 1):
+        lines.append(f"**{index}. {task.get('role') or 'worker'} · {task.get('title') or '任务'}（{task.get('status') or ''}）**")
+        result = _clip_text(task.get("result"), 1400)
+        lines.append(result or "（无输出）")
+        lines.append("")
+    if orch.get("error"):
+        lines += ["**错误信息**", str(orch["error"])[:1200], ""]
+    return "\n".join(lines)
+
+
+async def _ensure_origin_context(harness, orch: dict[str, Any], include_tasks: bool = True) -> None:
+    session_id = (orch or {}).get("origin_session_id") or ""
+    oid = (orch or {}).get("id") or ""
+    if not session_id or not oid:
+        return
+    tasks = orch.get("tasks") if include_tasks else []
+    markers = await _origin_markers(harness, session_id)
+    goal_marker = f"orch-goal:{oid}"
+    start_marker = f"orch-start:{oid}"
+    summary_marker = f"orch-summary:{oid}"
+    if goal_marker not in markers and orch.get("goal"):
+        await _emit_origin_message(harness, session_id, "user", str(orch.get("goal")), goal_marker)
+    migrated_notice = False
+    for notice_marker in (start_marker, summary_marker):
+        role = markers.get(notice_marker)
+        if role and role != "system":
+            await harness.storage._write(
+                "UPDATE messages SET role='system' WHERE session_id=? AND tool_name=?",
+                (session_id, notice_marker),
+            )
+            migrated_notice = True
+    fix_marker = f"orch-fix:{oid}"
+    if migrated_notice and fix_marker not in markers:
+        await _emit_origin_message(
+            harness,
+            session_id,
+            "system",
+            "**编排说明**：多 Agent 任务由独立员工会话并行执行，主会话只接收目标和汇总结果；"
+            "如果之前把「已启动」当成主会话自身动作，可以忽略那条说明。",
+            fix_marker,
+        )
+    if tasks and start_marker not in markers:
+        await _emit_origin_message(harness, session_id, "system", _format_team_start(tasks), start_marker)
+    if include_tasks and tasks and orch.get("status") in ("done", "error") and summary_marker not in markers:
+        await _emit_origin_message(
+            harness, session_id, "system", _format_team_summary(orch, tasks), summary_marker
+        )
+
+
+async def _publish_origin_summary(harness, orch: dict[str, Any], tasks: list[dict[str, Any]]) -> None:
+    await _ensure_origin_context(harness, {**(orch or {}), "tasks": tasks}, include_tasks=True)
+
+
+async def stop_orchestration(harness, oid: str) -> dict[str, Any]:
+    orch = await harness.storage.get_orchestration(oid)
+    if not orch:
+        raise ValueError("orchestration not found")
+    if orch.get("status") in ("done", "error"):
+        return {"stopped": False, "status": orch.get("status"), "reason": "already finished"}
+    tasks = await harness.storage.list_orch_tasks(oid)
+    stopped: list[str] = []
+    for task in tasks:
+        if task.get("status") in ("done", "skipped", "error"):
+            continue
+        session_id = task.get("session_id")
+        if session_id:
+            try:
+                await harness.manager.cancel(session_id)
+            except Exception:
+                pass
+            try:
+                harness.manager.clear_pending(session_id)
+            except Exception:
+                pass
+        await harness.storage.update_orch_task(task["id"], status="error", result="Stopped by user")
+        await harness.events.emit(
+            oid, "orchestration.task.error", {"task_id": task["id"], "stopped": True}
+        )
+        stopped.append(task["id"])
+    await harness.storage.update_orchestration(oid, status="error", error="stopped by user")
+    await harness.events.emit(oid, "orchestration.stopped", {"tasks": stopped})
+    tasks = await harness.storage.list_orch_tasks(oid)
+    await _publish_origin_summary(
+        harness, {**(orch or {}), "status": "error", "error": "stopped by user"}, tasks
+    )
+    return {"stopped": True, "status": "error", "tasks": stopped}
+
+
+async def append_instruction(
+    harness, oid: str, instruction: str, task_ids: list[str] | None = None
+) -> dict[str, Any]:
+    instruction = (instruction or "").strip()
+    if not instruction:
+        raise ValueError("instruction is required")
+    orch = await harness.storage.get_orchestration(oid)
+    if not orch:
+        raise ValueError("orchestration not found")
+    if orch.get("status") in ("done", "error"):
+        raise ValueError("orchestration already finished")
+    tasks = await harness.storage.list_orch_tasks(oid)
+    target_ids = {str(task_id) for task_id in (task_ids or []) if task_id}
+    targets = [task for task in tasks if not target_ids or task["id"] in target_ids]
+    labels = [str(task.get("title") or task["id"]) for task in targets]
+    origin_content = f"[追加给 {'、'.join(labels)}] {instruction}" if target_ids and labels else instruction
+    applied: list[dict[str, Any]] = []
+    for task in targets:
+        status = task.get("status")
+        if status in ("running", "ready"):
+            session_id = task.get("session_id")
+            if not session_id:
+                continue
+            message = f"[追加要求 · 只处理与你当前职责相关的部分]\n{instruction}"
+            await harness.storage.add_message(session_id, "", "user", message)
+            await harness.events.emit(
+                session_id,
+                "message.saved",
+                {"role": "user", "content": message, "source": "orchestrator.append"},
+            )
+            applied.append({"task_id": task["id"], "title": task.get("title"), "mode": "live"})
+        elif status == "pending":
+            merged = (task.get("instruction") or "") + "\n\n## 追加要求\n" + instruction
+            await harness.storage.update_orch_task(task["id"], instruction=merged)
+            applied.append({"task_id": task["id"], "title": task.get("title"), "mode": "queued"})
+    if not applied:
+        raise ValueError("no matching active or pending tasks")
+    if orch.get("origin_session_id"):
+        await _emit_origin_message(harness, orch["origin_session_id"], "user", origin_content)
+    return {"id": oid, "instruction": instruction, "applied": applied}
+
+
 async def create_orchestration(
     harness,
     goal: str,
@@ -177,6 +495,9 @@ async def create_orchestration(
     provider: str = "",
     model: str = "",
     tasks: list[dict[str, Any]] | None = None,
+    origin_session_id: str = "",
+    gate_mode: str = "",
+    gate_allow: list[str] | None = None,
 ) -> dict[str, Any]:
     goal = (goal or "").strip()
     if not goal:
@@ -184,36 +505,54 @@ async def create_orchestration(
     workspace = (workspace or "").strip()
     if not workspace or not os.path.isdir(workspace):
         raise ValueError(f"workspace does not exist: {workspace}")
-    ok, message = ensure_repo(workspace)
-    if not ok:
-        raise RuntimeError(message)
-    base_branch = current_branch(workspace)
+    # Non-git workspaces are supported in shared mode: workers run in the same
+    # directory (no worktree/branch isolation) instead of failing.
+    git_ready, _ = ensure_repo(workspace)
+    base_branch = current_branch(workspace) if git_ready else ""
     provider, model = resolve(provider, model)
     source = "manual"
     if not tasks:
         tasks, source = await decompose(harness, goal, provider, model)
     tasks = tasks[:ORCH_MAX_TASKS]
     contract = _write_contract(workspace, goal, tasks)
-    _write_blackboard(workspace, goal, base_branch)
-    orch = await harness.storage.create_orchestration(goal, workspace, contract)
+    _write_blackboard(workspace, goal, base_branch or "(non-git shared workspace)")
+    orch = await harness.storage.create_orchestration(goal, workspace, contract, origin_session_id)
     oid = orch["id"]
+    # Task ids are only unique inside one orchestration; the storage table uses
+    # a global primary key, so namespace them per orchestration run.
+    suffix = oid[-6:]
+    id_map = {
+        str(task.get("id") or f"t{index + 1}"): f"{str(task.get('id') or f't{index + 1}')}-{suffix}"
+        for index, task in enumerate(tasks)
+    }
+    # Workers run headless, so interactive approvals always time out and stall
+    # the team. Honour an explicit allow-list, otherwise auto-approve tools.
+    worker_gate = gate_mode if gate_mode in ("allow_all", "allow_list") else "allow_all"
+    worker_allow = list(gate_allow or []) if worker_gate == "allow_list" else None
     allocator = PortAllocator()
     for index, task in enumerate(tasks):
-        task_id = str(task.get("id") or f"t{index + 1}")
+        raw_id = str(task.get("id") or f"t{index + 1}")
+        task_id = id_map[raw_id]
         ports = allocator.allocate(task_id)
         worktree_path, branch = "", ""
-        if ORCH_ISOLATION == "worktree":
+        if ORCH_ISOLATION == "worktree" and git_ready:
             created, path, branch_name, _ = create_worktree(workspace, task_id, base_branch)
             if created:
                 worktree_path, branch = path, branch_name
         worker_workspace = worktree_path or workspace
         session = await harness.manager.create_session(
             kind="dev",
-            title=f"[{task.get('role', 'worker')}] {task.get('title', task_id)}",
+            title=f"[{task.get('role', 'worker')}] {task.get('title', raw_id)}",
             provider=provider,
             model=model,
             workspace=worker_workspace,
-            meta={"orchestration_id": oid, "orchestration_task": task_id},
+            gate_mode=worker_gate,
+            gate_allow=worker_allow,
+            meta={
+                "orchestration_id": oid,
+                "orchestration_task": task_id,
+                "orchestration_role": str(task.get("role") or ""),
+            },
         )
         await harness.storage.update_session(session["id"], orch_id=oid, orch_role=str(task.get("role") or ""))
         await harness.storage.add_orch_task(
@@ -222,9 +561,9 @@ async def create_orchestration(
                 "orch_id": oid,
                 "seq": index,
                 "role": task.get("role", ""),
-                "title": task.get("title", task_id),
+                "title": task.get("title", raw_id),
                 "instruction": task.get("instruction", ""),
-                "depends_on": task.get("depends_on") or [],
+                "depends_on": [id_map.get(dep, dep) for dep in (task.get("depends_on") or [])],
                 "session_id": session["id"],
                 "worktree": worktree_path,
                 "branch": branch,
@@ -234,8 +573,25 @@ async def create_orchestration(
         )
     await harness.storage.update_orchestration(oid, status="running")
     await harness.events.emit(oid, "orchestration.created", {"goal": goal, "source": source, "tasks": [t["id"] for t in tasks]})
+    if origin_session_id:
+        await _ensure_origin_context(
+            harness,
+            {"id": oid, "origin_session_id": origin_session_id, "goal": goal, "status": "running", "tasks": tasks},
+            include_tasks=True,
+        )
     await advance(harness, oid)
     return await get_orchestration(harness, oid)
+
+
+def _attach_task_pending(harness, tasks: list[dict[str, Any]]) -> None:
+    for task in tasks:
+        session_id = task.get("session_id")
+        if not session_id:
+            continue
+        try:
+            task["pending"] = harness.manager.get_pending(session_id)
+        except Exception:
+            task["pending"] = None
 
 
 async def get_orchestration(harness, oid: str) -> dict[str, Any] | None:
@@ -243,11 +599,22 @@ async def get_orchestration(harness, oid: str) -> dict[str, Any] | None:
     if not orch:
         return None
     orch["tasks"] = await harness.storage.list_orch_tasks(oid)
+    _attach_task_pending(harness, orch["tasks"])
     return orch
 
 
-async def list_orchestrations(harness) -> list[dict[str, Any]]:
-    return await harness.storage.list_orchestrations()
+async def list_orchestrations(
+    harness, session_id: str = "", include_tasks: bool = False
+) -> list[dict[str, Any]]:
+    items = await harness.storage.list_orchestrations(session_id)
+    if include_tasks:
+        for item in items:
+            item["tasks"] = await harness.storage.list_orch_tasks(item["id"])
+            _attach_task_pending(harness, item["tasks"])
+    if session_id:
+        for item in items:
+            await _ensure_origin_context(harness, item, include_tasks=include_tasks)
+    return items
 
 
 async def ready_task_ids(harness, oid: str) -> list[str]:
@@ -270,6 +637,23 @@ async def advance(harness, oid: str, dispatch: bool = True) -> dict[str, Any]:
     if tasks and all(task["status"] in ("done", "skipped", "error") for task in tasks):
         merged = await merge_all(harness, oid)
         return {"scheduled": [], "status": "done" if merged else "error"}
+    # A failed dependency must not leave its dependents pending forever.
+    failed = {task["id"] for task in tasks if task["status"] == "error"}
+    blocked = []
+    for task in tasks:
+        if task["status"] != "pending":
+            continue
+        deps = task.get("depends_on") or []
+        if any(dep in failed for dep in deps):
+            reason = "Blocked: dependency failed (" + ", ".join(dep for dep in deps if dep in failed) + ")"
+            await harness.storage.update_orch_task(task["id"], status="error", result=reason)
+            await harness.events.emit(oid, "orchestration.task.error", {"task_id": task["id"], "blocked": True})
+            blocked.append(task["id"])
+    if blocked:
+        tasks = await harness.storage.list_orch_tasks(oid)
+        if all(task["status"] in ("done", "skipped", "error") for task in tasks):
+            merged = await merge_all(harness, oid)
+            return {"scheduled": [], "status": "done" if merged else "error", "blocked": blocked}
     running = sum(1 for task in tasks if task["status"] in ("running", "ready"))
     capacity = max(0, ORCH_MAX_PARALLEL - running)
     ready = await ready_task_ids(harness, oid)
@@ -315,6 +699,8 @@ async def merge_all(harness, oid: str) -> bool:
     orch = await harness.storage.get_orchestration(oid)
     if not orch:
         return False
+    if orch.get("status") in ("done", "error"):
+        return orch.get("status") == "done"
     await harness.storage.update_orchestration(oid, status="merging")
     tasks = await harness.storage.list_orch_tasks(oid)
     conflicts = []
@@ -334,10 +720,15 @@ async def merge_all(harness, oid: str) -> bool:
     }
     await harness.storage.update_orchestration(oid, metrics=json.dumps(metrics, ensure_ascii=False))
     success = not conflicts and all(task["status"] in ("done", "skipped") for task in tasks)
+    error_text = "" if success else f"merge conflicts: {conflicts}"
     await harness.storage.update_orchestration(
-        oid, status="done" if success else "error", error="" if success else f"merge conflicts: {conflicts}"
+        oid, status="done" if success else "error", error=error_text
     )
+    orch["status"] = "done" if success else "error"
+    orch["metrics"] = json.dumps(metrics, ensure_ascii=False)
+    orch["error"] = error_text
     await harness.events.emit(oid, "orchestration.done", {"metrics": metrics, "conflicts": conflicts})
+    await _publish_origin_summary(harness, orch, tasks)
     return success
 
 

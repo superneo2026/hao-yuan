@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { closeSessionTab, closeSessionTabs, loadActivity, reorderSessionTabs, renameSession, selectSession, startNewTask, state, toggleNotes } from '../stores/app'
+import { closeSessionTab, closeSessionTabs, loadActivity, loadSessionTeams, reorderSessionTabs, renameSession, selectSession, startNewTask, state, toggleNotes } from '../stores/app'
 import { kindLabel, sessionTitle, t } from '../i18n'
 import { agentClass } from '../utils/agent'
 import AccountMenu from '../components/AccountMenu.vue'
@@ -14,6 +14,7 @@ import LanguageSelect from '../components/LanguageSelect.vue'
 import PwaInstallButton from '../components/PwaInstallButton.vue'
 import RightPanel from '../components/RightPanel.vue'
 import StatusPill from '../components/StatusPill.vue'
+import TeamApprovalCard from '../components/TeamApprovalCard.vue'
 import TerminalPanel from '../components/TerminalPanel.vue'
 
 const router = useRouter()
@@ -21,16 +22,18 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
 const shortcutLabel = isMac ? '⌘ N' : 'Ctrl N'
 const RIGHT_PANEL_KEY = 'hy.rightOpen.v2'
 const rightOpen = ref(window.innerWidth > 960 && localStorage.getItem(RIGHT_PANEL_KEY) === '1')
-const rightWidth = ref(Number(localStorage.getItem('hy.rightWidth') || 370))
+const rightWidth = ref(Number(localStorage.getItem('hy.rightWidth') || 420))
 const TERMINAL_OPEN_KEY = 'hy.terminalOpen.v1'
 const TERMINAL_HEIGHT_KEY = 'hy.terminalHeight.v1'
 const termOpen = ref(localStorage.getItem(TERMINAL_OPEN_KEY) === '1')
 const storedTermHeight = Number(localStorage.getItem(TERMINAL_HEIGHT_KEY) || 300)
 const termHeight = ref(Math.max(180, Math.min(storedTermHeight || 300, window.innerHeight - 180)))
 let termHeightSaveTimer = 0
+let teamsTimer = 0
 
 const session = computed(() => state.session)
 const planSteps = computed(() => state.plan?.steps || [])
+const hasTeams = computed(() => state.sessionTeams.length > 0)
 const currentTitle = computed(() => (session.value ? sessionTitle(session.value) : t('session.workbenchTitle')))
 const tabsRef = ref(null)
 const tabs = computed(() =>
@@ -45,8 +48,15 @@ watch(
     await nextTick()
     const el = Array.from(tabsRef.value?.children || []).find((node) => node.dataset.tabId === id)
     if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    loadSessionTeams(id)
   }
 )
+
+function refreshTeamsIfRunning() {
+  if (!state.currentId) return
+  const active = state.sessionTeams.some((team) => ['planning', 'running', 'merging'].includes(team.status))
+  if (active) loadSessionTeams(state.currentId)
+}
 
 function openTab(tab) {
   if (tab.id === state.currentId) {
@@ -88,6 +98,13 @@ function menuCloseCurrent() {
   const id = tabMenu.tabId
   closeTabMenu()
   if (id) closeTab(id)
+}
+
+function menuCloseOthers() {
+  const id = tabMenu.tabId
+  const ids = tabs.value.filter((tab) => tab.id !== id).map((tab) => tab.id)
+  closeTabMenu()
+  if (ids.length) closeSessionTabs(ids)
 }
 
 function menuCloseLeft() {
@@ -180,6 +197,14 @@ function toggleRight() {
   setRightOpen(!rightOpen.value)
 }
 
+watch(
+  () => state.sessionTeams.length,
+  (count, previous) => {
+    if (count <= (previous || 0)) return
+    if (window.innerWidth > 960 && !rightOpen.value) setRightOpen(true)
+  }
+)
+
 function setTerminalOpen(open) {
   termOpen.value = open
   localStorage.setItem(TERMINAL_OPEN_KEY, open ? '1' : '0')
@@ -214,14 +239,16 @@ watch(
     if (!switched && previousCount) return
     const busy = ['running', 'queued', 'waiting_input'].includes(session.value?.status)
     const active = planSteps.value.some((step) => step.s === 'doing' || step.s === 'pending')
-    if (active && (previousCount === 0 || (switched && busy))) {
+    if (active && (previousCount === 0 || (switched && busy)) && !hasTeams.value) {
       if (!rightOpen.value) setRightOpen(true)
     }
   }
 )
 
 onMounted(() => {
-  if (!rightOpen.value && planSteps.value.some((step) => step.s === 'doing' || step.s === 'pending')) {
+  loadSessionTeams(state.currentId)
+  teamsTimer = window.setInterval(refreshTeamsIfRunning, 3000)
+  if (!rightOpen.value && window.innerWidth > 960 && (hasTeams.value || planSteps.value.some((step) => step.s === 'doing' || step.s === 'pending'))) {
     setRightOpen(true)
   } else {
     state.rightPanelOpen = rightOpen.value
@@ -243,6 +270,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', onTabMenuDismiss, true)
   window.removeEventListener('resize', onTabMenuDismiss)
   clearTimeout(termHeightSaveTimer)
+  clearInterval(teamsTimer)
 })
 
 function startResize(event) {
@@ -390,6 +418,7 @@ function goConsole() {
     <div v-else class="workbench-body" :style="{ gridTemplateColumns: rightOpen ? `minmax(0, 1fr) 5px ${rightWidth}px` : 'minmax(0, 1fr)' }">
       <section class="main-column">
         <ChatTimeline />
+        <div class="team-approval-wrap"><TeamApprovalCard /></div>
         <ApprovalCard />
         <Composer />
       </section>
@@ -420,6 +449,9 @@ function goConsole() {
       >
         <button type="button" role="menuitem" @click="menuCloseCurrent">
           {{ t('session.closeCurrentTab') }}
+        </button>
+        <button type="button" role="menuitem" :disabled="tabs.length < 2" @click="menuCloseOthers">
+          {{ t('session.closeOtherTabs', {}, '关闭其他对话框') }}
         </button>
         <button type="button" role="menuitem" :disabled="!tabMenuHasLeft" @click="menuCloseLeft">
           {{ t('session.closeTabsLeft') }}
@@ -521,6 +553,7 @@ function goConsole() {
 .tab-context-menu .menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
 .workbench-body { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
 .main-column { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.team-approval-wrap { flex: 0 0 auto; width: 100%; max-width: 948px; margin: 0 auto; padding: 0 24px; }
 .resizer { width: 5px; cursor: col-resize; background: transparent; position: relative; z-index: 4; }
 .resizer:hover { background: var(--brand-line); }
 .no-session { flex: 1; min-height: 0; display: grid; place-items: center; }
@@ -547,6 +580,7 @@ function goConsole() {
   .hide-sm { display: none; }
 }
 @media (max-width: 640px) {
+  .team-approval-wrap { padding: 0 12px; }
   .topbar-meta { display: none; }
   .topbar-title { max-width: 46vw; }
   .session-tabs { padding: 6px 10px; }

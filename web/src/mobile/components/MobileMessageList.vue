@@ -52,6 +52,11 @@ const groups = computed(() => {
   const callIndex = new Map()
   let turn = null
   for (const message of state.messages) {
+    if (message.role === 'system') {
+      turn = null
+      out.push({ kind: 'notice', id: message.id, content: message.content || '', created_at: message.created_at })
+      continue
+    }
     if (message.role === 'user') {
       turn = null
       out.push({ kind: 'user', id: message.id, content: message.content, created_at: message.created_at })
@@ -294,6 +299,14 @@ onBeforeUnmount(() => {
             </template>
           </div>
 
+          <div v-else-if="group.kind === 'notice'" class="m-system-notice">
+            <div class="m-system-notice-head">
+              <Icon name="network" :size="13" />
+              <span>{{ t('chat.orchNotice', {}, '编排通知') }}</span>
+            </div>
+            <Markdown :content="group.content" />
+          </div>
+
           <div v-else class="m-tool-only">
             <ExecutionTrace :tools="group.tools" compact />
           </div>
@@ -369,6 +382,11 @@ onBeforeUnmount(() => {
 .m-user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .m-user-bubble { position: relative; max-width: 86%; padding: 10px 13px; border-radius: 18px 18px 6px 18px; background: var(--user-bubble); color: var(--user-bubble-ink); border: 1px solid var(--user-border); box-shadow: 0 12px 30px var(--user-glow), inset 0 1px 0 rgba(255,255,255,.20); font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 .m-time { font-size: 9.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.m-system-notice { border: 1px dashed color-mix(in srgb, var(--brand) 26%, var(--line)); border-radius: 13px; background: color-mix(in srgb, var(--surface-2) 55%, transparent); padding: 10px 12px 11px; color: var(--ink-2); font-size: 12.5px; line-height: 1.68; }
+.m-system-notice-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; color: var(--brand); font-size: 9.5px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
+.m-system-notice :deep(.markdown) { font-size: 12.5px; line-height: 1.68; }
+.m-system-notice :deep(.markdown > :first-child) { margin-top: 0; }
+.m-system-notice :deep(.markdown > :last-child) { margin-bottom: 0; }
 .m-ai-card { position: relative; padding: 13px 14px 13px 16px; border: 1px solid color-mix(in srgb, var(--agent, var(--brand)) 18%, var(--ai-border)); border-radius: 18px; background:
   radial-gradient(420px 200px at 0% -12%, color-mix(in srgb, var(--agent, var(--brand)) 10%, transparent), transparent 72%),
   radial-gradient(300px 180px at 104% 116%, var(--accent-soft), transparent 70%),

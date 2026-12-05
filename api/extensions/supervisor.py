@@ -134,16 +134,22 @@ def _system_prompt(snap: dict[str, Any]) -> str:
     lines = []
     for item in snap.get("items", []):
         lines.append(
-            f"- [{item['id'][:8]}] {item['kind']} | {item['title'][:40]} | status={item['status']} "
+            f"- [{item['id']}] {item['kind']} | {item['title'][:40]} | status={item['status']} "
             f"health={item['health']} plan={item['plan_done']}/{item['plan_total']} "
             f"tokens={item['context_tokens']}" + (f" ({item['reason']})" if item.get("reason") else "")
         )
     return (
         "You are HaoYuan Supervisor, the operations lead for all AI coding sessions. "
+        "You can inspect and manage every session. "
         "Answer questions about task health, progress, blockers and next actions. Be concise and concrete. "
         "You may use Markdown (short lists, bold, code) to make the answer easy to scan.\n"
-        "You may append action tokens on their own line: [[ACTION:resume:<session_id>]] or [[ACTION:cancel:<session_id>]]. "
-        "Only resume sessions with status=error.\n\n"
+        "You may append action tokens on their own line to actually perform management:\n"
+        "- [[ACTION:approve:<session_id>]] approve all pending tool approvals of a waiting_input session (放行审批).\n"
+        "- [[ACTION:approve:all]] approve every waiting_input session at once.\n"
+        "- [[ACTION:reject:<session_id>]] reject pending approvals of a waiting_input session.\n"
+        "- [[ACTION:resume:<session_id>]] resume an interrupted session with status=error.\n"
+        "- [[ACTION:cancel:<session_id>]] stop a running/queued session.\n"
+        "Use the full session id exactly as listed. Never guess, shorten or invent ids.\n\n"
         f"Summary: {json.dumps(snap.get('summary', {}), ensure_ascii=False)}\n"
         "Sessions:\n" + ("\n".join(lines) or "(none)")
     )
@@ -231,7 +237,7 @@ async def _stream_reply(
 
     full = "".join(parts)
     actions = []
-    for action, sid in re.findall(r"\[\[ACTION:(\w+):([0-9a-f_]+)\]\]", full):
+    for action, sid in re.findall(r"\[\[ACTION:(\w+):([\w*.-]+)\]\]", full):
         result = await supervisor_act(harness, sid, action)
         actions.append({"action": action, "session_id": sid, **result})
     clean = re.sub(r"\s*\[\[ACTION:.*?\]\]", "", full).strip()

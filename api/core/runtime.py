@@ -1343,6 +1343,13 @@ class AgentRuntime:
     ) -> dict[str, Any]:
         session_id = session["id"]
         workspace = session.get("workspace") or ""
+        try:
+            drive_meta = json.loads(session.get("meta") or "{}")
+        except (ValueError, TypeError):
+            drive_meta = {}
+        orch_role = str(
+            (drive_meta or {}).get("orchestration_role") or session.get("orch_role") or ""
+        ).strip().lower()
         host_info = ""
         if sysinfo.wants_host_info(user_text):
             try:
@@ -1374,6 +1381,10 @@ class AgentRuntime:
                 reference_paths = []
                 reference_text = ""
         output_targets = extract_output_targets(user_text, workspace) if write_required else []
+        if orch_role in ("research", "reviewer"):
+            # Research/review workers report findings back to the writer; they must
+            # not be forced to reproduce the final deliverable file.
+            output_targets = []
         doc_mode = wants_document_workflow(user_text, write_required, kind, output_targets)
         if doc_mode:
             # Repository playbooks are noise for a document deliverable and used to
@@ -1401,6 +1412,13 @@ class AgentRuntime:
         contract = budget_contract(user_text)
         if contract:
             system += contract
+        if orch_role in ("research", "reviewer"):
+            system += (
+                "\n\n# Orchestration role\n"
+                "You are the research/review worker for a multi-agent task. Return your findings or review "
+                "as a concise text response. Do not create or overwrite the final deliverable file; "
+                "another worker owns that artifact."
+            )
         if host_info:
             system += (
                 "\n\n# Live host information (read-only)\n"

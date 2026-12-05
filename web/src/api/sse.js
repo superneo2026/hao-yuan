@@ -1,4 +1,4 @@
-import { getAuthToken, getRemoteToken } from './client'
+import { getAuthToken } from './client'
 
 export function createSessionStream({ sessionId, afterId = 0, onEvent, onStatus, onEnd }) {
   let source = null
@@ -22,8 +22,7 @@ export function createSessionStream({ sessionId, afterId = 0, onEvent, onStatus,
     if (closed) return
     onStatus?.('connecting')
     const token = getAuthToken()
-    const remoteToken = getRemoteToken()
-    const url = `/api/sessions/${encodeURIComponent(sessionId)}/stream?after_id=${lastId}${token ? `&token=${encodeURIComponent(token)}` : ''}${remoteToken ? `&remote_token=${encodeURIComponent(remoteToken)}` : ''}`
+    const url = `/api/sessions/${encodeURIComponent(sessionId)}/stream?after_id=${lastId}${token ? `&token=${encodeURIComponent(token)}` : ''}`
     source = new EventSource(url)
     source.onopen = () => {
       retry = 0

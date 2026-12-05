@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HaoYuan Remote Desktop</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./style.css?v=20261203a" />
+    <link rel="stylesheet" href="./vendor/xterm.css?v=20261203a" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="logo">RD</div>
+          <div>
+            <b>远程连接</b>
+            <span>HaoYuan Remote Access</span>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-title">
+            <span>主机</span>
+            <button id="refreshHosts" class="ghost" title="刷新">⟳</button>
+          </div>
+          <div id="hostList" class="host-list"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-title"><span>连接新设备</span></div>
+          <div class="add-host">
+            <input id="deviceId" type="text" placeholder="设备 ID，例如 HY-1A2B3C4D5E" autocomplete="off" />
+            <input id="sessionPassword" type="password" placeholder="会话密码（被控端显示）" autocomplete="off" />
+            <button id="connectByKey" class="primary">连接</button>
+            <div class="hint">
+              在被控端运行 Agent，终端会显示 <b>Device ID</b> 和 <b>Session password</b>。
+              <a id="agentDownload" href="../agent.py" download>下载 Agent</a> ·
+              <a id="requirementsDownload" href="../requirements-agent.txt" download>依赖清单</a>
+            </div>
+          </div>
+          <details class="add-host">
+            <summary>添加 RDP / VNC / SSH 主机</summary>
+            <input id="hostName" type="text" placeholder="显示名称（可选）" autocomplete="off" />
+            <select id="hostKind" class="control">
+              <option value="rdp">RDP / Windows 远程桌面</option>
+              <option value="vnc">VNC / Linux·macOS 屏幕共享</option>
+              <option value="ssh">SSH / 文本终端</option>
+            </select>
+            <div id="targetFields" class="target-fields">
+              <input id="targetHost" type="text" placeholder="目标地址，例如 10.0.0.5" autocomplete="off" />
+              <input id="targetPort" type="text" placeholder="端口（留空用默认）" autocomplete="off" />
+              <input id="targetUser" type="text" placeholder="用户名（RDP/SSH）" autocomplete="off" />
+              <input id="targetPass" type="password" placeholder="密码（可选）" autocomplete="off" />
+            </div>
+            <button id="addHost" class="primary">添加远程主机</button>
+          </details>
+        </div>
+
+        <div class="section meta">
+          <div id="serverInfo" class="tiny"></div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="toolbar">
+          <div class="host-title">
+            <span id="activeName">未连接</span>
+            <span id="activeState" class="badge">离线</span>
+            <span id="modeBadge" class="badge warn hidden">模拟画面</span>
+          </div>
+          <div class="toolbar-group">
+            <select id="monitorSelect" class="control" title="显示器" data-desktop-only disabled></select>
+            <label class="control-label" data-desktop-only>帧率 <input id="fps" type="range" min="1" max="24" value="12" /></label>
+            <label class="control-label" data-desktop-only>画质 <input id="quality" type="range" min="25" max="90" value="62" /></label>
+            <button id="audioBtn" class="control" data-desktop-only disabled>音频</button>
+            <button id="recordBtn" class="control" data-desktop-only disabled>录像</button>
+            <button id="clipboardBtn" class="control" disabled>剪贴板</button>
+            <button id="filesBtn" class="control" disabled>文件</button>
+            <button id="fullscreenBtn" class="control" title="隐藏左侧菜单和顶部导航，放大工作区">专注</button>
+            <button id="connectBtn" class="primary" disabled>连接</button>
+          </div>
+        </header>
+
+        <div id="sessionTabs" class="session-tabs"></div>
+
+        <div class="view-tabs" id="viewTabs">
+          <button class="view-tab" data-view="screen">画面</button>
+          <button class="view-tab" data-view="terminal">终端</button>
+          <button class="view-tab" data-view="files">文件</button>
+          <button class="view-tab" data-view="monitor">监控</button>
+        </div>
+        <div id="modeBanner" class="mode-banner hidden"></div>
+
+        <div class="views">
+          <section id="view-screen" class="view">
+            <div class="stage-wrap">
+              <div id="stage" class="stage">
+                <canvas id="screen" tabindex="0"></canvas>
+                <div id="guacHosts" class="guac-hosts"></div>
+                <div id="placeholder" class="placeholder">
+                  <div class="placeholder-icon">🖥️</div>
+                  <p>选择一台在线主机并点击“连接”</p>
+                  <p class="tiny">无图形桌面的服务器会自动进入终端模式。</p>
+                </div>
+                <div id="hud" class="hud hidden"></div>
+              </div>
+            </div>
+          </section>
+
+          <section id="view-terminal" class="view hidden">
+            <div id="terminalHosts" class="terminal-hosts"></div>
+          </section>
+
+          <section id="view-files" class="view hidden">
+            <div class="file-toolbar">
+              <button id="fileUp" class="ghost">↑ 上级</button>
+              <input id="filePath" type="text" placeholder="当前目录" autocomplete="off" />
+              <button id="fileGo" class="ghost">打开</button>
+              <button id="fileRefresh" class="ghost">刷新</button>
+              <button id="fileMkdir" class="ghost">新建文件夹</button>
+              <label class="upload-label">上传<input id="fileUpload" type="file" hidden /></label>
+              <span id="fileInfo" class="tiny"></span>
+            </div>
+            <div id="fileList" class="file-list"></div>
+          </section>
+
+          <section id="view-monitor" class="view hidden">
+            <div class="monitor-grid">
+              <div class="metric"><span>CPU</span><b id="mCpu">--</b><small id="mCores"></small></div>
+              <div class="metric"><span>内存</span><b id="mMem">--</b><small id="mMemSub"></small></div>
+              <div class="metric"><span>交换</span><b id="mSwap">--</b><small id="mSwapSub"></small></div>
+              <div class="metric"><span>磁盘</span><b id="mDisk">--</b><small id="mDiskSub"></small></div>
+              <div class="metric"><span>负载</span><b id="mLoad">--</b><small id="mUptime"></small></div>
+              <div class="metric"><span>网络</span><b id="mNet">--</b><small id="mNetSub"></small></div>
+            </div>
+            <div class="process-panel">
+              <div class="panel-title">进程 Top（按 CPU）</div>
+              <table>
+                <thead><tr><th>PID</th><th>进程</th><th>CPU</th><th>内存%</th></tr></thead>
+                <tbody id="processBody"></tbody>
+              </table>
+            </div>
+          </section>
+          <div id="connOverlay" class="conn-overlay hidden">
+            <div class="conn-card">
+              <b>连接已断开</b>
+              <p id="connOverlayText">网络连接已中断</p>
+              <div class="row">
+                <button id="reconnectBtn" class="primary">重新连接</button>
+                <button id="closeSessionBtn" class="ghost">关闭会话</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <section id="clipboardPanel" class="panel hidden">
+          <div class="panel-head">
+            <b>剪贴板</b>
+            <button class="ghost" data-close="clipboardPanel">关闭</button>
+          </div>
+          <textarea id="clipboardText" rows="6" placeholder="在此粘贴文本，然后点击发送；从远端复制的内容会自动填入这里。"></textarea>
+          <div class="row">
+            <button id="sendClipboard" class="primary">发送到远端</button>
+            <button id="readClipboard" class="ghost">读取本机剪贴板</button>
+          </div>
+        </section>
+
+        <footer class="statusbar">
+          <span id="statusText">就绪</span>
+          <span class="spacer"></span>
+          <span id="stats" class="tiny"></span>
+        </footer>
+      </main>
+    </div>
+    <script src="./vendor/xterm.js?v=20261203a"></script>
+    <script src="./vendor/addon-fit.js?v=20261203a"></script>
+    <script type="module" src="./app.js?v=20261203a"></script>
+  </body>
+</html>

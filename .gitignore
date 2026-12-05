@@ -63,6 +63,9 @@ web/dist/
 web/.vite/
 web/.vite-temp/
 
+# HaoYuan orchestration runtime (worktrees, shared board, contract)
+.haoyuan/
+
 # Editors / OS
 .idea/
 .vscode/
@@ -75,8 +78,6 @@ test/
 api/gitignore_plugins/*
 !api/gitignore_plugins/README.md
 api/harness/embodied.py
-web/src/views/RemoteManagement.vue
-api/tests/test_remote_management.py
 haoyuan-master.bundle
 patches/
 *.bundle

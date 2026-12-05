@@ -234,10 +234,68 @@ async def snapshot(storage) -> dict[str, Any]:
     }
 
 
-async def act(harness, session_id: str, action: str) -> dict[str, Any]:
+async def _find_session(harness, session_id: str) -> dict[str, Any] | None:
+    """Look up a session, accepting a unique id prefix for convenience."""
     session = await harness.storage.get_session(session_id)
+    if session:
+        return session
+    if session_id in ("*", "all"):
+        return None
+    try:
+        rows = await harness.storage._fetch(
+            "SELECT * FROM sessions WHERE id LIKE ? LIMIT 2", (f"{session_id}%",)
+        )
+    except Exception:
+        return None
+    return rows[0] if len(rows) == 1 else None
+
+
+async def _resolve_pending(harness, session_id: str, approved: bool, reason: str) -> int:
+    approvals = await harness.storage.list_approvals(status="pending", session_id=session_id)
+    for approval in approvals:
+        await harness.manager.resolve_approval(approval["id"], approved, reason, "supervisor")
+    if approved and approvals:
+        session = await harness.storage.get_session(session_id)
+        is_active = getattr(harness.manager, "is_active", None)
+        active = is_active(session_id) if callable(is_active) else True
+        if session and session.get("status") == "waiting_input" and not active:
+            # The run that asked for approval is gone; keep the session resumable.
+            await harness.storage.update_session(
+                session_id, status="error", error="approval resolved but run not active"
+            )
+    return len(approvals)
+
+
+async def act(harness, session_id: str, action: str) -> dict[str, Any]:
+    if action in ("approve", "reject"):
+        approved = action == "approve"
+        reason = "supervisor approved" if approved else "supervisor rejected"
+        if session_id in ("*", "all"):
+            rows = await harness.storage._fetch("SELECT id FROM sessions WHERE status='waiting_input'")
+            targets = [row["id"] for row in rows]
+        else:
+            session = await _find_session(harness, session_id)
+            targets = [session["id"]] if session else []
+        total = 0
+        resolved: list[str] = []
+        for sid in targets:
+            count = await _resolve_pending(harness, sid, approved, reason)
+            if count:
+                total += count
+                resolved.append(sid)
+        if not total:
+            return {"ok": False, "message": "no pending approval"}
+        message = f"{total} approval(s) {'approved' if approved else 'rejected'}"
+        for sid in resolved:
+            await harness.events.emit(
+                sid, "supervisor.action", {"action": action, "ok": True, "message": message}
+            )
+        return {"ok": True, "message": message, "approvals": total, "sessions": resolved}
+
+    session = await _find_session(harness, session_id)
     if not session:
         return {"ok": False, "message": "session not found"}
+    session_id = session["id"]
     if action == "cancel":
         ok = await harness.manager.cancel(session_id)
         message = "stopped" if ok else "no active task"

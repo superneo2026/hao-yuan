@@ -1,17 +1,99 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { currentSession, isActive, patchSession, resumeSession, sendMessage, state, stopSession, tokenCount, usableModels, userPrompts } from '../stores/app'
+import { appendToOrchestration, createOrchestration, createSession, currentSession, isActive, patchSession, planMultiAgent, resumeSession, sendMessage, state, stopSession, toast, tokenCount, usableModels, userPrompts } from '../stores/app'
 import { skillTitle, t } from '../i18n'
 import DirPicker from './DirPicker.vue'
 import Icon from './Icon.vue'
+import TeamPicker from './TeamPicker.vue'
 
 const text = ref('')
 const textarea = ref(null)
 const showDir = ref(false)
+const teamId = ref('')
+const teamPickerOpen = ref(false)
+const planning = ref(false)
+const multiMode = computed(() => teamId.value === 'multi')
+const activeTeam = computed(
+  () => state.sessionTeams.find((team) => ['planning', 'running', 'merging'].includes(team.status)) || null
+)
+const appendToTeam = ref(true)
+const appendTarget = ref('')
 let historyIndex = -1
 let historyDraft = ''
 
+function agentModeKey(id = state.currentId) {
+  return `hy.agentMode.${id || 'new'}`
+}
+
+function loadAgentMode() {
+  try {
+    const stored = localStorage.getItem(agentModeKey())
+    if (stored === 'multi') teamId.value = 'multi'
+    else if (stored === 'single') teamId.value = ''
+    else teamId.value = state.sessionTeams.length ? 'multi' : ''
+  } catch {
+    teamId.value = state.sessionTeams.length ? 'multi' : ''
+  }
+}
+
+function saveAgentMode(id = state.currentId) {
+  try {
+    localStorage.setItem(agentModeKey(id), teamId.value === 'multi' ? 'multi' : 'single')
+  } catch {
+    /* storage is best-effort */
+  }
+}
+
+watch(
+  () => state.sessionTeams.length,
+  (count) => {
+    try {
+      const stored = localStorage.getItem(agentModeKey())
+      if (stored === 'multi' || stored === 'single') return
+      teamId.value = count ? 'multi' : ''
+      if (count) saveAgentMode()
+    } catch {
+      /* storage is best-effort */
+    }
+  },
+  { immediate: true }
+)
+
+function setAgentMode(id) {
+  teamId.value = id === 'multi' ? 'multi' : ''
+  saveAgentMode()
+}
+
+function onTeamSelect(id) {
+  setAgentMode(id)
+  teamPickerOpen.value = false
+}
+
+watch(
+  () => activeTeam.value?.id,
+  (id) => {
+    if (id) appendToTeam.value = true
+    appendTarget.value = ''
+  }
+)
+
 const draftKey = computed(() => `hy.draft.${state.currentId || 'new'}`)
+const autoModelName = computed(() => String(state.health?.default_model || ''))
+const autoModelLabel = computed(() => {
+  const base = t('chat.autoModel', {}, '智能自动')
+  return autoModelName.value ? `${base} · ${autoModelName.value}` : base
+})
+const autoPriorityText = computed(() => `${t('chat.autoPriorityLabel', {}, '优先模型')}：${autoModelName.value}`)
+const sessionMeta = computed(() => {
+  try {
+    return JSON.parse(currentSession.value?.meta || '{}') || {}
+  } catch {
+    return {}
+  }
+})
+const autoSelected = computed(
+  () => sessionMeta.value?.requested_model === 'auto' || sessionMeta.value?.requested_provider === 'auto'
+)
 const models = computed(() => {
   const out = []
   for (const provider of usableModels.value) {
@@ -22,9 +104,11 @@ const models = computed(() => {
   if (session.provider && session.model && !out.some((option) => option.provider === session.provider && option.model === session.model)) {
     out.unshift({ provider: session.provider, model: session.model, label: `${session.provider} / ${session.model}` })
   }
+  out.unshift({ provider: 'auto', model: 'auto', label: autoModelLabel.value })
   return out
 })
 const modelValue = computed(() => {
+  if (autoSelected.value) return 'auto|auto'
   const session = currentSession.value || {}
   const exists = models.value.some((option) => option.provider === session.provider && option.model === session.model)
   return exists ? `${session.provider}|${session.model}` : ''
@@ -34,6 +118,7 @@ const status = computed(() => currentSession.value?.status || 'idle')
 watch(
   () => state.currentId,
   () => {
+    loadAgentMode()
     text.value = localStorage.getItem(draftKey.value) || ''
     historyIndex = -1
     historyDraft = ''
@@ -93,14 +178,109 @@ function applyHistory(direction) {
   moveCaretToEnd()
 }
 
-async function send() {
-  const content = text.value.trim()
-  if (!content) return
+function clearInput() {
   text.value = ''
   localStorage.removeItem(draftKey.value)
   historyIndex = -1
   historyDraft = ''
   resize()
+}
+
+function gateAllowList() {
+  const raw = currentSession.value?.gate_allow
+  if (Array.isArray(raw)) return raw
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const list = JSON.parse(raw)
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+function singleAgentReason(plan) {
+  if (!plan || plan.source === 'fallback' || plan.reason === 'planner_unavailable') {
+    return t('chat.teamPlannerFallback', {}, '模型规划暂不可用，已按单 Agent 执行')
+  }
+  return plan.reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
+}
+
+async function send() {
+  const content = text.value.trim()
+  if (!content || state.busy.sending || planning.value) return
+  if (activeTeam.value) {
+    if (appendToTeam.value) {
+      state.busy.sending = true
+      try {
+        const targetIds = appendTarget.value ? [appendTarget.value] : []
+        const result = await appendToOrchestration(activeTeam.value.id, content, targetIds)
+        const count = Array.isArray(result?.applied) ? result.applied.length : 0
+        clearInput()
+        toast(t('chat.teamAppended', { n: count }, '已追加到多 Agent 执行中（{n} 个员工）'), 'good', 3200)
+      } catch (error) {
+        toast(error.message, 'bad', 7000)
+      } finally {
+        state.busy.sending = false
+      }
+    } else {
+      clearInput()
+      await sendMessage(content)
+    }
+    return
+  }
+  if (multiMode.value) {
+    planning.value = true
+    try {
+      const plan = await planMultiAgent(content, {
+        provider: currentSession.value?.provider || '',
+        model: currentSession.value?.model || ''
+      })
+      const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+      if (plan?.mode !== 'multi' || tasks.length < 2) {
+        toast(t('chat.teamModelSingle', { reason: singleAgentReason(plan) }, '模型判断：{reason}'), 'info', 4600)
+        clearInput()
+        planning.value = false
+        await sendMessage(content)
+        if (state.currentId) {
+          teamId.value = 'multi'
+          saveAgentMode(state.currentId)
+        }
+        return
+      }
+      const workspace = currentSession.value?.workspace || state.settings.default_workspace || ''
+      if (!workspace) {
+        toast(t('chat.teamNeedsWorkspace', {}, '请先选择工作区，再启动多 Agent'), 'warn')
+        return
+      }
+      let originId = state.currentId
+      if (!originId) {
+        const created = await createSession({ kind: 'auto', workspace })
+        originId = created.id
+      }
+      await createOrchestration({
+        goal: content,
+        workspace,
+        provider: currentSession.value?.provider || '',
+        model: currentSession.value?.model || '',
+        origin_session_id: originId,
+        gate_mode: currentSession.value?.gate_mode || '',
+        gate_allow: gateAllowList(),
+        tasks
+      })
+      teamId.value = 'multi'
+      saveAgentMode(originId || state.currentId)
+      clearInput()
+      toast(t('chat.teamStarted', { n: tasks.length }, '模型已规划 {n} 个 AI 员工并开始执行'), 'good', 3800)
+    } catch (error) {
+      toast(error.message, 'bad', 7000)
+    } finally {
+      planning.value = false
+    }
+    return
+  }
+  clearInput()
   await sendMessage(content)
 }
 
@@ -133,6 +313,10 @@ function onKeydown(event) {
 function onModelChange(event) {
   const [provider, model] = String(event.target.value || '').split('|')
   if (!provider || !model) return
+  if (provider === 'auto' || model === 'auto') {
+    patchSession({ provider: 'auto', model: 'auto' }).catch(() => {})
+    return
+  }
   patchSession({ provider, model }).catch(() => {})
 }
 
@@ -141,7 +325,8 @@ function onThinkingChange(event) {
 }
 
 function onGateChange(event) {
-  patchSession({ gate_mode: event.target.value }).catch(() => {})
+  const mode = event.target.value
+  patchSession({ gate_mode: mode, gate_allow: mode === 'allow_list' ? gateAllowList() : [] }).catch(() => {})
 }
 
 async function chooseDir(path) {
@@ -162,7 +347,13 @@ defineExpose({ fill })
 <template>
   <div class="composer-wrap">
     <div class="composer">
-      <div v-if="isActive || status === 'error'" class="composer-status">
+      <div v-if="planning" class="composer-status">
+        <span class="row small muted">
+          <span class="spinner" style="width: 12px; height: 12px" />
+          {{ t('chat.planningAgents', {}, '模型正在判断执行方式…') }}
+        </span>
+      </div>
+      <div v-else-if="isActive || status === 'error'" class="composer-status">
         <span v-if="isActive" class="row small muted">
           <span class="spinner" style="width: 12px; height: 12px" />
           {{ status === 'waiting_input' ? t('chat.waitingApproval') : status === 'queued' ? t('chat.queued') : t('chat.agentWorking') }}
@@ -180,6 +371,20 @@ defineExpose({ fill })
         </span>
       </div>
 
+      <div v-if="activeTeam && text.trim()" class="team-append-hint" :class="{ single: !appendToTeam }">
+        <span class="team-append-dot" />
+        <span class="team-append-text">
+          {{ appendToTeam ? t('chat.appendHint', {}, '将追加到正在执行的多 Agent') : t('chat.appendSingleHint', {}, '将作为单 Agent 对话发送') }}
+        </span>
+        <select v-if="appendToTeam" v-model="appendTarget" class="team-append-target">
+          <option value="">{{ t('chat.appendAll', {}, '全员') }}</option>
+          <option v-for="task in activeTeam.tasks" :key="task.id" :value="task.id">{{ task.title }}</option>
+        </select>
+        <button type="button" @click="appendToTeam = !appendToTeam">
+          {{ appendToTeam ? t('chat.appendAsSingle', {}, '改为单 Agent') : t('chat.appendAsTeam', {}, '改为追加') }}
+        </button>
+      </div>
+
       <div class="composer-box">
         <textarea
           ref="textarea"
@@ -192,6 +397,18 @@ defineExpose({ fill })
         />
         <div class="composer-toolbar">
           <div class="row" style="gap: 6px; min-width: 0">
+            <button
+              class="tool-pill"
+              :class="{ 'team-selected': multiMode }"
+              :title="multiMode ? t('chat.multiHintShort', {}, '多 Agent：模型会判断是否需要多个员工、需要几个以及如何分工') : t('chat.singleHintShort', {}, '单 Agent：默认模式，更快更省')"
+              @click="teamPickerOpen = true"
+            >
+              <Icon :name="multiMode ? 'network' : 'terminal'" :size="13" />
+              <span class="truncate" style="max-width: 150px">{{ multiMode ? t('chat.multiAgent', {}, '多 Agent') : t('chat.singleAgent', {}, '单 Agent') }}</span>
+            </button>
+            <button v-if="multiMode" class="tool-pill" :title="t('chat.singleAgent', {}, '单 Agent')" @click="setAgentMode('')">
+              <Icon name="close" :size="12" />
+            </button>
             <button class="tool-pill" :title="currentSession?.workspace || t('chat.noWorkspace')" @click="showDir = true">
               <Icon name="folder" :size="13" />
               <span class="truncate" style="max-width: 190px">
@@ -213,14 +430,15 @@ defineExpose({ fill })
             <select class="mini-select" :value="currentSession?.gate_mode || ''" :title="t('settings.gate')" @change="onGateChange">
               <option value="">{{ t('chat.globalGate') }}</option>
               <option value="ask">{{ t('chat.ask') }}</option>
+              <option value="allow_list">{{ t('chat.allowList', {}, '始终放行同类权限') }}</option>
               <option value="allow_all">{{ t('chat.allowAll') }}</option>
             </select>
           </div>
           <div class="row" style="gap: 8px">
             <span class="tiny faint token-count" :title="t('session.context')">{{ t('chat.ctx', { n: (tokenCount / 1000).toFixed(1) }) }}</span>
             <span class="kbd-hint" :title="t('chat.sendHint')">↵</span>
-            <button class="send-btn" :disabled="!text.trim() || state.busy.sending" :title="t('common.send')" @click="send">
-              <span v-if="state.busy.sending" class="spinner" style="width: 14px; height: 14px" />
+            <button class="send-btn" :disabled="!text.trim() || state.busy.sending || planning" :title="t('common.send')" @click="send">
+              <span v-if="state.busy.sending || planning" class="spinner" style="width: 14px; height: 14px" />
               <Icon v-else name="send" :size="16" />
             </button>
           </div>
@@ -228,6 +446,10 @@ defineExpose({ fill })
       </div>
       <div class="composer-foot">
         <span>{{ t('chat.disclaimer') }}</span>
+        <span v-if="multiMode" class="badge warn">{{ t('chat.teamCost', {}, '多 Agent · 由模型决定是否并行') }}</span>
+        <span v-if="autoSelected && autoModelName" class="badge brand" :title="autoPriorityText">
+          {{ autoPriorityText }}
+        </span>
         <span v-if="state.live.skills.length" class="row" style="gap: 5px">
           <Icon name="sparkles" :size="11" style="color: var(--brand)" />
           {{ state.live.skills.map((skill) => skillTitle(skill)).join(' · ') }}
@@ -236,12 +458,70 @@ defineExpose({ fill })
     </div>
   </div>
   <DirPicker v-if="showDir" :initial="currentSession?.workspace || ''" @close="showDir = false" @select="chooseDir" />
+  <TeamPicker v-if="teamPickerOpen" :current="teamId" @close="teamPickerOpen = false" @select="onTeamSelect" />
 </template>
 
 <style scoped>
 .composer-wrap { padding: 0 24px 16px; }
 .composer { max-width: 900px; margin: 0 auto; }
 .composer-status { padding: 0 4px 7px; }
+.team-append-hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 4px 7px;
+  padding: 6px 9px;
+  border: 1px solid var(--brand-line);
+  border-radius: 9px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 11px;
+}
+.team-append-hint.single {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.team-append-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: teamAppendPulse 1.6s ease-in-out infinite;
+}
+@keyframes teamAppendPulse {
+  0%, 100% { opacity: .45; }
+  50% { opacity: 1; }
+}
+.team-append-text { flex: 1; min-width: 0; font-weight: 600; }
+.team-append-target {
+  flex: 0 0 auto;
+  max-width: 150px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--brand-line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--brand);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.team-append-hint.single .team-append-target { border-color: var(--line-strong); color: var(--muted); }
+.team-append-hint button {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.team-append-hint button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .composer-box {
   position: relative;
   border: 1px solid color-mix(in srgb, var(--brand) 26%, var(--line-strong));
@@ -272,6 +552,7 @@ defineExpose({ fill })
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px 9px; }
 .tool-pill, .mini-select { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11.5px; }
 .tool-pill:hover, .mini-select:hover { color: var(--ink); border-color: var(--line-strong); }
+.tool-pill.team-selected { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .mini-select { appearance: none; padding-right: 9px; max-width: 130px; }
 .send-btn { width: 34px; height: 34px; border-radius: 11px; border: none; background: var(--brand-gradient-vivid); color: #fff; display: grid; place-items: center; box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, .25); transition: filter .16s var(--ease), transform .16s var(--ease); }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }

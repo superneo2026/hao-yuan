@@ -1,0 +1,8 @@
+websockets>=12
+pillow>=10
+mss>=9
+pynput>=1.7
+pyperclip>=1.8
+sounddevice>=0.4
+psutil>=5.9
+pywinpty>=2.0; sys_platform == "win32"

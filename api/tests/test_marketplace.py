@@ -209,3 +209,19 @@ def test_center_and_download_urls_are_restricted():
     assert marketplace._same_origin("https://example.com", "https://example.com/a.zip")
     assert not marketplace._same_origin("https://example.com", "https://evil.example/a.zip")
     assert not marketplace._same_origin("https://example.com", "http://example.com/a.zip")
+
+def test_marketplace_hides_retired_builder_plugin(client, monkeypatch):
+    async def fake_resolve(center):
+        return center, [
+            {"name": "builder", "title": "AI Builder", "version": "1.0.0"},
+            {"name": "notes", "title": "Notes", "version": "1.0.0"},
+        ]
+
+    monkeypatch.setattr("extensions.marketplace._resolve_catalog", fake_resolve)
+    body = client.get("/api/marketplace/plugins").json()
+    names = [item["name"] for item in body["data"]["plugins"]]
+    assert "builder" not in names
+    assert "notes" in names
+
+    rejected = client.post("/api/marketplace/install", json={"name": "builder"}).json()
+    assert rejected["code"] == 400

@@ -5,7 +5,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
-import { getAuthToken, getRemoteToken, killTerminalSession, listTerminalSessions } from '../api/client'
+import { getAuthToken, killTerminalSession, listTerminalSessions } from '../api/client'
 import { state } from '../stores/app'
 import { t } from '../i18n'
 import Icon from './Icon.vue'
@@ -338,8 +338,6 @@ function connect(surface) {
   const params = new URLSearchParams()
   const token = getAuthToken()
   if (token) params.set('token', token)
-  const remoteToken = getRemoteToken()
-  if (remoteToken) params.set('remote_token', remoteToken)
   if (surface.sessionId) params.set('session_id', surface.sessionId)
   else if (surface.cwd) params.set('cwd', surface.cwd)
   if (surface.lastSeq) params.set('last_seq', String(surface.lastSeq))

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { currentSession, isActive, patchSession, resumeSession, sendMessage, state, stopSession, tokenCount, usableModels } from '../../stores/app'
+import { appendToOrchestration, currentSession, isActive, patchSession, resumeSession, sendMessage, state, stopSession, tokenCount, usableModels } from '../../stores/app'
 import { skillTitle, t } from '../../i18n'
 import DirPicker from '../../components/DirPicker.vue'
 import Icon from '../../components/Icon.vue'
@@ -13,6 +13,22 @@ const showDir = ref(false)
 
 const draftKey = computed(() => `hy.draft.${state.currentId || 'new'}`)
 const status = computed(() => currentSession.value?.status || 'idle')
+const autoModelName = computed(() => String(state.health?.default_model || ''))
+const autoModelLabel = computed(() => {
+  const base = t('chat.autoModel', {}, '智能自动')
+  return autoModelName.value ? `${base} · ${autoModelName.value}` : base
+})
+const autoPriorityText = computed(() => `${t('chat.autoPriorityLabel', {}, '优先模型')}：${autoModelName.value}`)
+const sessionMeta = computed(() => {
+  try {
+    return JSON.parse(currentSession.value?.meta || '{}') || {}
+  } catch {
+    return {}
+  }
+})
+const autoSelected = computed(
+  () => sessionMeta.value?.requested_model === 'auto' || sessionMeta.value?.requested_provider === 'auto'
+)
 const models = computed(() => {
   const out = []
   for (const provider of usableModels.value) {
@@ -22,14 +38,17 @@ const models = computed(() => {
   if (session.provider && session.model && !out.some((option) => option.provider === session.provider && option.model === session.model)) {
     out.unshift({ provider: session.provider, model: session.model, label: `${session.provider} / ${session.model}` })
   }
+  out.unshift({ provider: 'auto', model: 'auto', label: autoModelLabel.value })
   return out
 })
 const modelValue = computed(() => {
+  if (autoSelected.value) return 'auto|auto'
   const session = currentSession.value || {}
   const exists = models.value.some((option) => option.provider === session.provider && option.model === session.model)
   return exists ? `${session.provider}|${session.model}` : ''
 })
 const modelLabel = computed(() => {
+  if (autoSelected.value) return autoModelLabel.value
   const session = currentSession.value || {}
   return session.model || t('session.model')
 })
@@ -38,6 +57,17 @@ const workspaceLabel = computed(() => {
   return workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() || workspace : t('chat.noWorkspace')
 })
 const skillNames = computed(() => (state.live.skills || []).map((skill) => skillTitle(skill)))
+const activeTeam = computed(
+  () => state.sessionTeams.find((team) => ['planning', 'running', 'merging'].includes(team.status)) || null
+)
+const appendTarget = ref('')
+
+watch(
+  () => activeTeam.value?.id,
+  () => {
+    appendTarget.value = ''
+  }
+)
 
 watch(
   () => state.currentId,
@@ -72,6 +102,23 @@ function onInput() {
 async function send() {
   const content = text.value.trim()
   if (!content || state.busy.sending) return
+  if (activeTeam.value) {
+    state.busy.sending = true
+    try {
+      const targetIds = appendTarget.value ? [appendTarget.value] : []
+      const result = await appendToOrchestration(activeTeam.value.id, content, targetIds)
+      const count = Array.isArray(result?.applied) ? result.applied.length : 0
+      text.value = ''
+      try { localStorage.removeItem(draftKey.value) } catch { /* ignore */ }
+      resize()
+      toast(t('chat.teamAppended', { n: count }, '已追加到多 Agent 执行中（{n} 个员工）'), 'good', 3200)
+    } catch (error) {
+      toast(error.message, 'bad', 7000)
+    } finally {
+      state.busy.sending = false
+    }
+    return
+  }
   text.value = ''
   try { localStorage.removeItem(draftKey.value) } catch { /* ignore */ }
   resize()
@@ -89,6 +136,10 @@ function onKeydown(event) {
 function onModelChange(event) {
   const [provider, model] = String(event.target.value || '').split('|')
   if (!provider || !model) return
+  if (provider === 'auto' || model === 'auto') {
+    patchSession({ provider: 'auto', model: 'auto' }).catch(() => {})
+    return
+  }
   patchSession({ provider, model }).catch(() => {})
 }
 
@@ -96,8 +147,23 @@ function onThinkingChange(event) {
   patchSession({ thinking: event.target.value }).catch(() => {})
 }
 
+function currentGateAllow() {
+  const raw = currentSession.value?.gate_allow
+  if (Array.isArray(raw)) return raw
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const list = JSON.parse(raw)
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
 function onGateChange(event) {
-  patchSession({ gate_mode: event.target.value }).catch(() => {})
+  const mode = event.target.value
+  patchSession({ gate_mode: mode, gate_allow: mode === 'allow_list' ? currentGateAllow() : [] }).catch(() => {})
 }
 
 async function chooseDir(path) {
@@ -125,6 +191,15 @@ async function chooseDir(path) {
           <Icon name="refresh" :size="12" /> {{ t('common.resume') }}
         </button>
       </template>
+    </div>
+
+    <div v-if="activeTeam && text.trim()" class="m-append-hint">
+      <span class="m-append-dot" />
+      <span class="m-append-text">{{ t('chat.appendHint', {}, '将追加到正在执行的多 Agent') }}</span>
+      <select v-model="appendTarget" class="m-append-target">
+        <option value="">{{ t('chat.appendAll', {}, '全员') }}</option>
+        <option v-for="task in activeTeam.tasks" :key="task.id" :value="task.id">{{ task.title }}</option>
+      </select>
     </div>
 
     <div class="m-composer">
@@ -171,11 +246,11 @@ async function chooseDir(path) {
       <div class="m-settings-form">
         <label class="label">{{ t('session.model') }}</label>
         <select class="select" :value="modelValue" @change="onModelChange">
-          <option value="">{{ t('newTask.autoRecommended') }}</option>
           <option v-for="option in models" :key="`${option.provider}|${option.model}`" :value="`${option.provider}|${option.model}`">
             {{ option.label }}
           </option>
         </select>
+        <span v-if="autoSelected && autoModelName" class="label">{{ autoPriorityText }}</span>
 
         <label class="label">{{ t('session.effort') }}</label>
         <select class="select" :value="currentSession?.thinking || ''" @change="onThinkingChange">
@@ -189,6 +264,7 @@ async function chooseDir(path) {
         <select class="select" :value="currentSession?.gate_mode || ''" @change="onGateChange">
           <option value="">{{ t('chat.globalGate') }}</option>
           <option value="ask">{{ t('chat.ask') }}</option>
+          <option value="allow_list">{{ t('chat.allowList', {}, '始终放行同类权限') }}</option>
           <option value="allow_all">{{ t('chat.allowAll') }}</option>
         </select>
 
@@ -214,6 +290,11 @@ async function chooseDir(path) {
 }
 .m-run-status { display: flex; align-items: center; gap: 7px; padding: 0 6px 6px; color: var(--muted); font-size: 11.5px; }
 .m-run-status .spinner { width: 12px; height: 12px; }
+.m-append-hint { display: flex; align-items: center; gap: 7px; margin: 0 2px 7px; padding: 6px 9px; border: 1px solid var(--brand-line); border-radius: 9px; background: var(--brand-soft); color: var(--brand); font-size: 11px; font-weight: 600; }
+.m-append-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: currentColor; animation: mAppendPulse 1.6s ease-in-out infinite; }
+.m-append-text { flex: 1; min-width: 0; }
+.m-append-target { max-width: 110px; height: 22px; padding: 0 5px; border: 1px solid currentColor; border-radius: 6px; background: var(--surface); color: var(--brand); font: inherit; font-size: 10px; }
+@keyframes mAppendPulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 .m-stop-btn, .m-resume-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 10px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--bad) 28%, var(--line)); background: var(--bad-soft); color: var(--bad); font-size: 11.5px; }
 .m-resume-btn { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand); }
 .m-composer {

@@ -182,6 +182,42 @@ def _pending(harness, session_id: str):
     return harness.manager.get_pending(session_id)
 
 
+async def _propagate_gate_to_workers(harness, origin_session_id: str, gate_mode: str, gate_allow: str) -> None:
+    """Apply an origin-session permission change to its running worker sessions.
+
+    Workers are separate sessions; without this a user changing the origin to
+    "allow_all" would still see workers stuck on approvals. Pending approvals
+    are released immediately when the mode becomes allow_all.
+    """
+    try:
+        rows = await harness.storage._fetch(
+            "SELECT DISTINCT t.session_id FROM orchestration_tasks t "
+            "JOIN orchestrations o ON t.orch_id=o.id "
+            "WHERE o.origin_session_id=? AND o.status IN ('planning','running','merging') "
+            "AND t.session_id IS NOT NULL AND t.session_id != ''",
+            (origin_session_id,),
+        )
+    except Exception:
+        return
+    for row in rows or []:
+        worker_id = str(row.get("session_id") or "")
+        if not worker_id:
+            continue
+        try:
+            await harness.storage.update_session(worker_id, gate_mode=gate_mode, gate_allow=gate_allow)
+            await harness.events.emit(
+                worker_id, "session.updated", {"gate_mode": gate_mode, "gate_allow": gate_allow}
+            )
+            if gate_mode == "allow_all":
+                pending = harness.manager.get_pending(worker_id)
+                if pending and pending.get("approval_id"):
+                    await harness.manager.resolve_approval(
+                        pending["approval_id"], True, "orchestration gate set to allow_all", "system"
+                    )
+        except Exception:
+            continue
+
+
 RUN_TERMINAL_STATUSES = {"done", "error", "cancelled", "completed", "failed", "idle"}
 SESSION_TERMINAL_STATUSES = {"done", "error", "cancelled", "idle"}
 
@@ -395,7 +431,13 @@ async def patch_session(session_id: str, body: dict[str, Any]):
     if "model" in body or "provider" in body:
         if active:
             return fail("stop the session before switching model")
-        provider, model = resolve(body.get("provider") or session["provider"], body.get("model") or "")
+        requested_provider = str(body.get("provider") or session["provider"] or "").strip()
+        requested_model = str(body.get("model") or "").strip()
+        auto_model = requested_model.lower() == "auto" or requested_provider.lower() == "auto"
+        if auto_model:
+            provider, model = resolve("auto", "auto")
+        else:
+            provider, model = resolve(requested_provider, requested_model)
         fields["provider"] = provider
         fields["model"] = model
         # run_session() prefers the originally requested provider/model stored in
@@ -406,8 +448,8 @@ async def patch_session(session_id: str, body: dict[str, Any]):
             meta = {}
         if not isinstance(meta, dict):
             meta = {}
-        meta["requested_provider"] = provider
-        meta["requested_model"] = model
+        meta["requested_provider"] = "auto" if auto_model else provider
+        meta["requested_model"] = "auto" if auto_model else model
         fields["meta"] = json.dumps(meta, ensure_ascii=False)
     if "gate_mode" in body:
         if builder_meta:
@@ -424,6 +466,13 @@ async def patch_session(session_id: str, body: dict[str, Any]):
     if fields:
         await harness.storage.update_session(session_id, **fields)
         await harness.events.emit(session_id, "session.updated", fields)
+        if "gate_mode" in fields:
+            await _propagate_gate_to_workers(
+                harness,
+                session_id,
+                str(fields.get("gate_mode") or ""),
+                str(fields.get("gate_allow") or ""),
+            )
     return ok(await harness.manager.get_session(session_id))
 
 

@@ -25,7 +25,6 @@ const baseCommands = [
   { id: 'console', titleKey: 'command.console', hintKey: 'command.consoleHint', icon: 'activity', run: () => router.push('/console') },
   { id: 'skills', titleKey: 'command.skills', hintKey: 'command.skillsHint', icon: 'sparkles', run: () => router.push('/skills') },
   { id: 'plugins', titleKey: 'command.plugins', hintKey: 'command.pluginsHint', icon: 'puzzle', run: () => router.push('/plugins') },
-  { id: 'orchestrator', titleKey: 'command.orchestrator', hintKey: 'command.orchestratorHint', icon: 'network', run: () => router.push('/orchestrator') },
   { id: 'usage', titleKey: 'command.usage', hintKey: 'command.usageHint', icon: 'chart', run: () => router.push('/usage') },
   { id: 'settings', titleKey: 'command.settings', hintKey: 'command.settingsHint', icon: 'settings', run: () => router.push('/settings') },
   { id: 'theme', titleKey: 'command.theme', hintKey: 'command.themeHint', icon: 'moon', run: () => setTheme(state.theme === 'dark' ? 'light' : 'dark') }

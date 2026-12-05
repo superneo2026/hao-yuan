@@ -71,7 +71,6 @@ export const state = reactive({
   sidebarCollapsed: localStorage.getItem(SIDEBAR) === '1',
   capabilityNavOpen: localStorage.getItem('hy.capabilityNav') !== '0',
   opsNavOpen: localStorage.getItem('hy.opsNav') !== '0',
-  remoteNavOpen: localStorage.getItem('hy.remoteNav') !== '0',
   mobileNavOpen: false,
   ideFocus: false,
   homeRequested: false,
@@ -91,6 +90,7 @@ export const state = reactive({
   usageByModel: [],
   supervisor: null,
   orchestrations: [],
+  sessionTeams: [],
   auth: { checked: false, enabled: false, configured: false, active: false, authenticated: false, username: '', maxFailures: 5, lockSeconds: 300, recoveryEmail: '', hasRecoveryEmail: false, emailConfigured: false, recoveryAvailable: false, loading: false },
   market: { loading: false, online: false, error: '', centerUrl: '', plugins: [] },
   connectors: {
@@ -103,16 +103,6 @@ export const state = reactive({
   },
   pluginNav: [],
   pluginFocus: false,
-  remote: {
-    loading: false,
-    enabled: false,
-    error: '',
-    instance: null,
-    keys: [],
-    incoming: [],
-    outgoing: [],
-    current: null
-  },
   accountOpen: false,
   authSetupOpen: false,
   workspaceSetupOpen: false,
@@ -223,11 +213,6 @@ export function toggleOpsNav() {
   localStorage.setItem('hy.opsNav', state.opsNavOpen ? '1' : '0')
 }
 
-export function toggleRemoteNav() {
-  state.remoteNavOpen = !state.remoteNavOpen
-  localStorage.setItem('hy.remoteNav', state.remoteNavOpen ? '1' : '0')
-}
-
 function persistOpenTabs() {
   try {
     localStorage.setItem(OPEN_TABS, JSON.stringify(state.openSessionIds))
@@ -318,10 +303,11 @@ function applyEvent(event) {
       break
     }
     case 'message.saved': {
+      const msgId = payload.msg_id || `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       if (payload.role === 'user') {
-        if (!state.messages.some((item) => item.id === payload.msg_id)) {
+        if (!state.messages.some((item) => item.id === msgId)) {
           state.messages.push({
-            id: payload.msg_id,
+            id: msgId,
             role: 'user',
             content: payload.content || '',
             created_at: event.time
@@ -333,9 +319,9 @@ function applyEvent(event) {
         }
         state.scrollTick++
       } else if (payload.role === 'assistant') {
-        if (!state.messages.some((item) => item.id === payload.msg_id)) {
+        if (!state.messages.some((item) => item.id === msgId)) {
           state.messages.push({
-            id: payload.msg_id,
+            id: msgId,
             role: 'assistant',
             content: payload.content || '',
             tool_args: payload.tool_args || '',
@@ -347,6 +333,16 @@ function applyEvent(event) {
         // id differed, which rendered the same reply twice until the next refresh.
         state.live.streams = {}
         state.live.reasoning = {}
+        state.scrollTick++
+      } else if (payload.role === 'system') {
+        if (!state.messages.some((item) => item.id === msgId)) {
+          state.messages.push({
+            id: msgId,
+            role: 'system',
+            content: payload.content || '',
+            created_at: event.time
+          })
+        }
         state.scrollTick++
       }
       break
@@ -812,7 +808,6 @@ export async function boot() {
     state.skills = skills
     state.settings = { ...state.settings, ...settings }
     await loadPluginContributions()
-    await loadRemoteManagement()
     await loadSessions()
     const routed = sessionIdFromHash()
     if (routed && state.sessions.some((item) => item.id === routed)) {
@@ -1395,117 +1390,10 @@ export async function loadPluginContributions() {
   return state.pluginNav
 }
 
-function remotePluginReady() {
-  const plugin = state.plugins.find((item) => item.name === 'remote-management')
-  return !!(plugin && plugin.enabled && plugin.loaded && !plugin.error)
-}
-
-export async function loadRemoteManagement() {
-  if (!remotePluginReady()) {
-    state.remote = { loading: false, enabled: false, error: '', instance: null, keys: [], incoming: [], outgoing: [], current: null }
-    return state.remote
-  }
-  state.remote.loading = true
-  try {
-    const data = await api.remoteOverview()
-    state.remote = {
-      loading: false,
-      enabled: true,
-      error: '',
-      instance: data.instance || null,
-      keys: data.keys || [],
-      incoming: data.incoming || [],
-      outgoing: data.outgoing || [],
-      current: state.remote.current
-    }
-  } catch (error) {
-    state.remote = {
-      ...state.remote,
-      loading: false,
-      enabled: error.code !== 404,
-      error: error.message || ''
-    }
-  }
-  return state.remote
-}
-
-export async function saveRemoteSettings(body) {
-  const data = await api.remoteSettings(body)
-  await loadRemoteManagement()
-  toast(t('remote.settingsSaved'), 'good')
-  return data
-}
-
-export async function createRemoteKey(label) {
-  const data = await api.remoteCreateKey({ label })
-  await loadRemoteManagement()
-  toast(t('remote.keyCreated'), 'good')
-  return data
-}
-
-export async function deleteRemoteKey(id) {
-  await api.remoteDeleteKey(id)
-  await loadRemoteManagement()
-  toast(t('remote.keyDeleted'), 'info')
-}
-
-export async function remoteIncomingAction(id, action) {
-  const data = await api.remoteIncomingAction(id, action)
-  await loadRemoteManagement()
-  return data
-}
-
-export async function deleteRemoteIncoming(id) {
-  await api.remoteDeleteIncoming(id)
-  await loadRemoteManagement()
-  toast(t('remote.requestDeleted'), 'info')
-}
-
-export async function addRemoteSystem(body) {
-  const data = await api.remoteAddSystem(body)
-  await loadRemoteManagement()
-  toast(t('remote.requestSent'), 'good')
-  return data
-}
-
-export async function refreshRemoteSystems() {
-  const data = await api.remoteRefreshSystems()
-  state.remote.outgoing = data || []
-  return data
-}
-
-export async function loadRemoteSystem(id) {
-  const data = await api.remoteSystem(id)
-  state.remote.current = data
-  return data
-}
-
-export async function refreshRemoteSystem(id) {
-  const data = await api.remoteRefreshSystem(id)
-  state.remote.current = data
-  await loadRemoteManagement()
-  return data
-}
-
-export async function remoteSystemAction(id, action) {
-  const data = await api.remoteSystemAction(id, action)
-  state.remote.current = data
-  await loadRemoteManagement()
-  return data
-}
-
-export async function deleteRemoteSystem(id) {
-  await api.remoteDeleteSystem(id)
-  state.remote.current = null
-  await loadRemoteManagement()
-  toast(t('remote.systemRemoved'), 'info')
-}
-
 export async function togglePlugin(name, enabled) {
   const result = await api.togglePlugin(name, enabled)
   await loadPlugins()
   if (name === 'user-account') await checkAuth()
-  if (name === 'remote-management') await loadRemoteManagement()
   toast(result.message || t('toast.pluginSaved'), result.restart_required ? 'warn' : 'good', 7000)
   return result
 }
@@ -1546,7 +1434,6 @@ export async function installPluginFromCenter(plugin) {
   const data = await api.installPlugin({ name: plugin.name, center_url: state.market.centerUrl, sha256: plugin.sha256 || '' })
   await Promise.all([loadPlugins(), loadMarketplace()])
   await checkAuth()
-  await loadRemoteManagement()
   toast(data.message || t('plugins.installSuccess'), 'good', 6500)
   return data
 }
@@ -1555,7 +1442,6 @@ export async function uploadPluginPackage(file, source = 'tracked') {
   const data = await api.uploadPlugin(file, source)
   await Promise.all([loadPlugins(), loadMarketplace()])
   await checkAuth()
-  await loadRemoteManagement()
   toast(data.message || t('plugins.uploadSuccess'), 'good', 6500)
   return data
 }
@@ -1571,7 +1457,6 @@ export async function uninstallPluginByName(name, purgeData = false) {
   const data = await api.uninstallPlugin(name, purgeData)
   await Promise.all([loadPlugins(), loadMarketplace()])
   await checkAuth()
-  await loadRemoteManagement()
   toast(t('plugins.uninstalled'), 'info')
   return data
 }
@@ -1775,9 +1660,55 @@ export async function loadOrchestrations() {
   return state.orchestrations
 }
 
+export async function loadSessionTeams(sessionId = state.currentId) {
+  if (!sessionId) {
+    state.sessionTeams = []
+    return state.sessionTeams
+  }
+  try {
+    state.sessionTeams = await api.orchestrations({ session_id: sessionId, include_tasks: true })
+  } catch {
+    state.sessionTeams = []
+  }
+  return state.sessionTeams
+}
+
+export async function planMultiAgent(goal, extra = {}) {
+  return api.planOrchestration({ goal, ...extra })
+}
+
+export async function appendToOrchestration(orchId, instruction, taskIds = []) {
+  return api.appendOrchestration(orchId, {
+    instruction,
+    task_ids: Array.isArray(taskIds) && taskIds.length ? taskIds : undefined
+  })
+}
+
+export async function stopOrchestration(orchId) {
+  const data = await api.stopOrchestration(orchId)
+  await loadSessionTeams(state.currentId)
+  return data
+}
+
+export async function resolveApprovalById(approvalId, approved, reason = '') {
+  await api.resolveApproval(approvalId, approved, reason)
+  await loadSessionTeams(state.currentId)
+}
+
 export async function createOrchestration(body) {
-  const data = await api.createOrchestration(body)
+  const payload = {
+    ...body,
+    origin_session_id: body?.origin_session_id ?? state.currentId ?? ''
+  }
+  const data = await api.createOrchestration(payload)
   await loadOrchestrations()
+  await loadSessionTeams(payload.origin_session_id)
+  if (payload.origin_session_id && state.currentId === payload.origin_session_id) {
+    // The orchestrator writes the goal/start notice into the origin session.
+    // Refresh once so they appear even if the first live events raced the
+    // session stream while the team was being created.
+    await refreshCurrent().catch(() => {})
+  }
   return data
 }
 

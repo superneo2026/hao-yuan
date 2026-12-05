@@ -1,0 +1,56 @@
+{
+  "name": "remote-desktop",
+  "title": "远程桌面",
+  "version": "1.0.1",
+  "description": "跨 Windows/Linux/macOS 的可视化远程桌面：反向隧道连接、画面与键鼠、多显示器、剪贴板、文件传输、音频与会话录像。",
+  "author": "HaoYuan",
+  "requires": [],
+  "default_enabled": true,
+  "backend": "plugin.py",
+  "contributes": {
+    "routes": [
+      "/api/remote-desktop",
+      "/remote-desktop"
+    ]
+  },
+  "frontend": {
+    "app": "/remote-desktop/ui/?v=20261203a",
+    "nav": [
+      {
+        "label": "远程桌面",
+        "path": "/plugin/remote-desktop",
+        "icon": "globe",
+        "app": "/remote-desktop/ui/?v=20261203a"
+      }
+    ],
+    "commands": [
+      {
+        "id": "remote-desktop.open",
+        "title": "打开远程桌面"
+      }
+    ],
+    "token_delivery": "postmessage",
+    "sandbox": true
+  },
+  "marketplace": {
+    "category": "productivity",
+    "tags": [
+      "远程桌面",
+      "远程控制",
+      "内网穿透",
+      "跨平台",
+      "官方插件"
+    ],
+    "icon": "globe",
+    "featured": true,
+    "downloads": 0,
+    "homepage": ""
+  },
+  "api_version": 1,
+  "permissions": [
+    "routers"
+  ],
+  "system_deps": [
+    "guacd"
+  ]
+}
