@@ -1,0 +1,49 @@
+{
+  "name": "npm",
+  "title": "npm 依赖包",
+  "version": "1.0.0",
+  "kind": "connector",
+  "description": "连接 npm：查询包信息、版本、设置 dist-tag、发布包。令牌仅保存在本地。",
+  "author": "HaoYuan",
+  "default_enabled": false,
+  "backend": "plugin.py",
+  "connector": {
+    "category": "code",
+    "scope": "official",
+    "author": "HaoYuan",
+    "homepage": "https://www.npmjs.com",
+    "auth": {
+      "modes": ["token"],
+      "default": "token",
+      "fields": [
+        {
+          "key": "token",
+          "label": "Access Token",
+          "secret": true,
+          "required": true,
+          "type": "password",
+          "placeholder": "npm_...",
+          "help": "仅保存在本机 api/data/connectors，不会上传。"
+        },
+        {
+          "key": "registry",
+          "label": "Registry",
+          "secret": false,
+          "required": false,
+          "default": "https://registry.npmjs.org"
+        }
+      ]
+    },
+    "capabilities": ["whoami", "package.info", "version.list", "dist-tag.set", "publish"],
+    "tools": ["npm.whoami", "npm.package.info", "npm.version.list", "npm.dist-tag.set", "npm.publish"]
+  },
+  "contributes": {"tools": 5},
+  "marketplace": {
+    "category": "code",
+    "tags": ["npm", "依赖包", "发布", "官方连接器"],
+    "icon": "puzzle",
+    "featured": true
+  },
+  "api_version": 1,
+  "permissions": ["tools"]
+}

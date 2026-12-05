@@ -1,0 +1,51 @@
+{
+  "name": "wecom",
+  "title": "企业微信",
+  "version": "1.0.0",
+  "kind": "connector",
+  "description": "连接企业微信：应用消息、群机器人 Webhook、内部通讯录查询（不含外部联系人）。凭据仅保存在本地。",
+  "author": "HaoYuan",
+  "default_enabled": false,
+  "backend": "plugin.py",
+  "connector": {
+    "category": "collaboration",
+    "scope": "official",
+    "author": "HaoYuan",
+    "homepage": "https://work.weixin.qq.com",
+    "auth": {
+      "modes": ["token"],
+      "default": "token",
+      "fields": [
+        {"key": "corpid", "label": "企业 ID (CorpID)", "secret": false, "required": true},
+        {"key": "corpsecret", "label": "应用 Secret", "secret": true, "required": true, "type": "password"},
+        {"key": "agentid", "label": "应用 AgentID", "secret": false, "required": false},
+        {
+          "key": "webhook_key",
+          "label": "群机器人 Webhook Key",
+          "secret": true,
+          "required": false,
+          "type": "password",
+          "help": "群机器人地址里的 key 参数，可选。"
+        },
+        {
+          "key": "base_url",
+          "label": "API 地址",
+          "secret": false,
+          "required": false,
+          "default": "https://qyapi.weixin.qq.com"
+        }
+      ]
+    },
+    "capabilities": ["message.send", "webhook.send", "user.get", "user.list"],
+    "tools": ["wecom.message.send", "wecom.webhook.send", "wecom.user.get", "wecom.user.list"]
+  },
+  "contributes": {"tools": 4},
+  "marketplace": {
+    "category": "collaboration",
+    "tags": ["企业微信", "消息", "通讯录", "官方连接器"],
+    "icon": "send",
+    "featured": true
+  },
+  "api_version": 1,
+  "permissions": ["tools"]
+}

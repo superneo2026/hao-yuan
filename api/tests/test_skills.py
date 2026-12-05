@@ -55,3 +55,33 @@ def test_new_skills_contain_verification_checklists():
     files = _library().get("file-api-security").body
     for token in ("Bearer", "realpath", "traversal", "symlink", "401"):
         assert token.lower() in files.lower()
+
+def test_upload_skill_writes_to_local_library(client):
+    body = """---
+name: uploaded-demo
+title: Uploaded Demo
+description: uploaded
+kinds: dev
+triggers: upload
+---
+
+## Steps
+1. verify
+"""
+    response = client.post(
+        "/api/skills/upload",
+        files={"file": ("uploaded-demo.md", body.encode("utf-8"), "text/markdown")},
+    ).json()
+    assert response["code"] == 200, response
+    assert response["data"]["name"] == "uploaded-demo"
+    assert response["data"]["source"] == "ai"
+    assert response["data"]["enabled"] is True
+
+    toggled = client.post("/api/skills/uploaded-demo/toggle", json={"enabled": False}).json()
+    assert toggled["code"] == 200, toggled
+    assert toggled["data"]["enabled"] is False
+    listed = client.get("/api/skills").json()["data"]
+    item = next(entry for entry in listed if entry["name"] == "uploaded-demo")
+    assert item["enabled"] is False
+
+    client.delete("/api/skills/uploaded-demo")

@@ -16,6 +16,8 @@ const routes = [
   { path: '/m/skills', name: 'mobile-skills', component: () => import('../views/Skills.vue'), meta: { mobileTitle: 'nav.skills', mobileBack: '/m/me' } },
   { path: '/m/plugins', name: 'mobile-plugins', component: () => import('../views/Plugins.vue'), meta: { mobileTitle: 'plugins.myPluginsTitle', mobileBack: '/m/me' } },
   { path: '/m/plugins/center', name: 'mobile-plugin-center', component: () => import('../views/Plugins.vue'), meta: { mobileTitle: 'plugins.centerTitle', mobileBack: '/m/me' } },
+  { path: '/m/connectors', name: 'mobile-connectors', component: () => import('../views/Connectors.vue'), meta: { mobileTitle: 'connectors.title', mobileBack: '/m/me' } },
+  { path: '/m/connectors/center', name: 'mobile-connector-center', component: () => import('../views/Connectors.vue'), meta: { mobileTitle: 'connectors.tabCenter', mobileBack: '/m/connectors' } },
   { path: '/m/usage', name: 'mobile-usage', component: () => import('../views/Usage.vue'), meta: { mobileTitle: 'nav.usage', mobileBack: '/m/me' } },
 
   { path: '/', name: 'workbench', component: () => import('../views/Workbench.vue') },
@@ -25,6 +27,8 @@ const routes = [
   { path: '/skills', name: 'skills', component: () => import('../views/Skills.vue') },
   { path: '/plugins', name: 'plugins', component: () => import('../views/Plugins.vue') },
   { path: '/plugins/center', name: 'plugin-center', component: () => import('../views/Plugins.vue') },
+  { path: '/connectors', name: 'connectors', component: () => import('../views/Connectors.vue') },
+  { path: '/connectors/center', name: 'connector-center', component: () => import('../views/Connectors.vue') },
   { path: '/settings', name: 'settings', component: () => import('../views/Settings.vue') },
   { path: '/usage', name: 'usage', component: () => import('../views/Usage.vue') },
   { path: '/orchestrator', name: 'orchestrator', component: () => import('../views/Orchestrator.vue') },
@@ -47,6 +51,8 @@ function mobilePathFor(to) {
   if (to.name === 'skills') return '/m/skills'
   if (to.name === 'plugins') return '/m/plugins'
   if (to.name === 'plugin-center') return '/m/plugins/center'
+  if (to.name === 'connectors') return '/m/connectors'
+  if (to.name === 'connector-center') return '/m/connectors/center'
   if (to.name === 'usage') return '/m/usage'
   if (to.name === 'remote' || to.name === 'remote-system') return '/m'
   return '/m'
@@ -66,6 +72,8 @@ function desktopPathFor(to) {
   if (to.name === 'mobile-skills') return '/skills'
   if (to.name === 'mobile-plugins') return '/plugins'
   if (to.name === 'mobile-plugin-center') return '/plugins/center'
+  if (to.name === 'mobile-connectors') return '/connectors'
+  if (to.name === 'mobile-connector-center') return '/connectors/center'
   if (to.name === 'mobile-usage') return '/usage'
   return '/'
 }

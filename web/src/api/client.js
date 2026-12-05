@@ -186,6 +186,13 @@ export const api = {
   createSkill: (body) => request('/api/skills', { method: 'POST', body: JSON.stringify(body) }),
   updateSkill: (name, body) => request(`/api/skills/${name}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteSkill: (name) => request(`/api/skills/${name}`, { method: 'DELETE' }),
+  uploadSkill: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request('/api/skills/upload', { method: 'POST', body: form })
+  },
+  toggleSkill: (name, enabled) =>
+    request(`/api/skills/${name}/toggle`, { method: 'POST', body: JSON.stringify({ enabled }) }),
 
   plugins: () => request('/api/plugins'),
   pluginContributions: () => request('/api/plugins/contributions'),
@@ -223,9 +230,55 @@ export const api = {
   uninstallPlugin: (name, purgeData = false) =>
     request(`/api/plugins/${name}?purge_data=${purgeData ? 'true' : 'false'}`, { method: 'DELETE' }),
 
+  connectors: (params = {}) => request(`/api/connectors${qs(params)}`),
+  connectorCategories: () => request('/api/connectors/categories'),
+  connectorsAudit: (limit = 50) => request(`/api/connectors/audit${qs({ limit })}`),
+  connectorMarket: (center = '') => request(`/api/connectors/market${qs({ center })}`),
+  installConnectorUpdate: (body) =>
+    request('/api/connectors/market/install', { method: 'POST', body: JSON.stringify(body) }),
+  rollbackConnector: (name) =>
+    request(`/api/connectors/${encodeURIComponent(name)}/rollback`, { method: 'POST' }),
+  uninstallConnector: (name) =>
+    request(`/api/connectors/${encodeURIComponent(name)}/uninstall`, { method: 'POST' }),
+  connector: (name) => request(`/api/connectors/${encodeURIComponent(name)}`),
+  connectConnector: (name, values, mode = '') =>
+    request(`/api/connectors/${encodeURIComponent(name)}/connect`, {
+      method: 'POST',
+      body: JSON.stringify({ values, mode })
+    }),
+  testConnector: (name) =>
+    request(`/api/connectors/${encodeURIComponent(name)}/test`, { method: 'POST' }),
+  toggleConnector: (name, enabled) =>
+    request(`/api/connectors/${encodeURIComponent(name)}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled })
+    }),
+  disconnectConnector: (name) =>
+    request(`/api/connectors/${encodeURIComponent(name)}/disconnect`, { method: 'POST' }),
+  connectorOauthStart: (name) =>
+    request(`/api/connectors/${encodeURIComponent(name)}/oauth/start`),
+  uploadConnector: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request('/api/connectors/upload', { method: 'POST', body: form })
+  },
+  connectorsCustom: () => request('/api/connectors/custom/list'),
+  saveCustomConnector: (body) =>
+    request('/api/connectors/custom/save', { method: 'POST', body: JSON.stringify(body) }),
+  deleteCustomConnector: (name) =>
+    request(`/api/connectors/custom/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  testCustomConnector: (name) =>
+    request(`/api/connectors/custom/${encodeURIComponent(name)}/test`, { method: 'POST' }),
+  invokeCustomConnector: (name, action, params = {}) =>
+    request(`/api/connectors/custom/${encodeURIComponent(name)}/invoke`, {
+      method: 'POST',
+      body: JSON.stringify({ action, params })
+    }),
+
   builderInfo: () => request('/api/builders/info'),
   buildSkill: (body) => request('/api/builders/skills', { method: 'POST', body: JSON.stringify(body) }),
   buildPlugin: (body) => request('/api/builders/plugins', { method: 'POST', body: JSON.stringify(body) }),
+  buildConnector: (body) => request('/api/builders/connectors', { method: 'POST', body: JSON.stringify(body) }),
   buildHistory: (type, target) => request(`/api/builders/history${qs({ type, target })}`),
   buildRevert: (body) => request('/api/builders/revert', { method: 'POST', body: JSON.stringify(body) }),
 

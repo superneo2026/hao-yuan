@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from pathlib import Path
 from typing import Any
 
 from configs.configs import (
     AI_SKILLS_DIR,
+    CONNECTOR_DIRS,
+    DATA_DIR,
     DB_PATH,
     GITIGNORE_PLUGINS_DIR,
     MAINTENANCE_INTERVAL,
@@ -40,7 +43,7 @@ class Harness:
         self.jobs = JobManager(self)
         self.subagents = SubagentManager(self)
         self.snapshots = SnapshotManager(self)
-        self.skills = SkillLibrary(SKILLS_DIR)
+        self.skills = SkillLibrary(SKILLS_DIR, state_path=Path(DATA_DIR) / "skills_disabled.json")
         AI_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
         self.skills.add_dir(AI_SKILLS_DIR, "ai")
         self.tools = ToolRegistry()
@@ -59,6 +62,7 @@ class Harness:
             PLUGINS_DIR,
             DB_PATH,
             extra_dirs=(GITIGNORE_PLUGINS_DIR, USER_PLUGINS_DIR),
+            connector_dirs=CONNECTOR_DIRS,
         )
         self.plugins.discover()
         self.plugins.load()

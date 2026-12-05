@@ -32,7 +32,7 @@ const icons = {
 
 const route = useRoute()
 const router = useRouter()
-const corePlugins = new Set(['coding', 'plans', 'supervisor', 'orchestrator', 'builder'])
+const corePlugins = new Set(['coding', 'plans', 'supervisor', 'orchestrator'])
 const tab = computed(() => (['plugin-center', 'mobile-plugin-center'].includes(route.name) || route.query.tab === 'market' ? 'market' : 'installed'))
 const DEFAULT_CENTER_URL = 'https://hao-yuan.conductorer.com'
 
@@ -52,10 +52,7 @@ const aiOpen = ref(false)
 const historyPlugin = ref(null)
 const guideOpen = ref(false)
 
-const builderReady = computed(() => {
-  const plugin = state.plugins.find((item) => item.name === 'builder')
-  return !!(plugin && plugin.enabled && plugin.loaded && !plugin.error)
-})
+const builderReady = computed(() => true)
 
 function openAi() {
   if (!builderReady.value) {

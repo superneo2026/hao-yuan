@@ -1,0 +1,85 @@
+{
+  "name": "feishu",
+  "title": "飞书",
+  "version": "1.0.0",
+  "kind": "connector",
+  "description": "连接飞书文档与知识库：阅读、新建、编辑、删除文档与知识库节点。支持用户 OAuth 与企业自建应用。凭据仅保存在本地。",
+  "author": "HaoYuan",
+  "default_enabled": false,
+  "backend": "plugin.py",
+  "connector": {
+    "category": "collaboration",
+    "scope": "official",
+    "author": "HaoYuan",
+    "homepage": "https://open.feishu.cn",
+    "auth": {
+      "modes": ["oauth", "tenant"],
+      "default": "oauth",
+      "fields": [
+        {
+          "key": "app_id",
+          "label": "App ID",
+          "secret": false,
+          "required": true,
+          "type": "text",
+          "placeholder": "cli_..."
+        },
+        {
+          "key": "app_secret",
+          "label": "App Secret",
+          "secret": true,
+          "required": true,
+          "type": "password",
+          "help": "仅保存在本机 api/data/connectors，不会上传。"
+        },
+        {
+          "key": "domain",
+          "label": "开放平台域名",
+          "secret": false,
+          "required": false,
+          "default": "open.feishu.cn",
+          "placeholder": "open.feishu.cn 或 open.larksuite.com"
+        },
+        {
+          "key": "redirect_uri",
+          "label": "OAuth 回调地址",
+          "secret": false,
+          "required": false,
+          "type": "url",
+          "placeholder": "http://127.0.0.1:8030/api/connectors/feishu/oauth/callback"
+        }
+      ]
+    },
+    "capabilities": [
+      "doc.read",
+      "doc.create",
+      "doc.append",
+      "doc.update",
+      "doc.trash",
+      "wiki.list",
+      "wiki.nodes",
+      "wiki.node.create",
+      "wiki.node.delete"
+    ],
+    "tools": [
+      "feishu.doc.read",
+      "feishu.doc.create",
+      "feishu.doc.append",
+      "feishu.doc.update",
+      "feishu.doc.trash",
+      "feishu.wiki.list",
+      "feishu.wiki.nodes",
+      "feishu.wiki.node.create",
+      "feishu.wiki.node.delete"
+    ]
+  },
+  "contributes": {"tools": 9},
+  "marketplace": {
+    "category": "collaboration",
+    "tags": ["飞书", "文档", "知识库", "官方连接器"],
+    "icon": "document",
+    "featured": true
+  },
+  "api_version": 1,
+  "permissions": ["tools"]
+}

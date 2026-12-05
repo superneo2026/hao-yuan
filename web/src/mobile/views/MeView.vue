@@ -22,6 +22,7 @@ const menu = [
   { path: '/m/tasks', labelKey: 'nav.orchestrator', icon: 'network' },
   { path: '/m/skills', labelKey: 'nav.skills', icon: 'sparkles' },
   { path: '/m/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
+  { path: '/m/connectors', labelKey: 'connectors.title', icon: 'key' },
   { path: '/m/usage', labelKey: 'nav.usage', icon: 'chart' },
   { path: '/m/settings', labelKey: 'nav.settings', icon: 'settings' }
 ]

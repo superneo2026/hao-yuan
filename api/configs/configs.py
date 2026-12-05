@@ -69,7 +69,18 @@ GITIGNORE_PLUGINS_DIR = Path(
 USER_PLUGINS_DIR = Path(
     os.getenv("HAOYUAN_USER_PLUGINS_DIR", DATA_DIR / "plugins")
 ).expanduser().resolve()
+CONNECTORS_DIR = Path(
+    os.getenv("HAOYUAN_CONNECTORS_DIR", API_DIR / "connectors")
+).expanduser().resolve()
+INSTALLED_CONNECTORS_DIR = Path(
+    os.getenv("HAOYUAN_INSTALLED_CONNECTORS_DIR", DATA_DIR / "connectors" / "installed")
+).expanduser().resolve()
+LOCAL_CONNECTORS_DIR = Path(
+    os.getenv("HAOYUAN_LOCAL_CONNECTORS_DIR", DATA_DIR / "connectors" / "local")
+).expanduser().resolve()
 PLUGIN_DIRS = (PLUGINS_DIR, GITIGNORE_PLUGINS_DIR, USER_PLUGINS_DIR)
+# Local connectors take precedence, then cloud-updated, then any bundled baseline.
+CONNECTOR_DIRS = (LOCAL_CONNECTORS_DIR, INSTALLED_CONNECTORS_DIR, CONNECTORS_DIR)
 # AI 构建的技能落地目录：独立的可写目录，AI 会话被锁定在此目录内。
 AI_SKILLS_DIR = Path(os.getenv("HAOYUAN_AI_SKILLS_DIR", DATA_DIR / "ai-skills")).expanduser().resolve()
 # AI 构建器限制：需求长度、单个文件大小与文件数量上限。

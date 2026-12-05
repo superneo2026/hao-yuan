@@ -18,7 +18,7 @@ class ToggleBody(BaseModel):
 @router.get("/plugins")
 async def list_plugins():
     harness = await get_harness()
-    return ok(harness.plugin_status())
+    return ok([item for item in harness.plugin_status() if item.get("source") != "connector"])
 
 
 @router.get("/plugins/contract")
@@ -47,6 +47,8 @@ async def contributions():
     harness = await get_harness()
     nav, commands = [], []
     for plugin in harness.plugin_status():
+        if plugin.get("source") == "connector":
+            continue
         frontend = plugin.get("frontend") or {}
         default_app = str(frontend.get("app") or "").strip()
         token_delivery = str(frontend.get("token_delivery") or "query").strip()
@@ -77,7 +79,7 @@ async def contributions():
 async def get_plugin(name: str):
     harness = await get_harness()
     plugin = harness.plugins.get(name)
-    if not plugin:
+    if not plugin or plugin.get("source") == "connector":
         return fail("plugin not found", 404)
     return ok(plugin)
 

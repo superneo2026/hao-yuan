@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { deleteSkill, loadSkills, saveSkill, state, toast } from '../stores/app'
+import { deleteSkill, loadSkills, saveSkill, state, toast, toggleSkill, uploadSkill } from '../stores/app'
 import { kindLabel, skillDescription, skillTitle, t } from '../i18n'
 import AiBuildModal from '../components/AiBuildModal.vue'
 import BuildHistoryModal from '../components/BuildHistoryModal.vue'
@@ -9,31 +9,70 @@ import Modal from '../components/Modal.vue'
 
 const query = ref('')
 const filter = ref('all')
+const sourceFilter = ref('all')
 const editing = ref(null)
 const saving = ref(false)
+const uploading = ref(false)
+const fileInput = ref(null)
 const aiOpen = ref(false)
 const historyTarget = ref(null)
 
-const builderReady = computed(() => {
-  const plugin = state.plugins.find((item) => item.name === 'builder')
-  return !!(plugin && plugin.enabled && plugin.loaded && !plugin.error)
-})
+const builderReady = computed(() => true)
+
+function sourceOf(skill) {
+  if (skill.source === 'ai') return 'local'
+  if (['core', 'coding', 'plans', 'supervisor', 'orchestrator', 'builder'].includes(skill.source)) return 'repo'
+  return 'plugin'
+}
+
+function sourceLabel(skill) {
+  const key = sourceOf(skill)
+  return key === 'repo' ? t('skills.sourceRepo', {}, '仓库技能') : key === 'local' ? t('skills.sourceLocal', {}, '本地技能') : t('skills.sourcePlugin', {}, '插件技能')
+}
 
 const filtered = computed(() => {
   const search = query.value.trim().toLowerCase()
   return state.skills.filter((skill) => {
     if (filter.value !== 'all' && !skill.kinds.includes(filter.value) && !skill.kinds.includes('*')) return false
+    if (sourceFilter.value !== 'all') {
+      const source = sourceOf(skill)
+      if (sourceFilter.value === 'repo' && source !== 'repo') return false
+      if (sourceFilter.value === 'local' && source !== 'local') return false
+    }
     if (!search) return true
     return `${skill.name} ${skill.title} ${skill.description} ${(skill.triggers || []).join(' ')}`.toLowerCase().includes(search)
   })
 })
 
-function blank() {
-  return { name: '', title: '', description: '', kinds: ['dev'], triggersText: '', body: '' }
+async function toggleEnabled(skill) {
+  try {
+    await toggleSkill(skill.name, skill.enabled === false)
+  } catch (error) {
+    toast(error.message, 'bad')
+  }
 }
 
-function openNew() {
-  editing.value = { ...blank(), isNew: true }
+async function removeSkill(skill) {
+  if (!window.confirm(t('skills.deleteConfirm', { title: skill.title }, '删除技能 {title}？'))) return
+  try {
+    await deleteSkill(skill.name)
+  } catch (error) {
+    toast(error.message, 'bad')
+  }
+}
+
+async function onUpload(event) {
+  const file = event.target.files?.[0]
+  if (!file) return
+  uploading.value = true
+  try {
+    await uploadSkill(file)
+  } catch (error) {
+    toast(error.message, 'bad')
+  } finally {
+    uploading.value = false
+    if (fileInput.value) fileInput.value.value = ''
+  }
 }
 
 function openEdit(skill) {
@@ -119,23 +158,46 @@ onMounted(() => loadSkills())
       </div>
       <div class="row" style="gap: 8px; flex-wrap: wrap">
         <button v-if="builderReady" class="btn ai-build-btn" @click="aiOpen = true"><Icon name="sparkles" :size="15" /> {{ t('builder.aiSkill') }}</button>
-        <button class="btn primary" @click="openNew"><Icon name="plus" :size="15" /> {{ t('skills.new') }}</button>
+        <button class="btn primary" :disabled="uploading" @click="fileInput?.click()">
+          <Icon name="upload" :size="15" /> {{ uploading ? t('skills.uploading', {}, '上传中…') : t('skills.upload', {}, '上传技能') }}
+        </button>
+        <input ref="fileInput" type="file" accept=".md" class="hidden-file" @change="onUpload" />
       </div>
     </header>
 
     <div class="filter-row">
       <input v-model="query" class="field" style="max-width: 320px" :placeholder="t('skills.search')" />
-      <div class="row" style="gap: 4px">
-        <button v-for="kind in ['all', 'dev', 'plan', '*']" :key="kind" class="filter-btn" :class="{ active: filter === kind }" @click="filter = kind">
-          {{ kind === 'all' ? t('skills.all') : kind === '*' ? t('skills.global') : kindLabel(kind) }}
-        </button>
-      </div>
       <span class="spacer" />
       <span class="badge">{{ t('skills.count', { n: filtered.length }) }}</span>
     </div>
 
+    <div class="filter-groups">
+      <div class="filter-group">
+        <span class="filter-label"><Icon name="layers" :size="13" /> {{ t('skills.filterKind', {}, '类型') }}</span>
+        <div class="chip-row">
+          <button v-for="kind in ['all', 'dev', 'plan', '*']" :key="kind" class="filter-btn" :class="{ active: filter === kind }" @click="filter = kind">
+            {{ kind === 'all' ? t('skills.all') : kind === '*' ? t('skills.global') : kindLabel(kind) }}
+          </button>
+        </div>
+      </div>
+      <div class="filter-group">
+        <span class="filter-label"><Icon name="folder" :size="13" /> {{ t('skills.filterSource', {}, '来源') }}</span>
+        <div class="chip-row">
+          <button
+            v-for="item in [{ id: 'all', label: t('skills.allSources', {}, '全部技能') }, { id: 'repo', label: t('skills.sourceRepo', {}, '仓库技能') }, { id: 'local', label: t('skills.sourceLocal', {}, '本地技能') }]"
+            :key="item.id"
+            class="filter-btn"
+            :class="{ active: sourceFilter === item.id }"
+            @click="sourceFilter = item.id"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <div class="skill-grid">
-      <article v-for="skill in filtered" :key="skill.name" class="skill-card" @click="openEdit(skill)">
+      <article v-for="skill in filtered" :key="skill.name" class="skill-card" :class="{ disabled: skill.enabled === false }" @click="openEdit(skill)">
         <div class="skill-head">
           <span class="skill-icon" :class="{ ai: skill.source === 'ai' }"><Icon name="sparkles" :size="16" /></span>
           <div class="skill-title-block">
@@ -143,7 +205,8 @@ onMounted(() => loadSkills())
             <span class="mono tiny faint">{{ skill.name }}</span>
           </div>
           <div class="skill-side">
-            <span class="badge" :class="skill.source === 'ai' ? 'good' : skill.source === 'core' ? 'brand' : ''">{{ t(`source.${skill.source}`, {}, skill.source) }}</span>
+            <span v-if="skill.enabled === false" class="badge warn">{{ t('skills.disabled', {}, '已停用') }}</span>
+            <span class="badge" :class="sourceOf(skill) === 'local' ? 'good' : sourceOf(skill) === 'repo' ? 'brand' : ''">{{ sourceLabel(skill) }}</span>
             <button v-if="builderReady && skill.source === 'ai'" class="icon-btn skill-history" :title="t('builder.history')" @click.stop="historyTarget = skill">
               <Icon name="clock" :size="13" />
             </button>
@@ -157,12 +220,16 @@ onMounted(() => loadSkills())
         <div v-if="skill.triggers?.length" class="skill-triggers">
           <Icon name="zap" :size="11" /> {{ skill.triggers.slice(0, 6).join(' · ') }}
         </div>
+        <div class="skill-actions">
+          <button class="btn sm" @click.stop="toggleEnabled(skill)">
+            <Icon :name="skill.enabled === false ? 'play' : 'square'" :size="13" />
+            {{ skill.enabled === false ? t('skills.enable', {}, '启用') : t('skills.disable', {}, '停用') }}
+          </button>
+          <button v-if="['core', 'ai'].includes(skill.source)" class="btn sm danger" @click.stop="removeSkill(skill)">
+            <Icon name="trash" :size="13" /> {{ t('common.delete') }}
+          </button>
+        </div>
       </article>
-      <button class="skill-card add-card" @click="openNew">
-        <Icon name="plus" :size="20" />
-        <b>{{ t('skills.create') }}</b>
-        <span>{{ t('skills.createDesc') }}</span>
-      </button>
       <button v-if="builderReady" class="skill-card add-card ai-add-card" @click="aiOpen = true">
         <Icon name="sparkles" :size="20" />
         <b>{{ t('builder.aiSkill') }}</b>
@@ -209,7 +276,11 @@ onMounted(() => loadSkills())
 </template>
 
 <style scoped>
-.filter-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+.filter-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.filter-groups { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
+.filter-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.filter-label { display: inline-flex; align-items: center; gap: 5px; min-width: 56px; color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .02em; }
+.chip-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .filter-btn { height: 29px; padding: 0 11px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px; }
 .filter-btn.active { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
 .skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
@@ -233,8 +304,11 @@ onMounted(() => loadSkills())
 .add-card b { color: var(--ink-2); font-size: 13px; }
 .add-card span { font-size: 11.5px; max-width: 220px; }
 .add-card:hover { color: var(--brand); }
+.skill-card.disabled { opacity: .62; }
+.skill-actions { display: flex; align-items: center; gap: 6px; padding-top: 9px; border-top: 1px solid var(--line); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .kind-chip { padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11.5px; }
 .kind-chip.active { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand); }
+.hidden-file { display: none; }
 @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
 </style>

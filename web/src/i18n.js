@@ -33,11 +33,106 @@ export function setLocale(id, persist = true) {
   document.title = t('app.title')
 }
 
+const connectorMessages = {
+  'zh-CN': {
+    'connectors.title': '连接器',
+    'connectors.subtitle': '把外部服务安全接入豪源：凭据只保存在本机，智能体通过工具调用，不会看到密钥。',
+    'connectors.refresh': '刷新',
+    'connectors.addCustom': '自定义连接器',
+    'connectors.tabMine': '我的连接器',
+    'connectors.tabOfficial': '官方连接器',
+    'connectors.tabCustom': '自定义连接器',
+    'connectors.search': '搜索连接器',
+    'connectors.allCategories': '全部分类',
+    'connectors.empty': '暂无连接器。到“官方连接器”里连接一个，或新建自定义连接器。',
+    'connectors.connected': '已连接',
+    'connectors.disconnected': '未连接',
+    'connectors.test': '测试',
+    'connectors.delete': '删除',
+    'connectors.connect': '连接',
+    'connectors.disable': '停用',
+    'connectors.enable': '启用',
+    'connectors.edit': '编辑',
+    'connectors.disconnect': '断开',
+    'connectors.goChat': '去对话',
+    'connectors.mode': '接入模式',
+    'connectors.modeTenant': '企业自建应用',
+    'connectors.modeOauth': '用户 OAuth 授权',
+    'connectors.oauthHelp': '保存后会自动打开飞书授权页；授权完成后回来点击“测试连接”。',
+    'connectors.oauthHint': '已打开授权页面，授权完成后点击“测试连接”',
+    'connectors.cancel': '取消',
+    'connectors.save': '保存',
+    'connectors.saving': '保存中…',
+    'connectors.openOauth': '重新打开授权页面',
+    'connectors.name': '名称',
+    'connectors.displayName': '显示名称',
+    'connectors.description': '描述',
+    'connectors.category': '分类',
+    'connectors.type': '类型',
+    'connectors.actionsInvalid': 'actions JSON 格式无效',
+    'connectors.mcpInvalid': 'MCP JSON 格式无效',
+    'connectors.confirmDelete': '确定删除连接器 {name}？',
+    'connectors.customSaved': '自定义连接器已保存',
+    'connectors.customDeleted': '自定义连接器已删除',
+    'connectors.toggled': '连接器状态已更新',
+    'connectors.testOk': '连接成功',
+    'connectors.auditTitle': '最近操作',
+    'connectors.auditEmpty': '暂无操作记录'
+  },
+  en: {
+    'connectors.title': 'Connectors',
+    'connectors.subtitle': 'Connect external services safely. Credentials stay on this machine, and the agent only sees tools, never secrets.',
+    'connectors.refresh': 'Refresh',
+    'connectors.addCustom': 'Custom connector',
+    'connectors.tabMine': 'My connectors',
+    'connectors.tabOfficial': 'Official connectors',
+    'connectors.tabCustom': 'Custom connectors',
+    'connectors.search': 'Search connectors',
+    'connectors.allCategories': 'All categories',
+    'connectors.empty': 'No connectors yet. Connect one from Official connectors or add a custom connector.',
+    'connectors.connected': 'Connected',
+    'connectors.disconnected': 'Not connected',
+    'connectors.test': 'Test',
+    'connectors.delete': 'Delete',
+    'connectors.connect': 'Connect',
+    'connectors.disable': 'Disable',
+    'connectors.enable': 'Enable',
+    'connectors.edit': 'Edit',
+    'connectors.disconnect': 'Disconnect',
+    'connectors.goChat': 'Open chat',
+    'connectors.mode': 'Auth mode',
+    'connectors.modeTenant': 'Enterprise app',
+    'connectors.modeOauth': 'User OAuth',
+    'connectors.oauthHelp': 'Saving opens the Feishu authorization page. Come back and click Test when done.',
+    'connectors.oauthHint': 'Authorization page opened. Click Test when done.',
+    'connectors.cancel': 'Cancel',
+    'connectors.save': 'Save',
+    'connectors.saving': 'Saving…',
+    'connectors.openOauth': 'Reopen authorization page',
+    'connectors.name': 'Name',
+    'connectors.displayName': 'Display name',
+    'connectors.description': 'Description',
+    'connectors.category': 'Category',
+    'connectors.type': 'Type',
+    'connectors.actionsInvalid': 'Invalid actions JSON',
+    'connectors.mcpInvalid': 'Invalid MCP JSON',
+    'connectors.confirmDelete': 'Delete connector {name}?',
+    'connectors.customSaved': 'Custom connector saved',
+    'connectors.customDeleted': 'Custom connector deleted',
+    'connectors.toggled': 'Connector state updated',
+    'connectors.testOk': 'Connection succeeded',
+    'connectors.auditTitle': 'Recent activity',
+    'connectors.auditEmpty': 'No activity yet'
+  }
+}
+
 export function t(key, params = {}, fallback = null) {
   const table = messages[i18n.locale] || messages.en
   let value = table[key]
   if (value === undefined) value = messages.en?.[key]
   if (value === undefined) value = messages[DEFAULT_LOCALE][key]
+  if (value === undefined) value = connectorMessages[i18n.locale]?.[key]
+  if (value === undefined) value = connectorMessages.en?.[key]
   if (value === undefined) return fallback === null ? key : fallback
   return value.replace(/\{(\w+)\}/g, (_, name) => (params[name] !== undefined ? params[name] : `{${name}}`))
 }

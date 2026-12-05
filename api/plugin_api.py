@@ -6,6 +6,7 @@ from typing import Any
 
 from configs.configs import (
     API_DIR,
+    CONNECTORS_DIR,
     DATA_DIR,
     GITIGNORE_PLUGINS_DIR,
     PLUGINS_DIR,
@@ -21,6 +22,7 @@ API_ROOT = Path(API_DIR)
 PLUGINS_ROOT = Path(PLUGINS_DIR)
 GITIGNORE_PLUGINS_ROOT = Path(GITIGNORE_PLUGINS_DIR)
 USER_PLUGINS_ROOT = Path(USER_PLUGINS_DIR)
+CONNECTORS_ROOT = Path(CONNECTORS_DIR)
 
 
 def ok(data: Any = None, message: str = "") -> dict[str, Any]:
@@ -74,6 +76,7 @@ __all__ = [
     "API_PREFIX",
     "API_ROOT",
     "API_VERSION",
+    "CONNECTORS_ROOT",
     "DATA_ROOT",
     "GITIGNORE_PLUGINS_ROOT",
     "PLUGINS_ROOT",

@@ -311,10 +311,22 @@ class PluginContext:
         self.logger.info(message)
 
 class PluginManager:
-    def __init__(self, harness: Any, plugins_dir: Path, db_path: Path, extra_dirs: tuple[Path, ...] = ()):
+    def __init__(
+        self,
+        harness: Any,
+        plugins_dir: Path,
+        db_path: Path,
+        extra_dirs: tuple[Path, ...] = (),
+        connector_dirs: tuple[Path, ...] = (),
+    ):
         self.harness = harness
         self.plugins_dir = Path(plugins_dir)
-        self.plugin_dirs = (self.plugins_dir, *(Path(directory) for directory in extra_dirs))
+        self.connector_dirs = tuple(Path(directory) for directory in connector_dirs)
+        self.plugin_dirs = (
+            self.plugins_dir,
+            *self.connector_dirs,
+            *(Path(directory) for directory in extra_dirs),
+        )
         self.db_path = Path(db_path)
         self.manifests: dict[str, dict[str, Any]] = {}
         self.sources: dict[str, str] = {}
@@ -340,10 +352,17 @@ class PluginManager:
         states = self._read_states()
         found: dict[str, dict[str, Any]] = {}
         invalid: set[str] = set()
+        connector_roots = {directory.resolve() for directory in self.connector_dirs}
         for directory in self.plugin_dirs:
             if not directory.exists():
                 continue
-            source = "tracked" if directory.resolve() == self.plugins_dir.resolve() else "gitignored"
+            resolved = directory.resolve()
+            if resolved == self.plugins_dir.resolve():
+                source = "tracked"
+            elif resolved in connector_roots:
+                source = "connector"
+            else:
+                source = "gitignored"
             for manifest_path in sorted(directory.glob("*/plugin.json")):
                 try:
                     raw = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -356,6 +375,11 @@ class PluginManager:
                     continue
                 name = manifest["name"]
                 if name in found:
+                    previous = str(found[name].get("_source") or "")
+                    # A connector installed from the market intentionally shadows the
+                    # bundled baseline with the same name; skip silently.
+                    if previous == "connector" and source == "connector":
+                        continue
                     self.errors[name] = f"duplicate plugin name: {manifest_path.parent}"
                     continue
                 found[name] = manifest

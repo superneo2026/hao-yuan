@@ -15,6 +15,14 @@ const emit = defineEmits(['close', 'done'])
 
 const router = useRouter()
 const isPlugin = computed(() => props.mode === 'plugin')
+const isConnector = computed(() => props.mode === 'connector')
+const isPackage = computed(() => isPlugin.value || isConnector.value)
+const buildTitle = computed(() =>
+  isConnector.value ? t('builder.aiConnector', {}, 'AI 开发连接器') : isPlugin.value ? t('builder.aiPlugin') : t('builder.aiSkill')
+)
+const buildTip = computed(() =>
+  isConnector.value ? t('builder.tipConnector', {}, 'AI 生成连接器包，默认关闭，需人工复核') : isPlugin.value ? t('builder.tipPlugin') : t('builder.tipSkill')
+)
 const step = ref('form')
 const info = ref(null)
 const requirement = ref('')
@@ -58,7 +66,7 @@ const sourceList = computed(() => info.value?.plugin_sources || [])
 const fenceItems = computed(() => [
   t('builder.safetyWorkspace'),
   t('builder.safetyTools'),
-  ...(isPlugin.value ? [t('builder.safetyPlugin')] : []),
+  ...(isPackage.value ? [t('builder.safetyPlugin')] : []),
   t('builder.safetyRollback')
 ])
 
@@ -129,9 +137,11 @@ async function start() {
   error.value = ''
   busy.value = true
   try {
-    const payload = isPlugin.value
-      ? await api.buildPlugin({ requirement: content, name: name.value.trim(), title: title.value.trim(), source: source.value })
-      : await api.buildSkill({ requirement: content, name: name.value.trim(), title: title.value.trim() })
+    const payload = isConnector.value
+      ? await api.buildConnector({ requirement: content, name: name.value.trim(), title: title.value.trim() })
+      : isPlugin.value
+        ? await api.buildPlugin({ requirement: content, name: name.value.trim(), title: title.value.trim(), source: source.value })
+        : await api.buildSkill({ requirement: content, name: name.value.trim(), title: title.value.trim() })
     sessionId.value = payload.session_id
     selected.value = payload.name
     step.value = 'progress'
@@ -182,10 +192,10 @@ function finish() {
     <div class="overlay build-overlay" @click.self="!running && emit('close')">
     <div class="modal build-modal">
       <div class="modal-head">
-        <span class="build-head-icon"><Icon :name="isPlugin ? 'puzzle' : 'sparkles'" :size="18" /></span>
+        <span class="build-head-icon"><Icon :name="isPackage ? 'puzzle' : 'sparkles'" :size="18" /></span>
         <div style="flex: 1; min-width: 0">
-          <h3>{{ isPlugin ? t('builder.aiPlugin') : t('builder.aiSkill') }}</h3>
-          <span class="tiny faint">{{ isPlugin ? t('builder.tipPlugin') : t('builder.tipSkill') }}</span>
+          <h3>{{ buildTitle }}</h3>
+          <span class="tiny faint">{{ buildTip }}</span>
         </div>
         <button class="icon-btn" :title="t('builder.close')" @click="emit('close')"><Icon name="close" :size="15" /></button>
       </div>
@@ -203,7 +213,8 @@ function finish() {
             <span v-for="item in fenceItems" :key="item"><Icon name="check" :size="12" /> {{ item }}</span>
           </div>
           <div v-if="info" class="fence-path mono">
-            <span v-if="!isPlugin"><Icon name="folder" :size="12" /> {{ info.skills_dir }}</span>
+            <span v-if="!isPackage"><Icon name="folder" :size="12" /> {{ info.skills_dir }}</span>
+            <span v-else-if="isConnector"><Icon name="key" :size="12" /> {{ t('builder.localConnectorDir', {}, '本地连接器目录') }}</span>
             <span v-else><Icon name="puzzle" :size="12" /> {{ sourceList.find((item) => item.id === source)?.path }}</span>
           </div>
         </div>
@@ -236,7 +247,7 @@ function finish() {
         <div class="form-grid">
           <div>
             <label class="label">{{ isPlugin ? t('builder.name') : t('builder.name') }}</label>
-            <input v-model="name" class="field mono" :placeholder="isPlugin ? 'my-plugin' : 'my-skill'" />
+            <input v-model="name" class="field mono" :placeholder="isConnector ? 'my-connector' : isPlugin ? 'my-plugin' : 'my-skill'" />
             <span class="tiny faint">{{ t('builder.nameHint') }}</span>
           </div>
           <div>
@@ -251,7 +262,7 @@ function finish() {
             v-model="requirement"
             class="textarea build-requirement"
             rows="8"
-            :placeholder="isPlugin ? t('builder.requirementPluginPlaceholder') : t('builder.requirementSkillPlaceholder')"
+            :placeholder="isPackage ? t('builder.requirementPluginPlaceholder') : t('builder.requirementSkillPlaceholder')"
           />
         </div>
         <div v-if="error" class="build-error"><Icon name="alert" :size="13" /> {{ error }}</div>
@@ -312,7 +323,7 @@ function finish() {
           <button class="btn primary" :disabled="busy" @click="start">
             <span v-if="busy" class="spinner" style="width: 13px; height: 13px" />
             <Icon v-else name="sparkles" :size="14" />
-            {{ busy ? t('builder.starting') : isPlugin ? t('builder.startPlugin') : t('builder.startSkill') }}
+            {{ busy ? t('builder.starting') : isPackage ? t('builder.startPlugin') : t('builder.startSkill') }}
           </button>
         </template>
         <template v-else>

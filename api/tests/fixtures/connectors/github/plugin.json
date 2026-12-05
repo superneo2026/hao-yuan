@@ -1,0 +1,49 @@
+{
+  "name": "github",
+  "title": "GitHub 仓库",
+  "version": "1.0.0",
+  "kind": "connector",
+  "description": "连接 GitHub 仓库：列出仓库、读写文件、创建 Pull Request 与发行版。凭据仅保存在本地。",
+  "author": "HaoYuan",
+  "default_enabled": false,
+  "backend": "plugin.py",
+  "connector": {
+    "category": "code",
+    "scope": "official",
+    "author": "HaoYuan",
+    "homepage": "https://github.com",
+    "auth": {
+      "modes": ["token"],
+      "default": "token",
+      "fields": [
+        {
+          "key": "token",
+          "label": "Fine-grained personal access token",
+          "secret": true,
+          "required": true,
+          "type": "password",
+          "placeholder": "github_pat_...",
+          "help": "仅保存在本机 api/data/connectors，不会上传。"
+        },
+        {
+          "key": "api_base",
+          "label": "API 地址",
+          "secret": false,
+          "required": false,
+          "default": "https://api.github.com"
+        }
+      ]
+    },
+    "capabilities": ["repo.list", "file.read", "file.write", "pr.create", "release.create"],
+    "tools": ["github.repo.list", "github.file.read", "github.file.write", "github.pr.create", "github.release.create"]
+  },
+  "contributes": {"tools": 5},
+  "marketplace": {
+    "category": "code",
+    "tags": ["GitHub", "仓库", "代码托管", "官方连接器"],
+    "icon": "git",
+    "featured": true
+  },
+  "api_version": 1,
+  "permissions": ["tools"]
+}

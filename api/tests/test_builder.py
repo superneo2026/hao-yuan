@@ -7,7 +7,7 @@ import uuid
 
 
 def _builder_module():
-    return sys.modules.get("haoyuan_plugin_builder")
+    return sys.modules.get("extensions.builders")
 
 
 def _wait(client, session_id, timeout=8.0):

@@ -93,6 +93,14 @@ export const state = reactive({
   orchestrations: [],
   auth: { checked: false, enabled: false, configured: false, active: false, authenticated: false, username: '', maxFailures: 5, lockSeconds: 300, recoveryEmail: '', hasRecoveryEmail: false, emailConfigured: false, recoveryAvailable: false, loading: false },
   market: { loading: false, online: false, error: '', centerUrl: '', plugins: [] },
+  connectors: {
+    loading: false,
+    error: '',
+    items: [],
+    categories: [],
+    custom: [],
+    market: { loading: false, online: false, error: '', centerUrl: '', items: [] }
+  },
   pluginNav: [],
   pluginFocus: false,
   remote: {
@@ -1342,6 +1350,20 @@ export async function deleteSkill(name) {
   toast(t('toast.skillDeleted'), 'good')
 }
 
+export async function uploadSkill(file) {
+  const data = await api.uploadSkill(file)
+  await loadSkills()
+  toast(t('skills.uploaded', {}, '技能已上传'), 'good')
+  return data
+}
+
+export async function toggleSkill(name, enabled) {
+  const data = await api.toggleSkill(name, enabled)
+  await loadSkills()
+  toast(t('skills.toggled', {}, '技能状态已更新'), 'info')
+  return data
+}
+
 export async function loadPlugins() {
   state.plugins = await api.plugins()
   await loadPluginContributions()
@@ -1551,6 +1573,124 @@ export async function uninstallPluginByName(name, purgeData = false) {
   await checkAuth()
   await loadRemoteManagement()
   toast(t('plugins.uninstalled'), 'info')
+  return data
+}
+
+export async function loadConnectors(params = {}) {
+  state.connectors.loading = true
+  state.connectors.error = ''
+  try {
+    const data = await api.connectors(params)
+    state.connectors.items = data.items || []
+    state.connectors.categories = data.categories || []
+  } catch (error) {
+    state.connectors.error = error.message
+    state.connectors.items = []
+    state.connectors.categories = []
+  }
+  try {
+    state.connectors.custom = await api.connectorsCustom()
+  } catch {
+    state.connectors.custom = []
+  } finally {
+    state.connectors.loading = false
+  }
+  return state.connectors
+}
+
+export async function connectConnector(name, values, mode = '') {
+  const data = await api.connectConnector(name, values, mode)
+  await loadConnectors()
+  toast(data.message || t('connectors.connected', {}, '连接器已连接'), 'good', 6000)
+  return data
+}
+
+export async function testConnector(name) {
+  const data = await api.testConnector(name)
+  toast(data?.message || t('connectors.testOk', {}, '连接成功'), 'good', 6000)
+  return data
+}
+
+export async function toggleConnector(name, enabled) {
+  const data = await api.toggleConnector(name, enabled)
+  await loadConnectors()
+  toast(data.message || t('connectors.toggled', {}, '连接器状态已更新'), 'good')
+  return data
+}
+
+export async function disconnectConnector(name) {
+  const data = await api.disconnectConnector(name)
+  await loadConnectors()
+  toast(data.message || t('connectors.disconnected', {}, '连接器已断开'), 'info')
+  return data
+}
+
+export async function saveCustomConnector(body) {
+  const data = await api.saveCustomConnector(body)
+  await loadConnectors()
+  toast(data.message || t('connectors.customSaved', {}, '自定义连接器已保存'), 'good')
+  return data
+}
+
+export async function deleteCustomConnector(name) {
+  await api.deleteCustomConnector(name)
+  await loadConnectors()
+  toast(t('connectors.customDeleted', {}, '自定义连接器已删除'), 'info')
+}
+
+export async function testCustomConnector(name) {
+  const data = await api.testCustomConnector(name)
+  toast(t('connectors.testOk', {}, '连接成功'), 'good')
+  return data
+}
+
+export async function loadConnectorMarket(center = '') {
+  const target = (center || localStorage.getItem('hy.pluginCenterUrl') || '').trim()
+  state.connectors.market.loading = true
+  try {
+    const data = await api.connectorMarket(target)
+    state.connectors.market = {
+      loading: false,
+      online: !!data.online,
+      error: data.error || '',
+      centerUrl: data.center_url || center,
+      items: data.connectors || []
+    }
+  } catch (error) {
+    state.connectors.market = {
+      loading: false,
+      online: false,
+      error: error.message,
+      centerUrl: center,
+      items: []
+    }
+  }
+  return state.connectors.market
+}
+
+export async function installConnectorUpdate(info) {
+  const data = await api.installConnectorUpdate({
+    name: info.name,
+    center_url: state.connectors.market.centerUrl || '',
+    sha256: info.sha256 || '',
+    version: info.version || ''
+  })
+  await Promise.all([loadConnectors(), loadConnectorMarket(state.connectors.market.centerUrl)])
+  toast(data.message || t('connectors.updateDone', {}, '连接器已更新'), 'good', 6000)
+  return data
+}
+
+export async function rollbackConnector(name) {
+  const data = await api.rollbackConnector(name)
+  await Promise.all([loadConnectors(), loadConnectorMarket(state.connectors.market.centerUrl)])
+  toast(data.message || t('connectors.rollbackDone', {}, '已回滚到内置版本'), 'info')
+  return data
+}
+
+export async function uninstallConnector(name) {
+  const data = await api.uninstallConnector(name)
+  await Promise.all([loadConnectors(), loadConnectorMarket(state.connectors.market.centerUrl)])
+  toast(data.message || t('connectors.uninstalled', {}, '连接器已删除'), 'info')
   return data
 }
 

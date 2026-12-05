@@ -35,7 +35,7 @@ from extensions.common import fail, ok
 router = APIRouter(prefix=prefix, tags=["marketplace"])
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-CORE_PLUGINS = {"coding", "plans", "orchestrator", "supervisor", "builder"}
+CORE_PLUGINS = {"coding", "plans", "orchestrator", "supervisor"}
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".mypy_cache", "dist", "build"}
 SKIP_SUFFIXES = {".pyc", ".pyo", ".swp", ".tmp", ".pem", ".key", ".p12", ".pfx"}
 SKIP_NAMES = {".env", ".env.local", ".env.production", ".env.development", "id_rsa", "id_ed25519"}

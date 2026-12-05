@@ -24,6 +24,7 @@ from typing import Any
 DEFAULT_REPO = "neo163/hao-yuan"
 DEFAULT_BRANCH = "master"
 DEFAULT_GITEE = "https://gitee.com"
+DEFAULT_GITHUB_REPO = "superneo2026/hao-yuan"
 UPDATE_LOCK = threading.Lock()
 
 
@@ -43,16 +44,53 @@ def gitee_base() -> str:
     return _env("HAOYUAN_UPDATE_GITEE", DEFAULT_GITEE).rstrip("/")
 
 
+def github_repo_slug() -> str:
+    return _env("HAOYUAN_UPDATE_GITHUB_REPO", DEFAULT_GITHUB_REPO)
+
+
 def repo_url() -> str:
     return _env("HAOYUAN_UPDATE_GIT_URL", f"{gitee_base()}/{repo_slug()}.git")
 
 
+def github_repo_url() -> str:
+    return f"https://github.com/{github_repo_slug()}.git"
+
+
+def raw_package_urls() -> list[str]:
+    urls = [
+        f"{gitee_base()}/{repo_slug()}/raw/{branch_name()}/package.json",
+        f"https://raw.githubusercontent.com/{github_repo_slug()}/{branch_name()}/package.json",
+    ]
+    custom = _env("HAOYUAN_UPDATE_PACKAGE_URL")
+    if custom:
+        urls.insert(0, custom)
+    return list(dict.fromkeys(urls))
+
+
 def raw_package_url() -> str:
-    return f"{gitee_base()}/{repo_slug()}/raw/{branch_name()}/package.json"
+    return raw_package_urls()[0]
+
+
+def github_archive_url() -> str:
+    return f"https://codeload.github.com/{github_repo_slug()}/zip/refs/heads/{branch_name()}"
+
+
+def gitee_archive_url() -> str:
+    return f"{gitee_base()}/{repo_slug()}/repository/archive/{branch_name()}.zip"
+
+
+def archive_urls() -> list[str]:
+    urls: list[str] = []
+    custom = _env("HAOYUAN_UPDATE_ARCHIVE_URL")
+    if custom:
+        urls.append(custom)
+    urls.append(github_archive_url())
+    urls.append(gitee_archive_url())
+    return list(dict.fromkeys(urls))
 
 
 def archive_url() -> str:
-    return f"{gitee_base()}/{repo_slug()}/repository/archive/{branch_name()}.zip"
+    return archive_urls()[0]
 
 
 def current_root() -> Path:
@@ -130,25 +168,32 @@ def _local_commit(root: Path) -> str:
 
 
 def _remote_commit() -> str:
-    result = _run(
-        ["git", "ls-remote", repo_url(), f"refs/heads/{branch_name()}"],
-        timeout=45,
-    )
-    if result["ok"]:
-        line = result["out"].splitlines()[0] if result["out"] else ""
-        return line.split()[0] if line else ""
+    for url in (repo_url(), github_repo_url()):
+        result = _run(
+            ["git", "ls-remote", url, f"refs/heads/{branch_name()}"],
+            timeout=45,
+        )
+        if result["ok"] and result["out"]:
+            line = result["out"].splitlines()[0]
+            commit = line.split()[0] if line else ""
+            if commit:
+                return commit
     return ""
 
 
 def _remote_version_http() -> str:
-    try:
-        url = raw_package_url() + f"?t={int(time.time())}"
-        req = urllib.request.Request(url, headers={"User-Agent": "HaoYuan-Updater"})
-        with urllib.request.urlopen(req, timeout=20) as response:
-            data = json.loads(response.read().decode("utf-8", errors="replace"))
-            return str(data.get("version") or "").strip()
-    except Exception:  # noqa: BLE001
-        return ""
+    for base in raw_package_urls():
+        try:
+            url = base + f"?t={int(time.time())}"
+            req = urllib.request.Request(url, headers={"User-Agent": "HaoYuan-Updater"})
+            with urllib.request.urlopen(req, timeout=20) as response:
+                data = json.loads(response.read().decode("utf-8", errors="replace"))
+            version = str(data.get("version") or "").strip()
+            if version:
+                return version
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
 
 
 def _remote_version_git(root: Path) -> str:
@@ -272,6 +317,9 @@ def _http_download(url: str, target: Path, data_dir: Path) -> None:
     _append_log(data_dir, f"下载 {url}")
     req = urllib.request.Request(url, headers={"User-Agent": "HaoYuan-Updater"})
     with urllib.request.urlopen(req, timeout=120) as response, target.open("wb") as handle:
+        content_type = str(response.headers.get("Content-Type") or "").lower()
+        if "text/html" in content_type:
+            raise RuntimeError("下载源返回 HTML 页面而不是 zip（可能需要登录或触发了反爬）")
         total = int(response.headers.get("Content-Length") or 0)
         done = 0
         while True:
@@ -282,6 +330,38 @@ def _http_download(url: str, target: Path, data_dir: Path) -> None:
             done += len(chunk)
             if total:
                 _write_state(data_dir, {"progress": min(95, int(done * 100 / total))})
+
+
+def _valid_archive(path: Path) -> bool:
+    try:
+        if not path.is_file() or path.stat().st_size < 22:
+            return False
+        if not zipfile.is_zipfile(path):
+            return False
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.replace("\\", "/").endswith("api/haoyuan_engine.py"):
+                    return True
+    except (OSError, zipfile.BadZipFile):
+        return False
+    return False
+
+
+def _download_archive_sources(data_dir: Path) -> Path:
+    archive = data_dir / "updates" / "hao-yuan-master.zip"
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
+    for url in archive_urls():
+        try:
+            _http_download(url, archive, data_dir)
+            if _valid_archive(archive):
+                _append_log(data_dir, f"更新包校验通过: {url}")
+                return archive
+            errors.append(f"{url}: 返回内容不是有效 zip")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{url}: {type(exc).__name__}: {exc}")
+        _append_log(data_dir, f"下载源失败，尝试下一个: {url}")
+    raise RuntimeError("更新包下载失败: " + " | ".join(errors))
 
 
 def _npm_build(web_dir: Path, data_dir: Path) -> None:
@@ -469,13 +549,14 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
             staging = data_dir / "updates" / f"engine-{check['latest']['version'] or int(time.time())}"
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
-            archive = data_dir / "updates" / "hao-yuan-master.zip"
-            archive.parent.mkdir(parents=True, exist_ok=True)
             _write_state(data_dir, {"progress": 10})
-            _http_download(archive_url(), archive, data_dir)
+            archive = _download_archive_sources(data_dir)
             _write_state(data_dir, {"progress": 35})
             _append_log(data_dir, "解压更新包")
-            extracted = _extract_archive(archive, staging)
+            try:
+                extracted = _extract_archive(archive, staging)
+            except zipfile.BadZipFile as exc:
+                raise RuntimeError("更新包不是有效的 zip（下载源异常，请稍后重试）") from exc
             new_api = extracted / "api"
             new_web = extracted / "web"
             if not (new_api / "haoyuan_engine.py").is_file():

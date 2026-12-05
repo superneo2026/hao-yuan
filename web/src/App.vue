@@ -77,11 +77,12 @@ const baseNavItems = [
     labelKey: 'nav.capability',
     icon: 'layers',
     children: [
-      { path: '/ide', labelKey: 'ide.title', icon: 'code' },
-      { path: '/orchestrator', labelKey: 'nav.orchestrator', icon: 'network' },
       { path: '/skills', labelKey: 'nav.skills', icon: 'sparkles' },
       { path: '/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
-      { path: '/plugins/center', labelKey: 'plugins.tabMarket', icon: 'cloud' }
+      { path: '/plugins/center', labelKey: 'plugins.tabMarket', icon: 'cloud' },
+      { path: '/connectors', labelKey: 'connectors.title', icon: 'key' },
+      { path: '/orchestrator', labelKey: 'nav.orchestrator', icon: 'network' },
+      { path: '/ide', labelKey: 'ide.title', icon: 'code' }
     ]
   },
   {
@@ -115,7 +116,7 @@ const navItems = computed(() => {
 })
 
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
-const capabilityGroupActive = computed(() => ['ide', 'orchestrator', 'skills', 'plugins', 'plugin-center', 'plugin-app'].includes(route.name) || route.path.startsWith('/plugin/'))
+const capabilityGroupActive = computed(() => ['ide', 'orchestrator', 'skills', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/'))
 const opsGroupActive = computed(() => ['console', 'usage', 'remote', 'remote-system'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus)
 const remoteReady = computed(() => state.remote.enabled)
@@ -292,7 +293,7 @@ onBeforeUnmount(() => {
                   @click="state.mobileNavOpen = false"
                 >
                   <Icon :name="child.icon" :size="14" class="icon" />
-                  <span>{{ child.labelKey ? t(child.labelKey) : child.label }}</span>
+                  <span>{{ child.labelKey ? t(child.labelKey, {}, child.label || child.labelKey) : child.label }}</span>
                 </router-link>
                 <template v-if="item.key === 'ops' && remoteReady">
                   <button

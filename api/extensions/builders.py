@@ -32,6 +32,7 @@ from configs.configs import (
     BUILDER_MAX_FILE_BYTES,
     BUILDER_REQUIREMENT_MAX_CHARS,
     GITIGNORE_PLUGINS_DIR,
+    LOCAL_CONNECTORS_DIR,
     PLUGINS_DIR,
     PLUGIN_DIRS,
     prefix,
@@ -172,6 +173,22 @@ def _skill_prompt(name: str, title: str, requirement: str) -> str:
     )
 
 
+def _connector_prompt(name: str, title: str, requirement: str) -> str:
+    return (
+        "【AI 连接器构建任务】\n"
+        f"目标连接器名称（plugin.json 的 name 必须一致）：{name}\n"
+        f"连接器标题：{title or name}\n"
+        "目标目录：当前工作区（本地连接器目录）\n\n"
+        f"用户需求：\n{requirement}\n\n"
+        "交付要求：\n"
+        f"1. plugin.json 必须包含 kind=\"connector\"，name 严格等于 {name}，并保留 connector 段。\n"
+        "2. connector.auth.fields 声明所需凭据；secret=true 的字段只写入本地保险库，不要写进代码。\n"
+        "3. plugin.py 通过 register(ctx) 用 ctx.register_tool 注册工具；禁止硬编码密钥、禁止 shell/网络直连其他目录。\n"
+        "4. 默认关闭（default_enabled=false），启用前需要人工复核。\n"
+        "5. 完成后用一句话说明连接器能做什么、需要哪些凭据。\n"
+    )
+
+
 def _plugin_prompt(name: str, title: str, requirement: str, source: str) -> str:
     where = "仓库插件目录（api/plugins，会提交到 Git）" if source == "tracked" else "本地插件目录（api/gitignore_plugins，不提交到 Git）"
     return (
@@ -300,6 +317,58 @@ async def _finalize(harness: Any, session: dict[str, Any]) -> tuple[bool, list[s
         if skill.source != "ai":
             return False, ["技能未落入 AI 技能目录"]
         return True, notes + [f"技能 {target} 已就绪"]
+    if build_type == "connector":
+        root = Path(LOCAL_CONNECTORS_DIR)
+        if not _within(workspace, root) or workspace.parent.resolve() != root.resolve():
+            return False, ["构建工作区不在本地连接器目录内"]
+        if not workspace.is_dir():
+            return False, ["构建工作区不存在"]
+        _prune_unsafe(workspace, notes)
+        manifest_path = workspace / "plugin.json"
+        if not manifest_path.is_file():
+            return False, ["AI 未生成 plugin.json，请回滚后重试"]
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return False, [f"plugin.json 无法解析: {exc}"]
+        if not isinstance(manifest, dict):
+            return False, ["plugin.json 必须是对象"]
+        if str(manifest.get("kind") or "") != "connector":
+            return False, ["AI 生成的清单必须声明 kind=connector"]
+        if str(manifest.get("name") or "") != target:
+            return False, [f"plugin.json 的 name 必须等于 {target}"]
+        if not isinstance(manifest.get("connector"), dict):
+            return False, ["connector 段缺失"]
+        files = [p for p in workspace.rglob("*") if p.is_file()]
+        if len(files) > BUILDER_MAX_FILES:
+            return False, [f"连接器文件数量超过上限 {BUILDER_MAX_FILES}"]
+        for path in files:
+            try:
+                if path.stat().st_size > BUILDER_MAX_FILE_BYTES:
+                    return False, [f"文件过大: {path.relative_to(workspace)}"]
+            except OSError:
+                continue
+        manifest["ai_generated"] = True
+        manifest["default_enabled"] = False
+        manifest["build_session"] = str(session.get("id") or "")
+        manifest.setdefault("version", "0.1.0")
+        manifest.setdefault("author", "HaoYuan AI")
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _normalise_permissions(workspace, notes)
+        try:
+            existing = harness.plugins.manifests.get(target)
+            if existing is not None:
+                refreshed = dict(manifest)
+                refreshed["name"] = target
+                refreshed["_dir"] = str(workspace)
+                refreshed["_source"] = existing.get("_source") or "connector"
+                harness.plugins.manifests[target] = refreshed
+                harness.plugins.sources[target] = refreshed["_source"]
+            harness.plugins.discover()
+        except Exception as exc:
+            return False, [f"连接器发现失败: {exc}"]
+        return True, notes + [f"连接器 {target} 已生成（默认关闭，需人工复核后启用）"]
+
     root = _plugin_root(str(meta.get("source") or "gitignored"))
     if not _within(workspace, root) or workspace.parent.resolve() != root.resolve():
         return False, ["构建工作区不在指定的插件目录内"]
@@ -488,6 +557,90 @@ async def build_plugin(body: PluginBuildBody):
     )
 
 
+@router.post("/builders/connectors")
+async def build_connector(body: PluginBuildBody):
+    from core.harness import get_harness
+
+    try:
+        requirement = _validate_requirement(body.requirement)
+        name = _clean_name(body.name, "ai-connector")
+        title = (body.title or "").strip()[:120] or name
+        root = Path(LOCAL_CONNECTORS_DIR)
+        if (root / name).exists():
+            return fail(f"连接器 {name} 已存在，请换一个名称", 409)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    root.mkdir(parents=True, exist_ok=True)
+    workspace = root / name
+    if workspace.exists():
+        return fail(f"目标目录已存在：{workspace}", 409)
+    workspace.mkdir(parents=True, exist_ok=False)
+    harness = await get_harness()
+    session = await _create_session(
+        harness,
+        build_type="connector",
+        target=name,
+        title=f"AI 连接器 · {title}",
+        workspace=workspace,
+        source="local",
+    )
+    manifest = {
+        "name": name,
+        "title": title,
+        "version": "0.1.0",
+        "kind": "connector",
+        "description": f"AI 生成连接器：{requirement[:120]}",
+        "author": "HaoYuan AI",
+        "requires": [],
+        "default_enabled": False,
+        "backend": "plugin.py",
+        "ai_generated": True,
+        "build_session": session["id"],
+        "connector": {
+            "category": "other",
+            "scope": "local",
+            "auth": {
+                "modes": ["token"],
+                "default": "token",
+                "fields": [
+                    {"key": "token", "label": "Token", "secret": True, "required": True}
+                ],
+            },
+            "capabilities": [],
+            "tools": [],
+        },
+        "permissions": ["tools"],
+        "contributes": {"tools": 0},
+    }
+    (workspace / "plugin.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    (workspace / "plugin.py").write_text(
+        "from __future__ import annotations\n\n\ndef register(ctx) -> None:\n    \"\"\"由 AI Builder 生成；在此用 ctx.register_tool 注册连接器能力。\"\"\"\n    pass\n",
+        encoding="utf-8",
+    )
+    (workspace / "README.md").write_text(
+        f"# {title}\n\n> 由 AI Builder 生成，默认关闭。启用前请复核源码与凭据范围。\n\n## 需求\n\n{requirement}\n",
+        encoding="utf-8",
+    )
+    try:
+        harness.plugins.discover()
+    except Exception:
+        pass
+    await _kickoff(harness, session, _connector_prompt(name, title, requirement))
+    return ok(
+        {
+            "session_id": session["id"],
+            "type": "connector",
+            "name": name,
+            "title": title,
+            "workspace": str(workspace),
+            "source": "local",
+        },
+        "AI 连接器构建已启动",
+    )
+
+
 def _snapshot_steps(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     grouped: dict[int, list[dict[str, Any]]] = {}
     for row in rows:
@@ -586,8 +739,11 @@ async def build_revert(body: RevertBody):
     return ok({"messages": messages[:50]}, "历史回滚完成")
 
 
-def register(ctx) -> None:
-    ctx.register_agent(
+def setup(harness) -> None:
+    """Register the AI builder as a built-in engine capability (not a plugin)."""
+    if getattr(harness, "_builder_ready", False):
+        return
+    harness.agents.register(
         AgentSpec(
             name="builder",
             title="HaoYuan AI Builder",
@@ -598,19 +754,18 @@ def register(ctx) -> None:
             kind="general",
         )
     )
-    ctx.add_router(router)
 
     async def on_session_finished(session_id: str) -> None:
         try:
-            session = await ctx.harness.storage.get_session(session_id)
+            session = await harness.storage.get_session(session_id)
             if not session:
                 return
             meta = _meta(session)
-            if meta.get("builder") not in ("skill", "plugin"):
+            if meta.get("builder") not in ("skill", "plugin", "connector"):
                 return
-            ok_result, messages = await _finalize(ctx.harness, session)
-            ctx.harness.refresh_catalogs()
-            await ctx.harness.events.emit(
+            ok_result, messages = await _finalize(harness, session)
+            harness.refresh_catalogs()
+            await harness.events.emit(
                 session_id,
                 "builder.finalized",
                 {
@@ -623,4 +778,5 @@ def register(ctx) -> None:
         except Exception:
             return
 
-    ctx.on("session.finished", on_session_finished)
+    harness.plugin_hooks.setdefault("session.finished", []).append(on_session_finished)
+    harness._builder_ready = True

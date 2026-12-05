@@ -1,0 +1,49 @@
+{
+  "name": "gitee",
+  "title": "Gitee 仓库",
+  "version": "1.0.0",
+  "kind": "connector",
+  "description": "连接 Gitee 仓库：列出仓库、读写文件、创建发行版。凭据仅保存在本地。",
+  "author": "HaoYuan",
+  "default_enabled": false,
+  "backend": "plugin.py",
+  "connector": {
+    "category": "code",
+    "scope": "official",
+    "author": "HaoYuan",
+    "homepage": "https://gitee.com",
+    "auth": {
+      "modes": ["token"],
+      "default": "token",
+      "fields": [
+        {
+          "key": "token",
+          "label": "私人令牌",
+          "secret": true,
+          "required": true,
+          "type": "password",
+          "placeholder": "Gitee 设置 → 私人令牌",
+          "help": "仅保存在本机 api/data/connectors，不会上传。"
+        },
+        {
+          "key": "api_base",
+          "label": "API 地址",
+          "secret": false,
+          "required": false,
+          "default": "https://gitee.com/api/v5"
+        }
+      ]
+    },
+    "capabilities": ["repo.list", "file.read", "file.write", "release.create"],
+    "tools": ["gitee.repo.list", "gitee.file.read", "gitee.file.write", "gitee.release.create"]
+  },
+  "contributes": {"tools": 4},
+  "marketplace": {
+    "category": "code",
+    "tags": ["Gitee", "仓库", "代码托管", "官方连接器"],
+    "icon": "git",
+    "featured": true
+  },
+  "api_version": 1,
+  "permissions": ["tools"]
+}

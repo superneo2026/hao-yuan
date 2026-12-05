@@ -1,0 +1,13 @@
+{
+  "name": "connector-hub",
+  "title": "连接器工具入口",
+  "version": "1.0.0",
+  "description": "向智能体暴露自定义连接器的统一调用入口。",
+  "author": "HaoYuan",
+  "default_enabled": true,
+  "always_load": true,
+  "backend": "plugin.py",
+  "contributes": {"tools": 4},
+  "api_version": 1,
+  "permissions": ["tools"]
+}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -31,6 +32,7 @@ class Skill:
     body: str = ""
     path: str = ""
     source: str = "core"
+    enabled: bool = True
 
     def to_dict(self, include_body: bool = False) -> dict[str, Any]:
         data = {
@@ -41,6 +43,7 @@ class Skill:
             "triggers": self.triggers,
             "version": self.version,
             "source": self.source,
+            "enabled": self.enabled,
             "chars": len(self.body),
         }
         if include_body:
@@ -85,10 +88,37 @@ def _parse(path: Path, source: str) -> Skill:
 
 
 class SkillLibrary:
-    def __init__(self, skills_dir: Path):
+    def __init__(self, skills_dir: Path, state_path: Path | None = None):
         self._dirs: list[tuple[Path, str]] = [(Path(skills_dir), "core")]
         self._skills: dict[str, Skill] = {}
         self._loaded = False
+        self._state_path = Path(state_path) if state_path else None
+        self._disabled: set[str] = self._read_disabled()
+
+    def _read_disabled(self) -> set[str]:
+        if self._state_path is None:
+            return set()
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        if not isinstance(data, dict):
+            return set()
+        return {str(name) for name in (data.get("disabled") or []) if isinstance(name, str)}
+
+    def _write_disabled(self) -> None:
+        if self._state_path is None:
+            return
+        try:
+            self._state_path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self._state_path.with_name(f".{self._state_path.name}.tmp")
+            temp.write_text(
+                json.dumps({"disabled": sorted(self._disabled)}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temp, self._state_path)
+        except OSError:
+            pass
 
     def add_dir(self, directory: str | Path, source: str) -> None:
         item = (Path(directory), source)
@@ -112,6 +142,7 @@ class SkillLibrary:
                     skill = _parse(path, source)
                 except OSError:
                     continue
+                skill.enabled = skill.name not in self._disabled
                 self._skills[skill.name] = skill
         self._loaded = True
         return list(self._skills.values())
@@ -127,6 +158,33 @@ class SkillLibrary:
     def get(self, name: str) -> Skill | None:
         self._ensure()
         return self._skills.get(name)
+
+    def set_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
+        self._ensure()
+        skill = self._skills.get(name)
+        if skill is None:
+            raise ValueError("skill not found")
+        if enabled:
+            self._disabled.discard(name)
+        else:
+            self._disabled.add(name)
+        skill.enabled = bool(enabled)
+        self._write_disabled()
+        return skill.to_dict()
+
+    def find_by_path(self, path: str | Path) -> Skill | None:
+        self._ensure()
+        try:
+            target = Path(path).resolve()
+        except OSError:
+            return None
+        for skill in self._skills.values():
+            try:
+                if Path(skill.path).resolve() == target:
+                    return skill
+            except OSError:
+                continue
+        return None
 
     def _dir_for(self, source: str = "") -> Path:
         if source:
@@ -184,6 +242,8 @@ class SkillLibrary:
             os.remove(skill.path)
         except OSError:
             return False
+        self._disabled.discard(name)
+        self._write_disabled()
         self._loaded = False
         return True
 
@@ -240,9 +300,13 @@ class SkillLibrary:
     def match(self, kind: str, text: str, selected: list[str] | None = None, limit: int = 3) -> tuple[list[Skill], str]:
         self._ensure()
         if selected:
-            picked = [self._skills[name] for name in selected if name in self._skills]
+            picked = [
+                self._skills[name]
+                for name in selected
+                if name in self._skills and self._skills[name].enabled
+            ]
             return picked, "user selected"
-        skills = list(self._skills.values())
+        skills = [skill for skill in self._skills.values() if skill.enabled]
         if not skills:
             return [], "no skills"
         lowered = (text or "").lower()
