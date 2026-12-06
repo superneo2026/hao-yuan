@@ -942,9 +942,88 @@ def web_scaffold(ctx: ToolContext, args: dict[str, Any]) -> str:
     )
 
 
+_DEPLOY_SKIP = {".git", "node_modules", "dist", "build", "__pycache__", ".venv", "venv", "env1", ".haoyuan"}
+
+
+def _deploy_audit(base: Path) -> list[str]:
+    """Advisory checks for FastAPI static-hosting projects.
+
+    Catches the three defects that silently break an otherwise polished site:
+    a SPA without a deep-link fallback, a wildcard-CORS + credentials pairing
+    browsers reject, and a missing robots/sitemap. Only runs when a FastAPI
+    entry that mounts StaticFiles is present, so plain HTML deliverables are
+    unaffected.
+    """
+    if not base.exists():
+        return []
+    root_dir = base if base.is_dir() else base.parent
+    candidates: list[Path] = []
+    if base.is_file():
+        if base.suffix == ".py":
+            candidates.append(base)
+    else:
+        for dirpath, dirs, files in os.walk(root_dir):
+            dirs[:] = [d for d in dirs if d not in _DEPLOY_SKIP and not d.startswith(".")]
+            depth = len(Path(dirpath).relative_to(root_dir).parts)
+            if depth > 3:
+                dirs[:] = []
+                continue
+            for name in files:
+                if name.endswith(".py"):
+                    candidates.append(Path(dirpath) / name)
+            if len(candidates) > 400:
+                break
+    entries: list[Path] = []
+    for path in candidates:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "FastAPI(" in text and "StaticFiles" in text:
+            entries.append(path)
+    if not entries:
+        return []
+    lines: list[str] = []
+    for entry in entries[:4]:
+        try:
+            text = entry.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel = os.path.relpath(entry, root_dir)
+        static_html = bool(re.search(r"StaticFiles\([^)]*html\s*=\s*True", text, re.S))
+        has_fallback = ("index.html" in text) and any(
+            key in text
+            for key in ("SPAStaticFiles", "FileResponse", "HTTPException", "get_response")
+        )
+        wildcard = bool(re.search(r"allow_origins\s*=\s*\[\s*[\"']\*\s*[\"']\s*\]", text))
+        credentials = "allow_credentials=True" in text.replace(" ", "")
+        if static_html and not has_fallback:
+            lines.append(
+                f"- {rel}: StaticFiles(html=True) has no SPA fallback; deep client routes will 404. "
+                "Add an index.html fallback for non-asset paths."
+            )
+        if wildcard and credentials:
+            lines.append(
+                f"- {rel}: allow_origins=['*'] with allow_credentials=True is rejected by browsers; "
+                "use explicit origins or drop credentials."
+            )
+    for candidate_dir in ("dist", "public", "web/dist", "web/public"):
+        directory = root_dir / candidate_dir
+        if directory.is_dir():
+            if not (directory / "robots.txt").exists():
+                lines.append(f"- {candidate_dir}: missing robots.txt")
+            if not (directory / "sitemap.xml").exists():
+                lines.append(f"- {candidate_dir}: missing sitemap.xml")
+            break
+    if not lines:
+        lines.append("- FastAPI static hosting looks conformant (SPA fallback / CORS / robots+sitemap).")
+    return lines
+
+
 def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
     workspace = _workspace(ctx)
     base = workspace.resolve((args.get("path") or ".").strip() or ".")
+    deploy_lines = _deploy_audit(base)
     skip = {".git", "node_modules", "dist", "build", "__pycache__", ".venv", "venv"}
     html_files, css_files = [], []
     if base.is_file():
@@ -965,7 +1044,10 @@ def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
     html_files = sorted(html_files)[:80]
     css_files = sorted(css_files)[:40]
     if not html_files:
-        return f"[web_audit] no HTML files found under {base}"
+        header = f"[web_audit] no HTML files found under {base}"
+        if deploy_lines:
+            return header + "\ndeploy checks (FastAPI static hosting):\n" + "\n".join(deploy_lines)
+        return header
     stray_files = []
     if base.is_dir():
         deliverable_exts = (".html", ".htm", ".css", ".js", ".json", ".md", ".svg", ".png",
@@ -1072,6 +1154,10 @@ def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
         lines += [f"  {index}. {item}" for index, item in enumerate(issues[:24])]
     else:
         lines.append("no structural design issues found.")
+    if deploy_lines:
+        lines.append("")
+        lines.append("deploy checks (FastAPI static hosting):")
+        lines += deploy_lines
     reference_path = str(args.get("reference") or "").strip()
     if reference_path:
         try:

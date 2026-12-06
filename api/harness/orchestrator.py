@@ -81,6 +81,9 @@ class PortAllocator:
 async def decompose(harness, goal: str, provider: str, model: str) -> tuple[list[dict[str, Any]], str]:
     prompt = (
         "Break the goal below into 2-6 independent engineering tasks for parallel AI workers. "
+        "If the deliverable is a multi-page site or multi-section document, let each task own distinct "
+        "files/sections and add one integration/verification task that merges, builds and checks the result; "
+        "never let two tasks write the same file. "
         "Return ONLY a JSON array. Each item: {\"id\":\"t1\",\"role\":\"backend|frontend|test|docs\","
         "\"title\":\"...\",\"instruction\":\"self-contained instruction with acceptance criteria\","
         "\"depends_on\":[\"t0\"]}. Keep dependencies minimal.\n\nGoal:\n" + goal
@@ -159,6 +162,7 @@ Decision rules:
 - Choose "multi" ONLY when the work has clearly separable parts that genuinely benefit from parallel specialists (for example backend + frontend + tests, or research + writing + review).
 - For "multi", choose the minimum number of tasks that adds real parallelism (normally 2-4, hard maximum {max_tasks}). Each task must be self-contained, non-overlapping, and include acceptance criteria. Keep dependencies minimal.
 - Never create two tasks that research the same sources or produce the same artifact. Consolidate research into one task.
+- For a multi-page site or multi-section document, split independent pages/sections into parallel tasks that each own distinct files, and make exactly one task responsible for integration (merge, build, HTTP checks, per-section screenshots). No two tasks may write the same file.
 - Only the task that actually produces the final artifact should mention its output path. Research/reviewer tasks must return findings or a review as text and must not be assigned the final deliverable file.
 - If the work is mostly sequential, tightly coupled, or coordination overhead would make it slower than one agent, choose "single".
 - Never invent unrelated work. If unsure, choose "single".

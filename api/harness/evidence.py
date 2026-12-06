@@ -357,6 +357,35 @@ def doc_consistency(path: str, baseline_dir: str = "") -> str:
         else:
             notes.append(f"baseline not found: {baseline_dir}")
 
+    # Generic credibility guard: flag unsourced numeric / competitor / capability claims.
+    competitor_names = (
+        "OpenCode", "Open Code", "Claude", "Claude Code", "Codex", "Hermes",
+        "DeepSeek", "ZCode", "Wodebuddy", "Cursor", "Copilot",
+    )
+    cited = bool(
+        re.search(r"来源|出处|source|measured|实测|官方|benchmark|复现|per our test", text, re.I)
+    )
+    competitor_hits = [
+        name for name in competitor_names if re.search(re.escape(name), text, re.I)
+    ]
+    money_values = re.findall(r"\$\s?\d+(?:\.\d+)?", text)
+    percent_values = re.findall(r"\d+(?:\.\d+)?\s?%", text)
+    latency_values = re.findall(r"\d+(?:\.\d+)?\s?(?:ms|s)\b", text)
+    if competitor_hits and (money_values or percent_values or latency_values) and not cited:
+        notes.append(
+            "Competitor benchmark numbers found ("
+            + ", ".join(sorted(set(competitor_hits))[:6])
+            + ") without a cited source; label them as measured with a stated method or remove the fabricated precision."
+        )
+    mechanism = re.search(
+        r"language switch|语言切换|lang=|\bi18n\b|locale|localStorage", html, re.I
+    )
+    if re.search(r"\d+\s*(?:种|门)?\s*语言|多语言|国际化", text) and not mechanism:
+        notes.append(
+            "The page claims multi-language support but no language-switch / i18n mechanism was detected; "
+            "either implement the switcher or soften the claim."
+        )
+
     lines = [f"[doc_consistency] {plan.name}"]
     lines.append("detected:")
     lines.append(f"- all_female={all_female}")

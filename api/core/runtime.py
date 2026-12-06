@@ -2106,6 +2106,7 @@ class AgentRuntime:
                                     run_id, "error", error=reason, step_count=state["total_steps"]
                                 )
                                 await self.events.flush()
+                                await self._reconcile_plan(session, "error")
                                 await self.storage.update_session(session_id, status="error", error=reason[:500])
                                 return state
                             if not state["web_audit_nudged"]:
@@ -2129,6 +2130,7 @@ class AgentRuntime:
                             await self.emit(session_id, "done", {"summary": summary, "text": summary}, run_id)
                             await self.emit(session_id, "session.status", {"status": "done"}, run_id)
                             await self.events.flush()
+                            await self._reconcile_plan(session, "done")
                             await self.storage.update_session(session_id, status="done", error="")
                             return state
                         guard_text = (
@@ -2272,8 +2274,57 @@ class AgentRuntime:
         await self.emit(session_id, "done", {"summary": "turn complete", "text": state["final_text"]}, run_id)
         await self.emit(session_id, "session.status", {"status": "done"}, run_id)
         await self.events.flush()
+        await self._reconcile_plan(session, "done")
         await self.storage.update_session(session_id, status="done", error="")
         return state
+
+    async def _reconcile_plan(self, session: dict[str, Any], status: str) -> None:
+        """Close dangling plan steps when a run reaches a terminal state.
+
+        Agents frequently finish the work without flipping the last plan steps
+        to ``done`` (or crash mid-step). A ``done`` session must never show
+        ``pending``/``doing`` steps, and an ``error``/partial session must never
+        show a step stuck in ``doing``. This keeps the visible plan consistent
+        with the real outcome instead of leaving a misleading checklist.
+        """
+        try:
+            plan = json.loads(session.get("plan") or "{}")
+        except (ValueError, TypeError):
+            return
+        if not isinstance(plan, dict):
+            return
+        steps = plan.get("steps") or []
+        if not steps:
+            return
+        changed = False
+        for step in steps:
+            current = str(step.get("s") or "pending")
+            if status == "done":
+                if current in ("pending", "doing"):
+                    step["s"] = "done"
+                    note = str(step.get("note") or "").strip()
+                    step["note"] = (note + " | " if note else "") + "auto-closed on completion"
+                    changed = True
+            else:
+                if current == "doing":
+                    step["s"] = "failed"
+                    changed = True
+                elif current == "pending":
+                    step["s"] = "skipped"
+                    changed = True
+        if not changed:
+            return
+        plan["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        encoded = json.dumps(plan, ensure_ascii=False)
+        session["plan"] = encoded
+        try:
+            await self.storage.update_session(session.get("id") or "", plan=encoded)
+        except Exception:
+            return
+        try:
+            await self.emit(session.get("id") or "", "plan.updated", plan)
+        except Exception:
+            pass
 
     async def _finalize_partial(
         self,
@@ -2348,12 +2399,14 @@ class AgentRuntime:
             )
             await self.emit(session_id, "session.status", {"status": "done"}, run_id)
             await self.events.flush()
+            await self._reconcile_plan(session, "done")
             await self.storage.update_session(session_id, status="done", error="")
         else:
             await self.emit(
                 session_id, "task.summary", {"status": "error", "text": summary}, run_id
             )
             await self.emit(session_id, "error", {"message": summary}, run_id)
+            await self._reconcile_plan(session, "error")
             await self.storage.update_session(session_id, status="error", error=summary[:500])
             await self.storage.finish_run(
                 run_id, "error", error=summary, step_count=state["total_steps"]

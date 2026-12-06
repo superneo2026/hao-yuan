@@ -4,7 +4,7 @@ title: High-Quality Web Delivery
 description: Build polished, responsive HTML deliverables with a coherent design system, faithfully following any reference page.
 kinds: dev
 triggers: 网页,页面,站点,文档,可视化,大屏,落地页,设计系统,响应式,html,css,参考,格式,样式,仿照,模板
-version: 1.1.0
+version: 1.2.0
 ---
 
 ## Reference first (mandatory when a reference exists)
