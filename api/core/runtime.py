@@ -2296,11 +2296,17 @@ class AgentRuntime:
         steps = plan.get("steps") or []
         if not steps:
             return
+        known = {"pending", "doing", "done", "failed", "skipped"}
         changed = False
         for step in steps:
-            current = str(step.get("s") or "pending")
+            current = str(step.get("s") or "pending").strip()
             if status == "done":
-                if current in ("pending", "doing"):
+                if current in ("pending", "doing") or current not in known:
+                    if current and current not in known:
+                        # A description ended up in the status field; preserve it
+                        # as a note so the closed step still carries its context.
+                        note = str(step.get("note") or "").strip()
+                        step["note"] = (current + (" | " + note if note else "")).strip()
                     step["s"] = "done"
                     note = str(step.get("note") or "").strip()
                     step["note"] = (note + " | " if note else "") + "auto-closed on completion"
@@ -2309,7 +2315,7 @@ class AgentRuntime:
                 if current == "doing":
                     step["s"] = "failed"
                     changed = True
-                elif current == "pending":
+                elif current == "pending" or current not in known:
                     step["s"] = "skipped"
                     changed = True
         if not changed:

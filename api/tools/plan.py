@@ -12,6 +12,9 @@ from core.contracts import ToolContext, ToolSpec
 from harness.sandbox import SafeWorkspace
 
 
+_STATUSES = {"pending", "doing", "done", "failed", "skipped"}
+
+
 def _emit(ctx: ToolContext, event: str, payload: dict[str, Any]) -> None:
     try:
         events = ctx.runtime.events
@@ -43,11 +46,18 @@ async def plan_task(ctx: ToolContext, args: dict[str, Any]) -> str:
         if isinstance(item, str):
             steps.append({"t": item, "s": "pending", "note": ""})
         elif isinstance(item, dict):
+            status = str(item.get("s") or item.get("status") or "pending").strip()
+            note = str(item.get("note") or "").strip()
+            if status not in _STATUSES:
+                # The model sometimes puts a description in the status field;
+                # keep that text as a note instead of storing an invalid status.
+                note = (status + (" | " + note if note else "")).strip() if status else note
+                status = "pending"
             steps.append(
                 {
                     "t": str(item.get("t") or item.get("text") or item.get("title") or f"Step {index}"),
-                    "s": str(item.get("s") or item.get("status") or "pending"),
-                    "note": str(item.get("note") or ""),
+                    "s": status,
+                    "note": note,
                 }
             )
     plan = {"title": str(args.get("title") or "Execution plan"), "steps": steps, "updated_at": datetime.now().isoformat(timespec="seconds")}
@@ -62,8 +72,10 @@ async def update_plan(ctx: ToolContext, args: dict[str, Any]) -> str:
     plan = _current_plan(ctx)
     steps = plan.get("steps") or []
     index = int(args.get("index") or args.get("step") or 0)
-    status = str(args.get("status") or args.get("s") or "done")
+    status = str(args.get("status") or args.get("s") or "done").strip()
     note = str(args.get("note") or "")
+    if status not in _STATUSES:
+        return f"Invalid status {status!r}; use one of pending/doing/done/failed/skipped."
     if index < 1 or index > len(steps):
         return f"Invalid step index {index}; plan has {len(steps)} steps."
     steps[index - 1]["s"] = status

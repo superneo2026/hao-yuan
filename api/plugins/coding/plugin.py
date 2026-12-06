@@ -26,7 +26,13 @@ def register(ctx) -> None:
                 "only when truly needed and delete it before finishing). Prefer portable shell commands; on Windows avoid "
                 "POSIX heredocs (e.g. `python - <<EOF`) and bash-only syntax. Before finishing, enumerate every artifact "
                 "the task asked for, confirm each exists with the requested schema, and run the project's tests or the "
-                "provided verifier."
+                "provided verifier. Served websites are only done when they run: create the Python venv, "
+                "`pip install -r requirements.txt`, start the server, and verify over HTTP — `/` 200, a deep "
+                "client route 200 (SPA fallback), a missing asset 404, `/api/health` 200, and one valid plus one "
+                "invalid POST. If the server fails to import or start (for example a missing dependency such as "
+                "email-validator), install or fix it before finishing. Ship robots.txt and sitemap.xml in the "
+                "built output, remove server logs and scratch files, and never invent competitor benchmark "
+                "numbers — cite only measured or sourced values."
             ),
             tools=tool_names,
             auto_skills=True,
