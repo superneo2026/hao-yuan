@@ -32,8 +32,6 @@ let termHeightSaveTimer = 0
 let teamsTimer = 0
 
 const session = computed(() => state.session)
-const planSteps = computed(() => state.plan?.steps || [])
-const hasTeams = computed(() => state.sessionTeams.length > 0)
 const currentTitle = computed(() => (session.value ? sessionTitle(session.value) : t('session.workbenchTitle')))
 const tabsRef = ref(null)
 const tabs = computed(() =>
@@ -197,14 +195,6 @@ function toggleRight() {
   setRightOpen(!rightOpen.value)
 }
 
-watch(
-  () => state.sessionTeams.length,
-  (count, previous) => {
-    if (count <= (previous || 0)) return
-    if (window.innerWidth > 960 && !rightOpen.value) setRightOpen(true)
-  }
-)
-
 function setTerminalOpen(open) {
   termOpen.value = open
   localStorage.setItem(TERMINAL_OPEN_KEY, open ? '1' : '0')
@@ -230,30 +220,11 @@ function onTerminalShortcut(event) {
   }
 }
 
-watch(
-  () => [state.currentId, planSteps.value.length],
-  ([id, count], previous) => {
-    if (!id || !count) return
-    const [previousId, previousCount] = previous || []
-    const switched = id !== previousId
-    if (!switched && previousCount) return
-    const busy = ['running', 'queued', 'waiting_input'].includes(session.value?.status)
-    const active = planSteps.value.some((step) => step.s === 'doing' || step.s === 'pending')
-    if (active && (previousCount === 0 || (switched && busy)) && !hasTeams.value) {
-      if (!rightOpen.value) setRightOpen(true)
-    }
-  }
-)
-
 onMounted(() => {
   loadSessionTeams(state.currentId)
   teamsTimer = window.setInterval(refreshTeamsIfRunning, 3000)
-  if (!rightOpen.value && window.innerWidth > 960 && (hasTeams.value || planSteps.value.some((step) => step.s === 'doing' || step.s === 'pending'))) {
-    setRightOpen(true)
-  } else {
-    state.rightPanelOpen = rightOpen.value
-    if (rightOpen.value) loadRightPanelData()
-  }
+  state.rightPanelOpen = rightOpen.value
+  if (rightOpen.value) loadRightPanelData()
   window.addEventListener('mousedown', onTabMenuGlobalMouseDown)
   window.addEventListener('keydown', onTabMenuEscape)
   window.addEventListener('keydown', onTerminalShortcut)

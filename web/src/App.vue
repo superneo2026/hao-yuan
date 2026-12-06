@@ -78,7 +78,6 @@ const baseNavItems = [
     children: [
       { path: '/skills', labelKey: 'nav.skills', icon: 'sparkles' },
       { path: '/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
-      { path: '/plugins/center', labelKey: 'plugins.tabMarket', icon: 'cloud' },
       { path: '/connectors', labelKey: 'connectors.title', icon: 'key' },
       { path: '/ide', labelKey: 'ide.title', icon: 'code' }
     ]
