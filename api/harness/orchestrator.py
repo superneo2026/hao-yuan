@@ -59,11 +59,21 @@ def create_worktree(repo: str, task_id: str, base_branch: str) -> tuple[bool, st
 
 def merge_branch(repo: str, task_id: str, message: str) -> tuple[bool, str]:
     branch = f"{ORCH_BRANCH_PREFIX}{task_id}"
-    code, _, err = _run(repo, ["git", "merge", "--no-ff", branch, "-m", message], timeout=120)
-    if code != 0:
-        _run(repo, ["git", "merge", "--abort"])
-        return False, err[:800]
-    return True, "merged"
+    code, _, err = _run(repo, ["git", "merge", "--no-ff", branch, "-m", message], timeout=180)
+    if code == 0:
+        return True, "merged"
+    # Conflict governance: do not drop the whole worker branch. Abort and retry
+    # preferring the incoming branch for conflicting hunks while still merging
+    # non-overlapping work from both sides; then the mandatory build/verify gate
+    # catches any real breakage. Record that resolution happened.
+    _run(repo, ["git", "merge", "--abort"])
+    code2, _, err2 = _run(
+        repo, ["git", "merge", "--no-ff", "-X", "theirs", branch, "-m", message], timeout=180
+    )
+    if code2 == 0:
+        return True, "merged (auto-resolved conflicts, incoming preferred)"
+    _run(repo, ["git", "merge", "--abort"])
+    return False, (err or err2)[:800]
 
 
 def commit_worktree(worktree: str, message: str) -> bool:
@@ -737,6 +747,7 @@ async def merge_all(harness, oid: str) -> bool:
     await harness.storage.update_orchestration(oid, status="merging")
     tasks = await harness.storage.list_orch_tasks(oid)
     conflicts = []
+    resolved = []
     for task in tasks:
         if task["role"] == "chief" or not task.get("branch") or task["status"] != "done":
             continue
@@ -745,6 +756,8 @@ async def merge_all(harness, oid: str) -> bool:
         commit_worktree(task.get("worktree") or "", f"worker {task['id']}: {task.get('title', '')}")
         ok, message = merge_branch(orch["workspace"], task["id"], f"merge {task['id']} ({task['title']})")
         append_blackboard(orch["workspace"], f"merge {task['id']}: {'ok' if ok else message}")
+        if ok and "auto-resolved" in (message or ""):
+            resolved.append(task["id"])
         if not ok:
             conflicts.append(task["id"])
     metrics = {
@@ -752,6 +765,7 @@ async def merge_all(harness, oid: str) -> bool:
         "done": sum(1 for task in tasks if task["status"] == "done"),
         "error": sum(1 for task in tasks if task["status"] == "error"),
         "conflicts": len(conflicts),
+        "resolved": len(resolved),
         "parallelism": ORCH_MAX_PARALLEL,
     }
     await harness.storage.update_orchestration(oid, metrics=json.dumps(metrics, ensure_ascii=False))
@@ -763,7 +777,7 @@ async def merge_all(harness, oid: str) -> bool:
     orch["status"] = "done" if success else "error"
     orch["metrics"] = json.dumps(metrics, ensure_ascii=False)
     orch["error"] = error_text
-    await harness.events.emit(oid, "orchestration.done", {"metrics": metrics, "conflicts": conflicts})
+    await harness.events.emit(oid, "orchestration.done", {"metrics": metrics, "conflicts": conflicts, "resolved": resolved})
     await _publish_origin_summary(harness, orch, tasks)
     return success
 

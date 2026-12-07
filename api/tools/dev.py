@@ -679,6 +679,70 @@ def _shell_popen_kwargs() -> dict[str, Any]:
     return {"start_new_session": True, "preexec_fn": _apply_child_limits}
 
 
+def _is_peer_escape(resolved: Path, root: Path) -> bool:
+    """True when a path resolves outside root but into a peer/ancestor work tree.
+
+    File tools already raise via SafeWorkspace, but shell commands only get their
+    cwd set and could cd/cp into sibling directories (observed: an agent copied a
+    peer evaluation site). We block only the peer/ancestor tree (siblings of the
+    workspace and of its parent), not /usr, /tmp or the project repo, so normal
+    builds keep working.
+    """
+    try:
+        if resolved == root or root in resolved.parents:
+            return False
+    except Exception:
+        return False
+    guards = []
+    parent = root.parent
+    for candidate in (parent, parent.parent):
+        try:
+            if candidate and str(candidate) not in ("/", ""):
+                guards.append(candidate)
+        except Exception:
+            continue
+    for guard in guards:
+        if resolved == guard or guard in resolved.parents:
+            return True
+    return False
+
+
+def _guard_shell_escape(command: str, root: Path) -> None:
+    """Reject shell commands that touch peer/ancestor directories outside the
+    session workspace. Disable with HAOYUAN_SHELL_SIBLING_GUARD=0."""
+    if os.getenv("HAOYUAN_SHELL_SIBLING_GUARD", "1").strip() in {"0", "false", "False", "no", "off"}:
+        return
+    try:
+        root = Path(root).resolve()
+    except Exception:
+        return
+    candidates: list[str] = []
+    for raw in re.split(r"[\s;|&()<>`]+", command or ""):
+        token = raw.strip().strip("'\"")
+        if not token or token.startswith("-"):
+            continue
+        if token.startswith("/") or ".." in token or token.startswith("~"):
+            candidates.append(token)
+    candidates.extend(re.findall(r"(?<![\w./-])(/[^\s;|&()<>`'\"]+)", command or ""))
+    candidates.extend(re.findall(r"(?:\.\./)+[^\s;|&()<>`'\"]+", command or ""))
+    seen: set[str] = set()
+    for token in candidates:
+        if token in seen:
+            continue
+        seen.add(token)
+        try:
+            path = Path(token).expanduser()
+            resolved = path.resolve() if path.is_absolute() else (root / path).resolve()
+        except Exception:
+            continue
+        if _is_peer_escape(resolved, root):
+            raise ValueError(
+                "blocked by workspace policy: path resolves outside the session workspace "
+                f"into a peer directory ({token}). Stay inside your own workspace; never read "
+                "or copy sibling/peer artifacts."
+            )
+
+
 def run_shell(ctx: ToolContext, args: dict[str, Any]) -> str:
     command = args.get("command", "")
     if not command.strip():
@@ -686,6 +750,7 @@ def run_shell(ctx: ToolContext, args: dict[str, Any]) -> str:
     if _is_blocked_command(command):
         raise ValueError("command blocked by safety policy: catastrophic pattern detected")
     workspace = _workspace(ctx)
+    _guard_shell_escape(command, workspace.root)
     workdir = str(args.get("workdir") or args.get("cwd") or "").strip()
     cwd = str(workspace.resolve(workdir)) if workdir else str(workspace.root)
     env = os.environ.copy()
@@ -1227,6 +1292,39 @@ def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
             issues.append("shared CSS should define :root design tokens")
         if shared_refs and max(shared_refs.values()) < len(html_files):
             issues.append("not every page references the same shared CSS")
+    required = args.get("required") or []
+    if isinstance(required, str):
+        required = [item for item in required.split(",") if item.strip()]
+    if required:
+        scan_root = base if base.is_dir() else base.parent
+        blob_parts: list[str] = []
+        scanned = 0
+        content_exts = (".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".ts", ".vue",
+                        ".jsx", ".tsx", ".json")
+        for scan_dir, dirs, files in os.walk(scan_root):
+            dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
+            for name in files:
+                if not name.lower().endswith(content_exts):
+                    continue
+                full = os.path.join(scan_dir, name)
+                try:
+                    if os.path.getsize(full) > 2_000_000:
+                        continue
+                    with open(full, "r", encoding="utf-8", errors="ignore") as handle:
+                        blob_parts.append(handle.read())
+                except OSError:
+                    continue
+                scanned += 1
+            if scanned >= 400:
+                break
+        haystack = "\n".join(blob_parts).lower()
+        required_issues: list[str] = []
+        for group in required:
+            alternatives = [alt.strip().lower() for alt in str(group).split("/") if alt.strip()]
+            if alternatives and not any(alt in haystack for alt in alternatives):
+                required_issues.append(f"missing required content section: {group}")
+        issues = required_issues + issues
+
     score = max(0, 100 - 6 * len(issues) - 2 * sum(len(page["issues"]) for page in pages))
     grade = "A (ship)" if score >= 85 else ("B (fix first)" if score >= 65 else "C (rework)")
     lines = [
@@ -1605,9 +1703,10 @@ def tool_specs(source: str = "coding") -> list[ToolSpec]:
             "path": {"type": "string"},
             "overwrite": {"type": "boolean"},
         }, risk="medium", side_effect="write", confirm=True, readonly=False, source=source),
-        _spec("web_audit", "Static audit for multi-page HTML deliverables (responsive, links, a11y, consistency). Pass reference to also measure fidelity against a reference page.", {
+        _spec("web_audit", "Static audit for multi-page HTML deliverables (responsive, links, a11y, consistency). Pass reference to also measure fidelity against a reference page. Pass required to verify that required content sections exist (synonym groups, e.g. ['价格/pricing/plan']).", {
             "path": {"type": "string"},
             "reference": {"type": "string"},
+            "required": {"type": "array", "items": {"type": "string"}},
         }, readonly=True, source=source),
         _spec("reference_digest", "Extract the design system, structure, components and behaviors from a reference HTML/CSS/source file so a new deliverable can faithfully mirror it. Call this before building anything that says 'reference this page/file/style'.", {
             "path": {"type": "string"},

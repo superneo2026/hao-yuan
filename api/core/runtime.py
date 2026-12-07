@@ -259,6 +259,13 @@ _DEBUG_TEXT_RE = re.compile(r"修复|调试|报错|失败|排查|\bbug\b|\berror
 
 _DOC_TARGET_EXTS = (".html", ".htm", ".md")
 
+_WEB_LANDING_HINTS = ("官网", "主站", "官方", "品牌", "landing", "official", "marketing", "落地页", "网站")
+
+
+def _looks_like_web_landing(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(hint in lowered for hint in _WEB_LANDING_HINTS)
+
 
 def wants_document_workflow(text: str, write_required: bool, kind: str, output_targets: list[str]) -> bool:
     """True for plan/report/page deliverables, false for code changes.
@@ -1935,7 +1942,10 @@ class AgentRuntime:
                         await self.events.flush()
                         await self.storage.update_session(session_id, status="error", error=reason[:500])
                         return state
-                if state["output_targets"] and not state["web_audit_nudged"]:
+                if (
+                    (state["output_targets"] or _looks_like_web_landing(state.get("user_text") or ""))
+                    and not state["web_audit_nudged"]
+                ):
                     advisory = self._web_audit_advisory(session, state)
                     if advisory:
                         state["web_audit_nudged"] = True
@@ -2778,16 +2788,32 @@ class AgentRuntime:
         if state.get("web_audit_nudged"):
             return []
         threshold = max(0, int(DELIVERY_WEB_AUDIT_MIN_SCORE))
-        if threshold <= 0 or not (state.get("output_targets") or []):
+        if threshold <= 0:
             return []
         text = str(state.get("user_text") or "").lower()
         refs = [str(item).lower() for item in state.get("reference_paths") or []]
         web_intent = (
-            any(hint in text for hint in ("html", "网页", "页面", "web", "报告", "report"))
+            any(hint in text for hint in (
+                "html", "网页", "页面", "web", "报告", "report", "网站", "主站", "官网",
+                "前端", "frontend", "vue", "landing", "official", "落地页",
+            ))
             or any(item.endswith((".html", ".htm")) for item in refs)
         )
         if not web_intent:
             return []
+        # Official/landing sites must cover the sections a visitor expects; a
+        # missing pricing/download/contact block is a completeness defect the
+        # structural audit alone never catches.
+        marketing_intent = any(hint in text for hint in (
+            "官网", "主站", "官方", "品牌", "landing", "official", "marketing", "落地页", "首页", "网站",
+        ))
+        required_sections = [
+            "产品/能力/功能/product/feature",
+            "价格/定价/pricing/plan/套餐",
+            "下载/download",
+            "关于/about",
+            "联系/contact/email/邮箱",
+        ] if marketing_intent else []
         try:
             from tools import dev as dev_tools
         except Exception:
@@ -2796,7 +2822,33 @@ class AgentRuntime:
         ctx = ToolContext(runtime=self, session=session, workspace=workspace)
         seen: set[str] = set()
         issues: list[str] = []
-        for target in state.get("output_targets") or []:
+        targets = list(state.get("output_targets") or [])
+        if not targets and workspace:
+            # "Build a site in this workspace" carries no absolute output path, so
+            # output_targets stays empty and the delivery audit never runs. Fall
+            # back to the workspace so completeness/build still gets checked.
+            try:
+                if Path(workspace).is_dir():
+                    targets = [str(Path(workspace))]
+            except Exception:
+                targets = []
+        # Served-site delivery gate: a project with package.json but no deployed
+        # entry point is not actually done — nudge build + deploy once.
+        if workspace:
+            try:
+                ws = Path(workspace)
+                dirs = [ws] + [d for d in ws.glob("*") if d.is_dir()]
+                has_pkg = any((d / "package.json").is_file() for d in dirs)
+                root_index = (ws / "index.html").is_file()
+                dist_index = bool(list(ws.glob("*/dist/index.html"))) or (ws / "dist" / "index.html").is_file()
+                if has_pkg and not root_index and not dist_index:
+                    issues.append(
+                        "served-site not deployed: a project exists but no index.html at the deploy root; "
+                        "run the build and copy dist/* to the root before finishing."
+                    )
+            except Exception:
+                pass
+        for target in targets:
             docs = deliverable_check.main_document(deliverable_check.deliverable_files(target))
             for path in docs:
                 if not str(path).lower().endswith(deliverable_check.HTML_EXTS):
@@ -2806,14 +2858,21 @@ class AgentRuntime:
                     continue
                 seen.add(key)
                 try:
-                    report = dev_tools.web_audit(ctx, {"path": path})
+                    report = dev_tools.web_audit(
+                        ctx,
+                        {"path": path, "required": required_sections} if required_sections else {"path": path},
+                    )
                 except Exception:
                     continue
                 match = re.search(r"score:\s*(\d+)\s*/\s*100", report)
                 if not match:
                     continue
                 score = int(match.group(1))
-                if score >= threshold:
+                missing_sections = [
+                    line.strip() for line in report.splitlines()
+                    if "missing required content section" in line
+                ]
+                if score >= threshold and not missing_sections:
                     continue
                 fixes: list[str] = []
                 in_fix = False
