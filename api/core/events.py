@@ -5,6 +5,7 @@ import json
 from typing import Any, Awaitable, Callable
 
 from configs.configs import EVENT_FLUSH_INTERVAL, WS_SEND_QUEUE_MAX, WS_SEND_TIMEOUT
+from core.redact import redact_value
 from core.storage import Storage, now
 
 TOKEN_EVENTS = ("delta", "reasoning")
@@ -123,7 +124,7 @@ class EventBus:
         payload: dict[str, Any] | None = None,
         run_id: str = "",
     ) -> None:
-        payload = payload or {}
+        payload = redact_value(payload or {})
         ts = now()
         self._live_seq += 1
         frame = json.dumps(

@@ -10,6 +10,7 @@ from typing import Any
 import aiosqlite
 
 from core.pricing import estimate_cost
+from core.redact import redact_text, redact_value
 
 
 def now() -> str:
@@ -462,8 +463,12 @@ class Storage:
     ) -> dict[str, Any]:
         mid = message_id or new_id("m")
         ts = now()
+        content = redact_text(content) if isinstance(content, str) else content
+        reasoning = redact_text(reasoning) if isinstance(reasoning, str) else reasoning
         if tool_args is not None and not isinstance(tool_args, str):
-            tool_args = json.dumps(tool_args, ensure_ascii=False)
+            tool_args = json.dumps(redact_value(tool_args), ensure_ascii=False)
+        elif isinstance(tool_args, str):
+            tool_args = redact_text(tool_args)
         await self._write(
             "INSERT INTO messages(id, session_id, run_id, role, content, reasoning, tool_call_id, tool_name,"
             " tool_args, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",

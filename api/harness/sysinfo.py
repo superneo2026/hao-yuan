@@ -36,6 +36,44 @@ def wants_host_info(text: str) -> bool:
     return bool(_HOST_RE.search(value))
 
 
+# Questions that ask about the live state of *this* machine: whether something is
+# installed / running / listening, or the condition of the host itself. These
+# must never be treated as casual chit-chat, because answering them requires
+# inspecting the host (shell) rather than chatting. Kept deliberately separate
+# from ``_INFO_SUBJECT_RE`` in the router: that broad regex also matches general
+# knowledge subjects like "依赖"/"版本" that are legitimately chat answerable.
+_PROBE_HINTS = (
+    "服务器", "主机", "本机", "机器上", "这台机器", "本服务器",
+    "进程", "端口", "服务状态", "系统状态", "运行状态", "负载",
+    "是否安装", "是否已安装", "有没有安装", "有没有装", "装没装", "装了吗",
+    "安装了没有", "安装了吗", "在运行吗", "运行着吗", "正在运行", "后台运行",
+    "启动了没有", "启动了吗", "监听", "占用",
+    "hermes", "systemd", "systemctl", "daemon", "ps aux", "which ",
+)
+_PROBE_RE = re.compile(
+    r"\b(?:is|are|does|do)\b[^\n]{0,40}\b(?:installed|running|listening|enabled|present)\b"
+    r"|\binstalled\b|\bwhich\s+[a-z0-9_.-]+\b",
+    re.I,
+)
+
+
+def wants_host_probe(text: str) -> bool:
+    """True when the user is asking about live host state (installed/running/ports).
+
+    A "yes/no, is X on this server?" question looks short and keyword-poor, so the
+    router used to classify it as casual chat and hand it to the read-only general
+    assistant, which then told the user to run the commands themselves. This
+    predicate lets routing keep shell/file tools for such questions.
+    """
+    value = (text or "").strip()
+    if not value or len(value) > 300:
+        return False
+    lowered = value.lower()
+    if any(hint in lowered for hint in _PROBE_HINTS):
+        return True
+    return bool(_PROBE_RE.search(value))
+
+
 def human_bytes(value: int | float | None) -> str:
     if value is None:
         return ""

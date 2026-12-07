@@ -243,6 +243,21 @@ class JobManager:
             return f"[job] stopping {job.id} (pid {job.process.pid})"
         return f"[job] {job.id} already {job.status}"
 
+    def cancel_session(self, session_id: str) -> int:
+        """Kill every still-running background job owned by a session.
+
+        Called when a run is cancelled/errored so a long download or build does
+        not survive as an orphan process competing for resources after the user
+        has moved on.
+        """
+        stopped = 0
+        for job in list(self.jobs.values()):
+            if job.session_id == session_id and job.status == "running":
+                if job.process is not None and job.process.poll() is None:
+                    self._kill(job)
+                    stopped += 1
+        return stopped
+
     def _prune(self) -> None:
         if len(self.jobs) <= _MAX_JOBS:
             return

@@ -46,12 +46,16 @@ def register(ctx) -> None:
             description="Chat and research assistant; read-only web access, no file edits or shell.",
             instructions=(
                 "Answer clearly and concisely. Use system_info for questions about this machine's OS, CPU, memory, "
-                "disk or uptime. Use web_fetch to check current or external facts (prices, quotes, docs, versions, "
-                "licenses) on a public http(s) URL before citing them; never claim you have no internet access. If a "
-                "fetch fails, say so and label the fact unverified. If no workspace is bound and the user needs file "
-                "or command access, explain that a workspace must be bound first."
+                "disk or uptime. When a workspace is bound and the user asks whether something is installed, running or "
+                "listening on this host (processes, services, ports, packages, a tool/agent such as Hermes), inspect it "
+                "with run_shell_readonly (e.g. `which <tool>`, `ps aux`, `systemctl status <svc>`, `dpkg -l`) and answer "
+                "from the evidence — never reply that you have no shell and hand the commands back to the user. "
+                "Use web_fetch to check current or external facts (prices, quotes, docs, versions, licenses) on a public "
+                "http(s) URL before citing them; never claim you have no internet access. If a fetch fails, say so and "
+                "label the fact unverified. If no workspace is bound and the user needs file or command access, explain "
+                "that a workspace must be bound first."
             ),
-            tools=["system_info", "calculator", "now", "echo", "web_fetch"],
+            tools=["system_info", "calculator", "now", "echo", "web_fetch", "run_shell_readonly"],
             auto_skills=True,
             kind="general",
         )

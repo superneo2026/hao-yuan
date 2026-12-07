@@ -763,6 +763,98 @@ def run_shell(ctx: ToolContext, args: dict[str, Any]) -> str:
     return body
 
 
+# Strict allowlist for the read-only inspection shell (see run_shell_readonly).
+_READONLY_EXECUTABLES = frozenset({
+    "ls", "cat", "head", "tail", "wc", "nl", "file", "stat", "du", "df", "free",
+    "uptime", "uname", "hostname", "id", "whoami", "groups", "getent", "ps",
+    "pstree", "pgrep", "pidof", "ss", "netstat", "lsof", "mount", "lsblk", "blkid",
+    "which", "whereis", "type", "command", "printenv", "env", "date", "nproc",
+    "lscpu", "lsmod", "dpkg", "rpm", "apk", "snap", "pip", "pip3", "npm", "node",
+    "python", "python3", "git", "systemctl", "service", "journalctl", "dmesg",
+    "find", "tree", "sort", "uniq", "cut", "tr", "grep", "egrep", "fgrep", "jq",
+    "xxd", "md5sum", "sha256sum", "lsb_release", "hostnamectl", "resolvectl",
+    "dig", "nslookup", "host", "nvidia-smi", "docker", "kubectl", "java", "go",
+})
+_READONLY_DENY_TOKENS = frozenset({
+    "rm", "mv", "cp", "dd", "tee", "chmod", "chown", "chgrp", "ln", "mkdir",
+    "rmdir", "touch", "truncate", "install", "apt", "apt-get", "yum", "dnf",
+    "pacman", "add", "remove", "purge", "upgrade", "start", "stop", "restart",
+    "reload", "daemon-reload", "daemon-reexec", "enable", "disable", "mask",
+    "unmask", "kill", "killall", "pkill", "reboot", "shutdown", "poweroff",
+    "halt", "sudo", "su", "eval", "source", "exec", "xargs", "push", "pull",
+    "fetch", "commit", "reset", "clean", "checkout", "switch", "merge", "rebase",
+    "clone", "init", "config", "set", "unset", "run", "build", "rmi", "prune",
+    "apply", "delete", "edit", "create", "scale", "patch", "replace", "drain",
+    "cordon", "annotate", "system",
+})
+_READONLY_FORBIDDEN_CHARS = re.compile(r"[;&|<>`$\n\r\\]")
+_PKG_READONLY_FLAGS = {
+    "dpkg": {"-l", "--list", "-s", "--status", "-L", "--listfiles", "-S", "--search",
+             "--get-selections", "--version", "--print-architecture"},
+    "rpm": {"-q", "-qa", "--query", "-qi", "-ql", "-qc", "-qf", "--version", "-V"},
+    "apk": {"info", "list", "search", "policy", "version", "-v"},
+    "snap": {"list", "info", "version"},
+}
+_GIT_READONLY_SUBS = {"status", "log", "show", "diff", "branch", "rev-parse",
+                      "ls-files", "remote", "blame", "describe", "cat-file",
+                      "count-objects", "fsck", "help", "version"}
+_GIT_MUTATING_FLAGS = {"-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move",
+                       "--copy", "-f", "--force", "--hard"}
+_VERSION_ONLY_EXES = {"python", "python3", "node", "java", "go"}
+
+
+def _validate_readonly_command(command: str) -> None:
+    """Reject anything that could change state; only simple inspection commands pass."""
+    if not command.strip():
+        raise ValueError("command is empty")
+    if _READONLY_FORBIDDEN_CHARS.search(command):
+        raise ValueError(
+            "read-only shell accepts a single simple command only: shell operators "
+            "(; & | < > ` $ \\ newline) are not allowed. Use pgrep/grep/find directly."
+        )
+    import shlex
+
+    try:
+        tokens = shlex.split(command)
+    except ValueError as exc:
+        raise ValueError(f"cannot parse command: {exc}")
+    if not tokens:
+        raise ValueError("command is empty")
+    exe = os.path.basename(tokens[0]).lower()
+    if exe not in _READONLY_EXECUTABLES:
+        raise ValueError(f"'{exe}' is not allowed in the read-only shell")
+    rest = tokens[1:]
+    for tok in rest:
+        lowered = tok.lower()
+        base = os.path.basename(lowered) or lowered
+        if lowered in _READONLY_DENY_TOKENS or base in _READONLY_DENY_TOKENS:
+            raise ValueError(f"mutating token '{tok}' is not allowed in the read-only shell")
+        if lowered.startswith(("-exec", "-delete", "-ok", "-fprint")):
+            raise ValueError(f"'{tok}' is not allowed in the read-only shell")
+    if exe in _VERSION_ONLY_EXES and not any(
+        tok in {"-v", "--version", "-version", "version", "-h", "--help"} for tok in rest
+    ):
+        raise ValueError(f"'{exe}' in the read-only shell only supports --version/--help")
+    if exe in _PKG_READONLY_FLAGS:
+        allowed = _PKG_READONLY_FLAGS[exe]
+        for tok in rest:
+            if tok.startswith("-") and tok not in allowed:
+                raise ValueError(f"'{tok}' is not an allowed {exe} read-only flag")
+    if exe == "git":
+        sub = next((tok for tok in rest if not tok.startswith("-")), "")
+        if sub not in _GIT_READONLY_SUBS:
+            raise ValueError(f"git subcommand '{sub or '(none)'}' is not read-only")
+        if any(tok in _GIT_MUTATING_FLAGS for tok in rest):
+            raise ValueError("mutating git flag is not allowed in the read-only shell")
+
+
+def run_shell_readonly(ctx: ToolContext, args: dict[str, Any]) -> str:
+    """Run a strictly read-only inspection command (which/ps/ls/systemctl status...)."""
+    command = str(args.get("command") or "")
+    _validate_readonly_command(command)
+    return run_shell(ctx, {"command": command, "timeout": args.get("timeout")})
+
+
 def job_tool(ctx: ToolContext, args: dict[str, Any]) -> str:
     harness = getattr(getattr(ctx, "runtime", None), "harness", None)
     jobs = getattr(harness, "jobs", None)
@@ -1488,6 +1580,10 @@ def tool_specs(source: str = "coding") -> list[ToolSpec]:
             "workdir": {"type": "string", "description": "Optional working directory inside the workspace."},
             "background": {"type": "boolean", "description": "Run in the background and return a job id immediately. Use the job tool to read output or stop it."},
         }, ["command"], risk="high", side_effect="write", confirm=True, readonly=False, timeout_s=150, source=source),
+        _spec("run_shell_readonly", "Run a strictly read-only host inspection command, e.g. `which hermes`, `ls -la ~/.hermes`, `ps aux`, `systemctl status nginx`, `dpkg -l`. Use this to answer 'is X installed / running / listening?'. Shell operators (pipes, redirects, &&, ;) and any mutating command or flag are rejected; use run_shell when a change is actually required.", {
+            "command": {"type": "string", "description": "A single simple read-only command (no pipes/redirects/chaining)."},
+            "timeout": {"type": "number", "description": "Optional timeout in seconds (default 120)."},
+        }, ["command"], risk="low", side_effect="none", confirm=False, readonly=True, timeout_s=90, source=source),
         _spec("job", "Manage background shell jobs started with run_shell(background=true): list jobs, read the tail of a job log, or stop a job.", {
             "action": {"type": "string", "enum": ["list", "output", "stop"], "description": "list, output, or stop"},
             "job_id": {"type": "string", "description": "Job id returned by run_shell(background=true)."},
@@ -1572,6 +1668,7 @@ EXECUTORS = {
     "list_dir": list_dir,
     "project_scan": project_scan,
     "run_shell": run_shell,
+    "run_shell_readonly": run_shell_readonly,
     "job": job_tool,
     "git": git_tool,
     "delete_path": delete_path,

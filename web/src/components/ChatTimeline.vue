@@ -423,12 +423,13 @@ function timeLabel(value) {
               <div class="log-head user-head">
                 <span class="role-badge user">{{ t('chat.you') }}</span>
                 <span v-if="timeLabel(group.created_at)" class="log-time">{{ timeLabel(group.created_at) }}</span>
-                <span class="spacer" />
+              </div>
+              <div class="user-text">{{ group.content }}</div>
+              <div class="user-foot">
                 <button class="ghost-icon" :title="t('common.copy')" @click="copy(group.content, group.id)">
                   <Icon :name="copiedKey === group.id ? 'check' : 'copy'" :size="12" />
                 </button>
               </div>
-              <div class="user-text">{{ group.content }}</div>
             </div>
           </template>
 
@@ -600,6 +601,7 @@ function timeLabel(value) {
 .user-row .log-head .spacer { display: none; }
 .user-row .ghost-icon { opacity: .5; }
 .user-row:hover .ghost-icon { opacity: 1; }
+.user-foot { align-self: flex-end; display: flex; justify-content: flex-end; margin-top: -4px; }
 .user-text {
   align-self: flex-end;
   max-width: min(72%, 580px);

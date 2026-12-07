@@ -131,7 +131,12 @@ const resultTag = computed(() => {
   const name = toolName.value
   if (name === 'run_shell' || name === 'git') {
     const match = text.match(/\[exit\s+(-?\d+)\]/i)
-    if (match) return { kind: Number(match[1]) === 0 ? 'good' : 'bad', label: t('run.exit', { n: match[1] }) }
+    if (match) {
+      const code = Number(match[1])
+      if (code === 0) return { kind: 'good', label: t('run.exitOk') }
+      if (code === 28 || code === 124) return { kind: 'bad', label: t('run.exitTimeout', { n: code }) }
+      return { kind: 'bad', label: t('run.exitFailed', { n: code }) }
+    }
   }
   if (name === 'read_file' || name === 'read_range') {
     const match = text.match(/\((\d+)\s*lines?\)/i)

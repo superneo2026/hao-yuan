@@ -460,6 +460,10 @@ def is_casual_chat(text: str) -> bool:
         return True
     if is_data_query(value):
         return False
+    # "Is X installed / running on this server?" reads like a short, keyword-poor
+    # question, but it needs live host inspection. Never downgrade it to chat.
+    if sysinfo.wants_host_probe(value):
+        return False
     if len(value) > 80:
         return False
     if _PATH_RE.search(value) or _CODE_RE.search(value):
@@ -523,6 +527,18 @@ _MUTATION_INTENT_RE = re.compile(
     r"generate|build|deploy|install|configure|migrate|upgrade|change|adjust|replace|edit|patch|save|export)\b",
     re.I,
 )
+# "Is it installed/running?" question forms. The verb 安装/运行/启动 is a change
+# verb in an imperative ("帮我安装 X") but a plain inspection predicate here
+# ("有没有安装 X", "在运行吗"), so it must not flip the request to a write task.
+_INSTALL_PROBE_RE = re.compile(
+    r"(?:是否|有没有|有无|是不是)\s*(?:已经|已|有)?\s*(?:安装|装|部署|运行|启动|在跑|监听|开启)|"
+    r"装没装|装没装好|安装了?(?:吗|么|没有|没)|"
+    r"在(?:运行|跑|监听)(?:吗|么)|运行着(?:吗|么)|"
+    r"启动了?(?:吗|么|没有|没)|"
+    r"\b(?:is|are|does|do)\b[^\n]{0,40}\b(?:installed|running|enabled|listening|present)\b|"
+    r"\binstalled\b",
+    re.I,
+)
 # Read/understand/observe verbs and question shapes. These dominate a noun such
 # as "配置" (which can be an object being inspected, not an action).
 _READ_INTENT_RE = re.compile(
@@ -560,10 +576,11 @@ def is_information_request(text: str) -> bool:
     if is_smalltalk(value) or is_question(value):
         return True
     read = bool(_READ_INTENT_RE.search(value))
-    change = bool(_MUTATION_INTENT_RE.search(_NEGATION_RE.sub("", value)))
+    install_probe = bool(_INSTALL_PROBE_RE.search(value))
+    change = bool(_MUTATION_INTENT_RE.search(_NEGATION_RE.sub("", value))) and not install_probe
     if change:
         return False
-    if read:
+    if read or install_probe:
         return True
     return bool(_INFO_SUBJECT_RE.search(value))
 
@@ -1061,7 +1078,13 @@ class AgentRuntime:
         builder_session = bool(isinstance(session_meta, dict) and session_meta.get("builder"))
         requested = self._choose_kind(session, text)
         casual = False if builder_session else is_casual_chat(text)
-        if casual:
+        # A live host-inspection question ("is X installed / running?") requires
+        # shell/file tools, so it must route to the dev agent even if the text is
+        # short and keyword-poor. Otherwise it is chat and uses the read-only agent.
+        host_probe = False if builder_session else sysinfo.wants_host_probe(text)
+        if host_probe:
+            requested = "dev"
+        elif casual:
             requested = "general"
         agent = self._choose_agent(session, requested, text)
         requested_provider = str(
@@ -1152,6 +1175,13 @@ class AgentRuntime:
             )
             await self._ensure_task_summary(session_id, run_id, session, state)
         except asyncio.CancelledError:
+            # Stop any background job this run started so a slow download/build
+            # cannot keep running (and stealing bandwidth/CPU) after the user
+            # cancelled the task.
+            try:
+                self.harness.jobs.cancel_session(session_id)
+            except Exception:
+                pass
             await self.storage.update_session(session_id, status="error", error="用户取消")
             await self.emit(session_id, "session.status", {"status": "error", "error": "用户取消"}, run_id)
             await self.storage.finish_run(run_id, "cancelled", error="用户取消")
