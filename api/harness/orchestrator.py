@@ -66,6 +66,35 @@ def merge_branch(repo: str, task_id: str, message: str) -> tuple[bool, str]:
     return True, "merged"
 
 
+def commit_worktree(worktree: str, message: str) -> bool:
+    """Commit uncommitted worker changes so merge_all actually sees them.
+
+    Workers write files in their isolated git worktree but are not guaranteed to
+    run `git commit` themselves. Without this, the task branch has no new commits
+    and `git merge` silently drops all worker output (observed in a smoke test:
+    the file existed only under .haoyuan/wt/<task>/). Commit in the worktree so
+    the branch carries the work, then the normal --no-ff merge can pick it up.
+    """
+    if not worktree or not os.path.isdir(worktree):
+        return False
+    _run(worktree, ["git", "add", "-A"], timeout=120)
+    code, out, err = _run(
+        worktree,
+        [
+            "git", "-c", "user.email=orchestrator@haoyuan.local",
+            "-c", "user.name=HaoYuan Orchestrator",
+            "commit", "-m", (message or "worker changes")[:200],
+        ],
+        timeout=120,
+    )
+    if code == 0:
+        return True
+    # "nothing to commit" is a success (already committed by the worker).
+    text = (out or "") + (err or "")
+    return "nothing to commit" in text or "working tree clean" in text
+
+
+
 class PortAllocator:
     def __init__(self, base: int = ORCH_PORT_BASE, stride: int = ORCH_PORT_STRIDE):
         self.base = base
@@ -711,6 +740,9 @@ async def merge_all(harness, oid: str) -> bool:
     for task in tasks:
         if task["role"] == "chief" or not task.get("branch") or task["status"] != "done":
             continue
+        # Persist the worker's work onto its branch before merging, otherwise the
+        # branch is empty and the merge loses the files.
+        commit_worktree(task.get("worktree") or "", f"worker {task['id']}: {task.get('title', '')}")
         ok, message = merge_branch(orch["workspace"], task["id"], f"merge {task['id']} ({task['title']})")
         append_blackboard(orch["workspace"], f"merge {task['id']}: {'ok' if ok else message}")
         if not ok:
