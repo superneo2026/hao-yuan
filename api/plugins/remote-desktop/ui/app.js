@@ -10,7 +10,11 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
     hosts: [],
     sessions: new Map(),
     activeId: '',
-    focus: false
+    focus: false,
+    node: null,
+    nodeDirty: false,
+    remotes: [],
+    viewingRemote: ''
   }
 
   function status(message) {
@@ -52,8 +56,9 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
     return state.sessions.get(state.activeId) || null
   }
 
-  function sessionForDevice(deviceId) {
+  function sessionForDevice(deviceId, remoteId = '') {
     for (const session of state.sessions.values()) {
+      if ((session.remoteId || '') !== (remoteId || '')) continue
       if (session.deviceId === deviceId || session.id === deviceId || session.hostId === deviceId) return session
     }
     return null
@@ -100,11 +105,12 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
     return mode === 'desktop' || mode === 'demo' || mode === 'guac'
   }
 
-  function makeSession({ id, deviceId, hostId, name, password, reconnectMode }) {
+  function makeSession({ id, deviceId, hostId, name, password, reconnectMode, remoteId }) {
     return {
       id,
       deviceId: deviceId || id,
       hostId: hostId || '',
+      remoteId: remoteId || '',
       name: name || deviceId || id,
       mode: 'agent',
       ws: null,
@@ -280,23 +286,28 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
     const list = $('hostList')
     list.innerHTML = ''
     if (!state.hosts.length) {
-      list.innerHTML = '<div class="hint">还没有设备。在被控端运行 Agent，它会显示设备 ID 和会话密码，并自动出现在这里。</div>'
+      list.innerHTML = state.viewingRemote
+        ? '<div class="hint">该远程控制端暂无主机。可在被控机器启用“本机被控”并填写该控制端地址。</div>'
+        : '<div class="hint">还没有设备。可在被控机器打开“本机被控”，填写本控制端地址并启用。</div>'
       return
     }
     for (const host of state.hosts) {
+      const remoteId = host._remote || ''
       const card = document.createElement('div')
-      const session = sessionForDevice(host.device_id || host.id)
+      const session = sessionForDevice(host.device_id || host.id, remoteId)
       card.className = `host-card${state.activeId && session && state.activeId === session.id ? ' active' : ''}`
       const mode = session ? sessionMode(session) : hostMode(host)
       const pending = host.kind === 'agent' && !host.approved
       const paused = !!host.paused
       const deviceId = host.device_id || host.id
+      const isRemote = !!remoteId
       card.innerHTML = `
         <div class="host-head">
           <span class="dot ${host.online ? 'online' : ''}"></span>
           <span class="host-name">${escapeHtml(host.name || deviceId)}</span>
         </div>
         <div class="host-sub">
+          ${isRemote ? `<span>远端·${escapeHtml(host._remoteName || '')}</span>` : ''}
           <span>${escapeHtml(deviceId)}</span>
           <span>${escapeHtml(host.platform || host.kind || 'agent')}</span>
           <span>${modeText(mode)}</span>
@@ -307,9 +318,9 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
         </div>
         <div class="host-actions">
           <button data-act="connect" ${paused ? 'disabled' : ''}>${session && session.connected ? '切换' : '连接'}</button>
-          ${pending ? '<button data-act="approve" class="ghost">信任</button>' : ''}
-          ${host.kind === 'agent' ? `<button data-act="${paused ? 'resume' : 'pause'}" class="ghost">${paused ? '恢复被控' : '暂停被控'}</button>` : ''}
-          <button data-act="delete" class="ghost">删除</button>
+          ${isRemote ? '' : pending ? '<button data-act="approve" class="ghost">信任</button>' : ''}
+          ${!isRemote && host.kind === 'agent' ? `<button data-act="${paused ? 'resume' : 'pause'}" class="ghost">${paused ? '恢复被控' : '暂停被控'}</button>` : ''}
+          ${isRemote ? '' : '<button data-act="delete" class="ghost">删除</button>'}
         </div>`
       card.addEventListener('click', (event) => {
         const act = event.target && event.target.dataset ? event.target.dataset.act : ''
@@ -328,11 +339,16 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
   }
 
   async function loadHosts() {
+    if (state.viewingRemote) {
+      await refreshRemotes(true)
+      return
+    }
     try {
       const data = await api('/overview')
       state.hosts = data.hosts || []
       $('serverInfo').textContent = `控制器 ${data.instance.hostname} · guacd ${data.instance.guacd ? '可用' : '未安装'} · v${data.instance.version}`
       for (const session of state.sessions.values()) {
+        if (session.remoteId) continue
         const host = state.hosts.find((item) => item.id === session.hostId || (item.device_id || item.id) === session.deviceId)
         if (host) {
           session.name = host.name || session.name
@@ -348,6 +364,32 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
       }
     } catch (error) {
       status(`加载设备失败：${error.message}`)
+    }
+  }
+
+  async function refreshRemotes(silent = false) {
+    try {
+      const data = await api('/remotes')
+      state.remotes = data || []
+      renderRemotes()
+      if (state.viewingRemote) {
+        const remote = state.remotes.find((item) => item.id === state.viewingRemote)
+        state.hosts = remote ? (remote.hosts || []).map((host) => ({ ...host, _remote: remote.id, _remoteName: remote.name })) : []
+        for (const session of state.sessions.values()) {
+          if (!session.remoteId) continue
+          const host = state.hosts.find((item) => item.id === session.hostId || (item.device_id || item.id) === session.deviceId)
+          if (host && host.name) session.name = `${host._remoteName || session.remoteId} / ${host.name}`
+        }
+        if (!remote && state.viewingRemote) {
+          state.viewingRemote = ''
+          updateScopeUi()
+        }
+        renderHosts()
+        renderSessionTabs()
+        updateScopeUi()
+      }
+    } catch (error) {
+      if (!silent) status(`加载远程控制端失败：${error.message}`)
     }
   }
 
@@ -431,8 +473,13 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
       status('请输入设备 ID')
       return
     }
+    const remoteId = state.viewingRemote || ''
     const host = state.hosts.find((item) => (item.device_id || item.id) === deviceId || item.id === deviceId)
     const mode = password ? 'adhoc' : host && host.approved ? 'unattended' : ''
+    if (remoteId) {
+      await connectRemoteByKey(deviceId, password, mode, remoteId)
+      return
+    }
     await connectDevice(deviceId, password, mode)
   }
 
@@ -442,10 +489,21 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
       return
     }
     const deviceId = host.device_id || host.id
-    const existing = sessionForDevice(deviceId)
+    const remoteId = host._remote || state.viewingRemote || ''
+    const existing = sessionForDevice(deviceId, remoteId)
     if (existing) {
       activateSession(existing.id)
       if (!existing.connected && !existing.connecting) requestConnection(existing, true)
+      return
+    }
+    if (remoteId) {
+      if (host.approved) {
+        connectRemoteByKey(deviceId, '', 'unattended', remoteId)
+        return
+      }
+      $('deviceId').value = deviceId
+      $('sessionPassword').focus()
+      status('该远程主机需要会话密码：填写后点击“连接”')
       return
     }
     if (host.kind !== 'agent') {
@@ -462,7 +520,7 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
   }
 
   async function connectDevice(deviceId, password, mode) {
-    const existing = sessionForDevice(deviceId)
+    const existing = sessionForDevice(deviceId, '')
     if (existing) {
       if (existing.connected) {
         activateSession(existing.id)
@@ -482,6 +540,36 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
       name: host ? host.name : deviceId,
       password,
       reconnectMode: mode
+    })
+    state.sessions.set(session.id, session)
+    activateSession(session.id)
+    await requestConnection(session, false)
+  }
+
+  async function connectRemoteByKey(deviceId, password, mode, remoteId) {
+    const sessionId = `${remoteId}::${deviceId}`
+    const existing = state.sessions.get(sessionId)
+    if (existing) {
+      if (existing.connected) {
+        activateSession(sessionId)
+        return
+      }
+      existing.reconnectMode = mode || existing.reconnectMode
+      if (password) existing.password = password
+      activateSession(sessionId)
+      await requestConnection(existing, true)
+      return
+    }
+    const remote = state.remotes.find((item) => item.id === remoteId)
+    const host = state.hosts.find((item) => (item.device_id || item.id) === deviceId || item.id === deviceId)
+    const session = makeSession({
+      id: sessionId,
+      deviceId: host ? host.device_id || host.id : deviceId,
+      hostId: host ? host.id : '',
+      name: `${remote ? remote.name || remote.url : remoteId} / ${host ? host.name || deviceId : deviceId}`,
+      password,
+      reconnectMode: mode,
+      remoteId
     })
     state.sessions.set(session.id, session)
     activateSession(session.id)
@@ -509,7 +597,9 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
     try {
       const body = { device_id: session.deviceId, password: session.password || '' }
       if (mode) body.mode = mode
-      const info = await api('/connect', { method: 'POST', body: JSON.stringify(body) })
+      const info = session.remoteId
+        ? await api(`/remotes/${encodeURIComponent(session.remoteId)}/connect`, { method: 'POST', body: JSON.stringify(body) })
+        : await api('/connect', { method: 'POST', body: JSON.stringify(body) })
       session.hostId = info.host_id || session.hostId
       session.reconnectMode = info.mode || mode || session.reconnectMode
       session.connecting = false
@@ -1296,8 +1386,211 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
     renderSessionTabs()
   }
 
+  function renderNode(node) {
+    if (!node) return
+    state.node = node
+    const cfg = node.config || {}
+    $('nodeDeviceId').textContent = node.device_id || '--'
+    $('nodePassword').textContent = node.session_password || '----'
+    if (!state.nodeDirty) {
+      $('nodeEnabled').checked = !!cfg.enabled
+      const controllers = Array.isArray(cfg.controllers) ? cfg.controllers : []
+      $('nodeControllers').value = controllers.join('\n')
+      $('nodeSelfRegister').checked = !!cfg.self_register
+      $('nodeUnattended').checked = cfg.allow_unattended !== false
+      $('nodeInsecure').checked = !!cfg.insecure
+    }
+    const conns = node.connections || []
+    const online = conns.filter((item) => item.connected).length
+    const stateEl = $('nodeState')
+    if (node.error) {
+      stateEl.textContent = `错误：${node.error}`
+      stateEl.className = 'node-state error'
+    } else if (cfg.enabled) {
+      stateEl.textContent = conns.length
+        ? `已连接 ${online}/${conns.length} 个控制端${cfg.paused ? ' · 已暂停' : ''}`
+        : `正在连接${cfg.paused ? ' · 已暂停' : ''}`
+      stateEl.className = `node-state${online ? ' online' : ''}`
+    } else {
+      stateEl.textContent = '未启用'
+      stateEl.className = 'node-state'
+    }
+    $('nodePause').textContent = cfg.paused ? '恢复被控' : '暂停被控'
+    $('nodeError').classList.toggle('hidden', !node.error)
+    $('nodeError').textContent = node.error || ''
+  }
+
+  async function loadNode() {
+    try {
+      renderNode(await api('/node'))
+    } catch (error) {
+      status(`加载被控状态失败：${error.message}`)
+    }
+  }
+
+  async function saveNode() {
+    const body = {
+      enabled: $('nodeEnabled').checked,
+      controllers: $('nodeControllers').value,
+      self_register: $('nodeSelfRegister').checked,
+      allow_unattended: $('nodeUnattended').checked,
+      insecure: $('nodeInsecure').checked
+    }
+    try {
+      const data = await api('/node', { method: 'POST', body: JSON.stringify(body) })
+      state.nodeDirty = false
+      renderNode(data)
+      status('被控节点配置已应用')
+      await loadNode()
+      await loadHosts()
+    } catch (error) {
+      status(`保存被控配置失败：${error.message}`)
+    }
+  }
+
+  async function toggleNodePause() {
+    const paused = !!(state.node && state.node.config && state.node.config.paused)
+    try {
+      renderNode(await api(`/node/${paused ? 'resume' : 'pause'}`, { method: 'POST' }))
+      status(paused ? '已恢复接受控制' : '已暂停接受控制')
+    } catch (error) {
+      status(`操作失败：${error.message}`)
+    }
+  }
+
+  async function copyNodeInfo() {
+    const node = state.node || {}
+    const text = `设备 ID: ${node.device_id || ''}\n会话密码: ${node.session_password || ''}`
+    try {
+      await navigator.clipboard.writeText(text)
+      status('已复制被控连接信息')
+    } catch {
+      status('浏览器拒绝写入剪贴板')
+    }
+  }
+
+  function renderRemotes() {
+    const list = $('remoteList')
+    list.innerHTML = ''
+    if (!state.remotes.length) {
+      list.innerHTML = '<div class="hint">还没有远程控制端。添加公网豪源地址即可中继控制其它机器。</div>'
+      return
+    }
+    for (const remote of state.remotes) {
+      const card = document.createElement('div')
+      card.className = `remote-card${state.viewingRemote === remote.id ? ' active' : ''}`
+      const hosts = remote.hosts || []
+      const onlineHosts = hosts.filter((item) => item.online).length
+      card.innerHTML = `
+        <div class="remote-head">
+          <span class="dot ${remote.online ? 'online' : ''}"></span>
+          <span class="remote-name">${escapeHtml(remote.name || remote.url)}</span>
+        </div>
+        <div class="remote-sub">
+          <span>${escapeHtml(remote.url)}</span>
+          <span>${remote.online ? `在线主机 ${onlineHosts}/${hosts.length}` : '离线'}</span>
+        </div>
+        ${remote.error ? `<div class="node-error">${escapeHtml(remote.error)}</div>` : ''}
+        <div class="remote-actions">
+          <button data-act="browse" ${remote.online ? '' : 'disabled'}>${state.viewingRemote === remote.id ? '刷新主机' : '浏览主机'}</button>
+          <button data-act="delete" class="ghost">删除</button>
+        </div>`
+      card.addEventListener('click', (event) => {
+        const act = event.target && event.target.dataset ? event.target.dataset.act : ''
+        if (!act) return
+        event.stopPropagation()
+        if (act === 'browse') browseRemote(remote.id)
+        if (act === 'delete') removeRemote(remote)
+      })
+      list.appendChild(card)
+    }
+  }
+
+  async function addRemote() {
+    const name = $('remoteName').value.trim()
+    const url = $('remoteUrl').value.trim()
+    const token = $('remoteToken').value
+    const insecure = $('remoteInsecure').checked
+    if (!url) {
+      status('请填写远端豪源地址')
+      return
+    }
+    try {
+      const remote = await api('/remotes', { method: 'POST', body: JSON.stringify({ name, url, token, insecure }) })
+      $('remoteName').value = ''
+      $('remoteUrl').value = ''
+      $('remoteToken').value = ''
+      $('remoteInsecure').checked = false
+      state.remotes.push({ ...remote, hosts: [], online: false })
+      renderRemotes()
+      status(`已添加远程控制端 ${remote.name || remote.url}`)
+      await refreshRemotes(true)
+    } catch (error) {
+      status(`添加远程控制端失败：${error.message}`)
+    }
+  }
+
+  async function removeRemote(remote) {
+    if (!confirm(`删除远程控制端「${remote.name || remote.url}」？`)) return
+    try {
+      await api(`/remotes/${encodeURIComponent(remote.id)}`, { method: 'DELETE' })
+      if (state.viewingRemote === remote.id) {
+        state.viewingRemote = ''
+        updateScopeUi()
+        await loadHosts()
+      }
+      await refreshRemotes(true)
+      status('已删除远程控制端')
+    } catch (error) {
+      status(`删除远程控制端失败：${error.message}`)
+    }
+  }
+
+  async function browseRemote(id) {
+    state.viewingRemote = id
+    updateScopeUi()
+    renderRemotes()
+    await refreshRemotes(true)
+    status('已切换到远程控制端主机列表')
+  }
+
+  async function backToLocal() {
+    state.viewingRemote = ''
+    updateScopeUi()
+    renderRemotes()
+    await loadHosts()
+    status('已返回本机控制端')
+  }
+
+  function updateScopeUi() {
+    const scope = $('hostScope')
+    const back = $('backToLocal')
+    if (state.viewingRemote) {
+      const remote = state.remotes.find((item) => item.id === state.viewingRemote)
+      scope.textContent = remote ? `远端：${remote.name || remote.url}` : '远端'
+      scope.classList.remove('hidden')
+      back.classList.remove('hidden')
+    } else {
+      scope.classList.add('hidden')
+      back.classList.add('hidden')
+    }
+  }
+
   function installUi() {
     $('refreshHosts').onclick = loadHosts
+    $('nodeSave').onclick = saveNode
+    $('nodePause').onclick = toggleNodePause
+    $('nodeCopy').onclick = copyNodeInfo
+    for (const id of ['nodeEnabled', 'nodeControllers', 'nodeSelfRegister', 'nodeUnattended', 'nodeInsecure']) {
+      const el = $(id)
+      if (!el) continue
+      el.addEventListener('input', () => { state.nodeDirty = true })
+      el.addEventListener('change', () => { state.nodeDirty = true })
+    }
+    $('remoteRefresh').onclick = () => refreshRemotes(false)
+    $('remoteAdd').onclick = addRemote
+    $('backToLocal').onclick = backToLocal
+    $('remoteUrl').onkeydown = (event) => { if (event.key === 'Enter') addRemote() }
     $('addHost').onclick = addHost
     $('hostKind').onchange = syncTargetFields
     $('hostName').onkeydown = (event) => { if (event.key === 'Enter') addHost() }
@@ -1387,6 +1680,8 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
       if (data.type === 'haoyuan:plugin-init') {
         if (typeof data.token === 'string') token = data.token
         loadHosts()
+        loadNode()
+        refreshRemotes(true)
         return
       }
       if (data.type === 'haoyuan:plugin-focus') setFocus(!!data.value)
@@ -1421,9 +1716,16 @@ import Guacamole from './vendor/guacamole-common.js?v=20261203a'
         }
       }
     }, 1000)
-    setInterval(() => { if (token) loadHosts() }, 5000)
-    if (token) loadHosts()
-    else if (window.parent !== window) {
+    setInterval(() => {
+      if (!token) return
+      loadHosts()
+      loadNode()
+    }, 5000)
+    if (token) {
+      loadHosts()
+      loadNode()
+      refreshRemotes(true)
+    } else if (window.parent !== window) {
       window.parent.postMessage({ type: 'haoyuan:token-request' }, '*')
     }
   }

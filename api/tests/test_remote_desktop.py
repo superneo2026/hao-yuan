@@ -65,6 +65,30 @@ def test_public_host_hides_secrets():
     assert public["target"] == {"hostname": "h", "port": 3389}
 
 
+def test_controller_url_normalization():
+    plugin = _load("test_remote_desktop_plugin_node", "plugin.py")
+    assert plugin._normalize_controllers("http://a:1/\nhttp://b:2\nhttp://a:1") == ["http://a:1", "http://b:2"]
+    assert plugin._normalize_controllers(["http://a:1/"]) == ["http://a:1"]
+    assert plugin._normalize_controllers("") == []
+
+
+def test_remote_url_normalization():
+    plugin = _load("test_remote_desktop_plugin_remote", "plugin.py")
+    assert plugin._normalize_remote_url("haoyuan.example.com/") == "https://haoyuan.example.com"
+    assert plugin._normalize_remote_url("ws://1.2.3.4:8030/") == "http://1.2.3.4:8030"
+    assert plugin._normalize_remote_url("wss://h/") == "https://h"
+    assert plugin._normalize_remote_url("") == ""
+
+
+def test_relay_ticket_roundtrip():
+    plugin = _load("test_remote_desktop_plugin_relay", "plugin.py")
+    ticket = plugin._issue_relay_ticket({"url": "https://x"}, {"ticket": "abc", "ws": "/remote-desktop/ws"})
+    assert ticket in plugin._relay_tickets
+    entry = plugin._relay_tickets.pop(ticket)
+    assert entry["remote_ticket"] == "abc"
+    assert entry["remote_ws"] == "/remote-desktop/ws"
+
+
 def test_agent_safe_join(tmp_path):
     agent = _load("test_remote_desktop_agent", "agent.py")
     root = tmp_path / "root"

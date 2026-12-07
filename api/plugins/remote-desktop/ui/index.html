@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>HaoYuan Remote Desktop</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="./style.css?v=20261203a" />
-    <link rel="stylesheet" href="./vendor/xterm.css?v=20261203a" />
+    <link rel="stylesheet" href="./style.css?v=20261208a" />
+    <link rel="stylesheet" href="./vendor/xterm.css?v=20261208a" />
   </head>
   <body>
     <div class="app">
@@ -21,10 +21,37 @@
 
         <div class="section">
           <div class="section-title">
-            <span>主机</span>
-            <button id="refreshHosts" class="ghost" title="刷新">⟳</button>
+            <span>主机 <em id="hostScope" class="scope-tag hidden"></em></span>
+            <span class="title-actions">
+              <button id="backToLocal" class="ghost hidden" title="返回本机控制端">本机</button>
+              <button id="refreshHosts" class="ghost" title="刷新">⟳</button>
+            </span>
           </div>
           <div id="hostList" class="host-list"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-title">
+            <span>本机被控</span>
+            <label class="switch"><input id="nodeEnabled" type="checkbox" /><span>启用</span></label>
+          </div>
+          <div class="node-card">
+            <div class="node-line"><span>设备 ID</span><b id="nodeDeviceId">--</b></div>
+            <div class="node-line">
+              <span>会话密码</span><b id="nodePassword">----</b>
+              <button id="nodeCopy" class="ghost tiny-btn" title="复制设备 ID 与会话密码">复制</button>
+            </div>
+            <div id="nodeState" class="node-state">未启用</div>
+            <textarea id="nodeControllers" rows="2" placeholder="控制端地址，一行一个，例如&#10;https://haoyuan.example.com"></textarea>
+            <label class="check"><input id="nodeSelfRegister" type="checkbox" />在本控制器注册本机（供其它机器控制）</label>
+            <label class="check"><input id="nodeUnattended" type="checkbox" />允许已信任控制端免密连接</label>
+            <label class="check"><input id="nodeInsecure" type="checkbox" />跳过控制器 TLS 证书校验（自签名证书时使用）</label>
+            <div class="row">
+              <button id="nodeSave" class="primary">保存并应用</button>
+              <button id="nodePause" class="ghost">暂停被控</button>
+            </div>
+            <div id="nodeError" class="node-error hidden"></div>
+          </div>
         </div>
 
         <div class="section">
@@ -34,9 +61,9 @@
             <input id="sessionPassword" type="password" placeholder="会话密码（被控端显示）" autocomplete="off" />
             <button id="connectByKey" class="primary">连接</button>
             <div class="hint">
-              在被控端运行 Agent，终端会显示 <b>Device ID</b> 和 <b>Session password</b>。
-              <a id="agentDownload" href="../agent.py" download>下载 Agent</a> ·
-              <a id="requirementsDownload" href="../requirements-agent.txt" download>依赖清单</a>
+              被控机器：打开豪源 → 远程桌面 → “本机被控”，填入本控制端地址并启用，
+              即可在此出现（设备 ID 与会话密码见被控端）。
+              <a id="agentDownload" href="../agent.py" download>旧版 Agent（可选）</a>
             </div>
           </div>
           <details class="add-host">
@@ -55,6 +82,22 @@
             </div>
             <button id="addHost" class="primary">添加远程主机</button>
           </details>
+        </div>
+
+        <div class="section">
+          <div class="section-title">
+            <span>远程控制端</span>
+            <button id="remoteRefresh" class="ghost" title="刷新">⟳</button>
+          </div>
+          <div id="remoteList" class="remote-list"></div>
+          <div class="add-host">
+            <input id="remoteName" type="text" placeholder="名称（可选）" autocomplete="off" />
+            <input id="remoteUrl" type="text" placeholder="远端豪源地址，例如 https://..." autocomplete="off" />
+            <input id="remoteToken" type="password" placeholder="访问令牌（可选）" autocomplete="off" />
+            <label class="check"><input id="remoteInsecure" type="checkbox" />跳过证书校验</label>
+            <button id="remoteAdd" class="primary">添加远程控制端</button>
+            <div class="hint">添加公网豪源后，可在此直接浏览并控制它下面的被控主机（中继）。</div>
+          </div>
         </div>
 
         <div class="section meta">
@@ -173,8 +216,8 @@
         </footer>
       </main>
     </div>
-    <script src="./vendor/xterm.js?v=20261203a"></script>
-    <script src="./vendor/addon-fit.js?v=20261203a"></script>
-    <script type="module" src="./app.js?v=20261203a"></script>
+    <script src="./vendor/xterm.js?v=20261208a"></script>
+    <script src="./vendor/addon-fit.js?v=20261208a"></script>
+    <script type="module" src="./app.js?v=20261208a"></script>
   </body>
 </html>

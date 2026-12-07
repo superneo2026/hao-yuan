@@ -3,12 +3,16 @@ from __future__ import annotations
 import asyncio
 import codecs
 import hashlib
+import importlib.util
 import json
 import os
+import platform
 import secrets
 import shutil
 import socket
+import ssl
 import struct
+import sys
 import tempfile
 import time
 import uuid
@@ -16,7 +20,9 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit
 
+import httpx
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
@@ -27,9 +33,12 @@ except ImportError:
     from configs.configs import DATA_DIR as DATA_ROOT, prefix as API_PREFIX
 
 PLUGIN_NAME = "remote-desktop"
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 ROOT = Path(DATA_ROOT) / "remote-desktop"
 STATE_PATH = ROOT / "state.json"
+NODE_CONFIG_PATH = ROOT / "node.json"
+NODE_IDENTITY_PATH = ROOT / "node-identity.json"
+REMOTES_CONFIG_PATH = ROOT / "remotes.json"
 RECORDINGS_DIR = ROOT / "recordings"
 UI_DIR = Path(__file__).parent / "ui"
 
@@ -296,6 +305,7 @@ class _ViewerConn:
 _agents: dict[str, _AgentConn] = {}
 _viewers: dict[str, _ViewerConn] = {}
 _tickets: dict[str, dict[str, Any]] = {}
+_relay_tickets: dict[str, dict[str, Any]] = {}
 
 
 def _prune_tickets() -> None:
@@ -402,6 +412,393 @@ async def _authorize_host(host: dict, mode: str, password: str, operator: str = 
 
 
 
+def _load_json_file(path: Path, default: Any) -> Any:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+    return data
+
+
+def _save_json_file(path: Path, value: Any) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, target)
+
+
+def _new_session_password() -> str:
+    return "".join(secrets.choice("23456789") for _ in range(8))
+
+
+def _self_controller_url() -> str:
+    try:
+        from configs.configs import SERVER_HOST, SERVER_PORT
+        from configs.runtime import runtime_port
+
+        port = runtime_port("api_port", SERVER_PORT)
+        host = SERVER_HOST or "127.0.0.1"
+        if host in {"0.0.0.0", "::", ""}:
+            host = "127.0.0.1"
+        return f"http://{host}:{port}"
+    except Exception:
+        return ""
+
+
+def _default_node_config() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "name": socket.gethostname(),
+        "controllers": [],
+        "self_register": False,
+        "root": os.path.expanduser("~"),
+        "session_password": _new_session_password(),
+        "allow_unattended": True,
+        "paused": False,
+        "fps": DEFAULT_FPS,
+        "quality": DEFAULT_QUALITY,
+        "scale": 1.0,
+        "insecure": False,
+        "synthetic": False,
+    }
+
+
+def _normalize_controllers(value: Any) -> list[str]:
+    if isinstance(value, str):
+        items = value.replace(",", "\n").splitlines()
+    elif isinstance(value, (list, tuple)):
+        items = [str(item) for item in value]
+    else:
+        items = []
+    urls: list[str] = []
+    for item in items:
+        url = str(item or "").strip().rstrip("/")
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+def _node_config() -> dict[str, Any]:
+    cfg = _default_node_config()
+    saved = _load_json_file(NODE_CONFIG_PATH, {})
+    if isinstance(saved, dict):
+        for key in cfg:
+            if key in saved:
+                cfg[key] = saved[key]
+    cfg["controllers"] = _normalize_controllers(cfg.get("controllers"))
+    cfg["fps"] = max(1, min(30, int(cfg.get("fps") or DEFAULT_FPS)))
+    cfg["quality"] = max(20, min(90, int(cfg.get("quality") or DEFAULT_QUALITY)))
+    try:
+        cfg["scale"] = max(0.2, min(1.0, float(cfg.get("scale") or 1.0)))
+    except (TypeError, ValueError):
+        cfg["scale"] = 1.0
+    if not str(cfg.get("session_password") or ""):
+        cfg["session_password"] = _new_session_password()
+    return cfg
+
+
+def _save_node_config(cfg: dict[str, Any]) -> None:
+    _save_json_file(NODE_CONFIG_PATH, cfg)
+
+
+def _effective_controllers(cfg: dict[str, Any]) -> list[str]:
+    urls = _normalize_controllers(cfg.get("controllers"))
+    if cfg.get("self_register"):
+        self_url = _self_controller_url()
+        if self_url and self_url not in urls:
+            urls.insert(0, self_url)
+    return urls
+
+
+_agent_module = None
+
+
+def _agent_mod():
+    global _agent_module
+    if _agent_module is None:
+        path = Path(__file__).parent / "agent.py"
+        spec = importlib.util.spec_from_file_location("haoyuan_remote_desktop_agent", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["haoyuan_remote_desktop_agent"] = module
+        spec.loader.exec_module(module)
+        _agent_module = module
+    return _agent_module
+
+
+def _node_identity() -> dict[str, Any]:
+    try:
+        return _agent_mod()._load_identity(str(NODE_IDENTITY_PATH))
+    except Exception:
+        data = _load_json_file(NODE_IDENTITY_PATH, {})
+        return data if isinstance(data, dict) else {}
+
+
+def _build_agent_args(cfg: dict[str, Any], controller_url: str):
+    mod = _agent_mod()
+    parser = mod.build_parser()
+    argv = [
+        "--server",
+        controller_url,
+        "--name",
+        str(cfg.get("name") or socket.gethostname()),
+        "--root",
+        str(cfg.get("root") or os.path.expanduser("~")),
+        "--state",
+        str(NODE_IDENTITY_PATH),
+        "--password",
+        str(cfg.get("session_password") or _new_session_password()),
+        "--no-rotate",
+        "--fps",
+        str(int(cfg.get("fps") or DEFAULT_FPS)),
+        "--quality",
+        str(int(cfg.get("quality") or DEFAULT_QUALITY)),
+        "--scale",
+        str(float(cfg.get("scale") or 1.0)),
+    ]
+    if not cfg.get("allow_unattended", True):
+        argv.append("--no-unattended")
+    if cfg.get("insecure"):
+        argv.append("--insecure")
+    if cfg.get("synthetic"):
+        argv.append("--synthetic")
+    return parser.parse_args(argv)
+
+
+_node_runtime: dict[str, Any] = {"sessions": [], "error": ""}
+
+
+async def _node_agent_loop(agent: Any, controller_url: str) -> None:
+    try:
+        await agent.run()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f"[remote-desktop:node] {controller_url} stopped: {exc}", flush=True)
+
+
+async def _stop_node_runtime() -> None:
+    sessions = list(_node_runtime.get("sessions") or [])
+    _node_runtime["sessions"] = []
+    for session in sessions:
+        task = session.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+    for session in sessions:
+        task = session.get("task")
+        if task is not None:
+            try:
+                await task
+            except BaseException:
+                pass
+
+
+async def _start_node_runtime() -> dict[str, Any]:
+    await _stop_node_runtime()
+    _node_runtime["error"] = ""
+    cfg = _node_config()
+    if not cfg.get("enabled"):
+        return _node_status()
+    controllers = _effective_controllers(cfg)
+    if not controllers:
+        _node_runtime["error"] = "未配置控制端地址"
+        return _node_status()
+    _node_identity()
+    sessions: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for url in controllers:
+        try:
+            agent = _agent_mod().Agent(_build_agent_args(cfg, url))
+            agent.paused = bool(cfg.get("paused"))
+            task = asyncio.create_task(_node_agent_loop(agent, url))
+            sessions.append({"controller": url, "agent": agent, "task": task})
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+    _node_runtime["sessions"] = sessions
+    if errors:
+        _node_runtime["error"] = "; ".join(errors)[:400]
+    return _node_status()
+
+
+def _node_status() -> dict[str, Any]:
+    cfg = _node_config()
+    identity = _node_identity()
+    connections = []
+    paused_states = []
+    for session in _node_runtime.get("sessions") or []:
+        agent = session.get("agent")
+        if agent is None:
+            continue
+        paused_states.append(bool(getattr(agent, "paused", False)))
+        connections.append(
+            {
+                "controller": session.get("controller", ""),
+                "connected": bool(getattr(agent, "authenticated", False) and getattr(agent, "ws", None) is not None),
+                "status": str(getattr(agent, "status", "") or ""),
+                "paused": bool(getattr(agent, "paused", False)),
+                "desktop": getattr(agent, "desktop", {}) or {},
+                "caps": getattr(agent, "caps", {}) or {},
+                "monitors": agent.monitor_list() if hasattr(agent, "monitor_list") else [],
+            }
+        )
+    if paused_states:
+        cfg["paused"] = any(paused_states)
+    return {
+        "config": cfg,
+        "device_id": str(identity.get("device_id") or ""),
+        "session_password": str(cfg.get("session_password") or ""),
+        "running": bool(connections),
+        "connections": connections,
+        "error": _node_runtime.get("error", ""),
+    }
+
+
+def _set_node_paused(paused: bool) -> None:
+    cfg = _node_config()
+    cfg["paused"] = bool(paused)
+    _save_node_config(cfg)
+    for session in _node_runtime.get("sessions") or []:
+        agent = session.get("agent")
+        if agent is None:
+            continue
+        agent.paused = bool(paused)
+        try:
+            agent._set_status("已暂停接受控制" if paused else "已恢复接受控制")
+        except Exception:
+            pass
+        if getattr(agent, "ws", None) is not None and getattr(agent, "authenticated", False):
+            try:
+                asyncio.create_task(agent._send_json({"t": "state", "paused": bool(paused)}))
+            except Exception:
+                pass
+
+
+def _normalize_remote_url(value: Any) -> str:
+    url = str(value or "").strip().rstrip("/")
+    if not url:
+        return ""
+    if not url.startswith(("http://", "https://", "ws://", "wss://")):
+        url = "https://" + url
+    if url.startswith("ws://"):
+        url = "http://" + url[5:]
+    elif url.startswith("wss://"):
+        url = "https://" + url[6:]
+    return url.rstrip("/")
+
+
+def _load_remotes() -> list[dict[str, Any]]:
+    data = _load_json_file(REMOTES_CONFIG_PATH, {})
+    remotes = data.get("remotes") if isinstance(data, dict) else None
+    if not isinstance(remotes, list):
+        return []
+    out = []
+    for item in remotes:
+        if not isinstance(item, dict):
+            continue
+        url = _normalize_remote_url(item.get("url"))
+        if not url:
+            continue
+        out.append(
+            {
+                "id": str(item.get("id") or uuid.uuid4().hex[:8]),
+                "name": str(item.get("name") or url)[:80],
+                "url": url,
+                "token": str(item.get("token") or ""),
+                "insecure": bool(item.get("insecure")),
+            }
+        )
+    return out
+
+
+def _save_remotes(remotes: list[dict[str, Any]]) -> None:
+    _save_json_file(REMOTES_CONFIG_PATH, {"remotes": remotes})
+
+
+def _public_remote(remote: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": remote.get("id", ""),
+        "name": remote.get("name", ""),
+        "url": remote.get("url", ""),
+        "has_token": bool(remote.get("token")),
+        "insecure": bool(remote.get("insecure")),
+    }
+
+
+def _remote_headers(remote: dict[str, Any]) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if remote.get("token"):
+        headers["Authorization"] = f"Bearer {remote['token']}"
+    return headers
+
+
+async def _fetch_remote_overview(remote: dict[str, Any]) -> dict[str, Any]:
+    url = str(remote.get("url") or "").rstrip("/") + "/api/remote-desktop/overview"
+    async with httpx.AsyncClient(timeout=6.0, verify=not remote.get("insecure")) as client:
+        response = await client.get(url, headers=_remote_headers(remote))
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict):
+        raise ValueError("invalid response")
+    if payload.get("code") not in (None, 200):
+        raise ValueError(str(payload.get("message") or "remote error"))
+    return payload.get("data") or {}
+
+
+def _prune_relay_tickets() -> None:
+    now = time.time()
+    for key in [k for k, v in _relay_tickets.items() if v.get("expires", 0) < now]:
+        _relay_tickets.pop(key, None)
+
+
+def _issue_relay_ticket(remote: dict[str, Any], info: dict[str, Any]) -> str:
+    _prune_relay_tickets()
+    ticket = secrets.token_urlsafe(24)
+    _relay_tickets[ticket] = {
+        "remote": remote,
+        "remote_ticket": str(info.get("ticket") or ""),
+        "remote_ws": str(info.get("ws") or "/remote-desktop/ws"),
+        "expires": time.time() + TICKET_TTL,
+    }
+    return ticket
+
+
+async def _bridge_sockets(ws: WebSocket, remote_ws: Any) -> None:
+    async def browser_to_remote() -> None:
+        while True:
+            message = await ws.receive()
+            if message.get("type") == "websocket.disconnect":
+                return
+            if message.get("text") is not None:
+                await remote_ws.send(message["text"])
+            elif message.get("bytes") is not None:
+                await remote_ws.send(message["bytes"])
+
+    async def remote_to_browser() -> None:
+        while True:
+            data = await remote_ws.recv()
+            if isinstance(data, bytes):
+                await ws.send_bytes(data)
+            else:
+                await ws.send_text(data)
+
+    tasks = [asyncio.create_task(browser_to_remote()), asyncio.create_task(remote_to_browser())]
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+    for task in pending:
+        try:
+            await task
+        except BaseException:
+            pass
+    for task in done:
+        try:
+            task.result()
+        except BaseException:
+            pass
+
+
 class HostBody(BaseModel):
     name: str = ""
     kind: str = "agent"
@@ -413,6 +810,36 @@ class SessionBody(BaseModel):
 
 
 class ConnectBody(BaseModel):
+    device_id: str = ""
+    host_id: str = ""
+    password: str = ""
+    mode: str = ""
+
+
+class NodeBody(BaseModel):
+    enabled: bool | None = None
+    name: str | None = None
+    controllers: Any = None
+    self_register: bool | None = None
+    root: str | None = None
+    session_password: str | None = None
+    allow_unattended: bool | None = None
+    paused: bool | None = None
+    fps: int | None = None
+    quality: int | None = None
+    scale: float | None = None
+    insecure: bool | None = None
+    synthetic: bool | None = None
+
+
+class RemoteBody(BaseModel):
+    name: str = ""
+    url: str = ""
+    token: str = ""
+    insecure: bool = False
+
+
+class RemoteConnectBody(BaseModel):
     device_id: str = ""
     host_id: str = ""
     password: str = ""
@@ -671,6 +1098,134 @@ async def approve_device(device_id: str):
     return {"code": 200, "data": _public_host(host)}
 
 
+@router_api.get("/remote-desktop/node")
+async def get_node():
+    return {"code": 200, "data": _node_status()}
+
+
+@router_api.post("/remote-desktop/node")
+async def set_node(body: NodeBody):
+    cfg = _node_config()
+    patch = body.model_dump(exclude_none=True)
+    if "controllers" in patch:
+        patch["controllers"] = _normalize_controllers(patch["controllers"])
+    for key, value in patch.items():
+        if key in cfg:
+            cfg[key] = value
+    if not str(cfg.get("session_password") or ""):
+        cfg["session_password"] = _new_session_password()
+    _save_node_config(cfg)
+    status = await _start_node_runtime()
+    return {"code": 200, "data": status, "message": "被控节点配置已应用"}
+
+
+@router_api.post("/remote-desktop/node/pause")
+async def pause_node():
+    _set_node_paused(True)
+    return {"code": 200, "data": _node_status()}
+
+
+@router_api.post("/remote-desktop/node/resume")
+async def resume_node():
+    _set_node_paused(False)
+    return {"code": 200, "data": _node_status()}
+
+
+@router_api.post("/remote-desktop/node/rotate")
+async def rotate_node_password():
+    cfg = _node_config()
+    cfg["session_password"] = _new_session_password()
+    _save_node_config(cfg)
+    status = await _start_node_runtime()
+    return {"code": 200, "data": status}
+
+
+@router_api.get("/remote-desktop/remotes")
+async def list_remotes():
+    remotes = _load_remotes()
+
+    async def enrich(remote: dict[str, Any]) -> dict[str, Any]:
+        entry = _public_remote(remote)
+        try:
+            data = await _fetch_remote_overview(remote)
+            entry["online"] = True
+            entry["instance"] = data.get("instance") or {}
+            entry["hosts"] = data.get("hosts") or []
+        except Exception as exc:
+            entry["online"] = False
+            entry["error"] = str(exc)[:200]
+            entry["hosts"] = []
+        return entry
+
+    results = await asyncio.gather(*(enrich(item) for item in remotes)) if remotes else []
+    return {"code": 200, "data": results}
+
+
+@router_api.post("/remote-desktop/remotes")
+async def add_remote(body: RemoteBody):
+    url = _normalize_remote_url(body.url)
+    if not url:
+        return {"code": 400, "data": None, "message": "请填写远程控制端地址"}
+    remotes = _load_remotes()
+    remote = {
+        "id": uuid.uuid4().hex[:8],
+        "name": (body.name or url).strip()[:80],
+        "url": url,
+        "token": body.token or "",
+        "insecure": bool(body.insecure),
+    }
+    remotes.append(remote)
+    _save_remotes(remotes)
+    return {"code": 200, "data": _public_remote(remote)}
+
+
+@router_api.delete("/remote-desktop/remotes/{remote_id}")
+async def delete_remote(remote_id: str):
+    remotes = _load_remotes()
+    kept = [item for item in remotes if item.get("id") != remote_id]
+    _save_remotes(kept)
+    return {"code": 200, "data": {"id": remote_id, "deleted": len(kept) != len(remotes)}}
+
+
+@router_api.post("/remote-desktop/remotes/{remote_id}/connect")
+async def connect_remote(remote_id: str, body: RemoteConnectBody):
+    remote = next((item for item in _load_remotes() if item.get("id") == remote_id), None)
+    if remote is None:
+        return {"code": 404, "data": None, "message": "远程控制端不存在"}
+    url = remote["url"].rstrip("/") + "/api/remote-desktop/connect"
+    payload = {
+        "device_id": body.device_id,
+        "host_id": body.host_id,
+        "password": body.password,
+        "mode": body.mode,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=12.0, verify=not remote.get("insecure")) as client:
+            response = await client.post(url, json=payload, headers=_remote_headers(remote))
+            response.raise_for_status()
+            data = response.json()
+    except Exception as exc:
+        return {"code": 502, "data": None, "message": f"连接远程控制端失败：{exc}"}
+    if not isinstance(data, dict):
+        return {"code": 502, "data": None, "message": "远程控制端返回无效数据"}
+    if data.get("code") not in (None, 200):
+        return data
+    info = data.get("data") or {}
+    if str(info.get("kind") or "agent") != "agent":
+        return {"code": 400, "data": None, "message": "中继暂仅支持豪源被控节点，不支持 RDP/VNC/SSH"}
+    ticket = _issue_relay_ticket(remote, info)
+    return {
+        "code": 200,
+        "data": {
+            "ticket": ticket,
+            "ws": "/remote-desktop/relay",
+            "host_id": info.get("host_id", ""),
+            "kind": "agent",
+            "mode": info.get("mode", ""),
+        },
+    }
+
+
 def _list_recordings_raw() -> list[dict[str, Any]]:
     if not RECORDINGS_DIR.is_dir():
         return []
@@ -815,6 +1370,15 @@ async def _agent_receive_loop(agent: "_AgentConn", host_id: str) -> None:
                 _broadcast(host_id, {"t": "host", **patch})
             elif kind == "input-ack":
                 _broadcast(host_id, payload)
+            elif kind == "state":
+                patch: dict[str, Any] = {}
+                if "paused" in payload:
+                    patch["paused"] = bool(payload.get("paused"))
+                if patch:
+                    _save_host_update(host_id, patch)
+                    _broadcast(host_id, {"t": "host", **patch})
+                else:
+                    _broadcast(host_id, payload)
             else:
                 _broadcast(host_id, payload)
     except WebSocketDisconnect:
@@ -839,6 +1403,41 @@ async def _agent_receive_loop(agent: "_AgentConn", host_id: str) -> None:
             if viewer:
                 viewer.sink.send_control({"t": "offline"})
         _save_host_update(host_id, {"last_seen": _now_iso()})
+
+
+@router_ws.websocket("/remote-desktop/relay")
+async def relay_endpoint(ws: WebSocket):
+    await ws.accept()
+    ticket = (ws.query_params.get("ticket") or "").strip()
+    entry = _relay_tickets.pop(ticket, None)
+    if not entry or entry.get("expires", 0) < time.time():
+        await ws.send_text(json.dumps({"t": "error", "message": "relay ticket invalid or expired"}))
+        await ws.close(code=4401)
+        return
+    remote = entry.get("remote") or {}
+    parsed = urlsplit(str(remote.get("url") or ""))
+    scheme = "wss" if parsed.scheme in {"https", "wss"} else "ws"
+    path = str(entry.get("remote_ws") or "/remote-desktop/ws")
+    query = f"ticket={quote(str(entry.get('remote_ticket') or ''))}"
+    remote_url = f"{scheme}://{parsed.netloc}{path}?{query}"
+    kwargs: dict[str, Any] = {"max_size": 32 * 1024 * 1024, "ping_interval": 20, "ping_timeout": 20}
+    if scheme == "wss" and remote.get("insecure"):
+        kwargs["ssl"] = ssl._create_unverified_context()
+    try:
+        import websockets
+
+        async with websockets.connect(remote_url, **kwargs) as remote_ws:
+            await _bridge_sockets(ws, remote_ws)
+    except Exception as exc:
+        try:
+            await ws.send_text(json.dumps({"t": "error", "message": f"relay failed: {exc}"}))
+        except Exception:
+            pass
+    finally:
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
 
 @router_ws.websocket("/remote-desktop/agent")
@@ -1200,11 +1799,27 @@ async def ui_asset(asset: str):
     )
 
 
+async def _bootstrap_node() -> None:
+    await asyncio.sleep(1.0)
+    try:
+        await _start_node_runtime()
+    except Exception as exc:
+        print(f"[remote-desktop:node] startup failed: {exc}", flush=True)
+
+
 async def startup(ctx) -> None:
     _ensure_dirs()
+    if not NODE_CONFIG_PATH.is_file():
+        _save_node_config(_node_config())
+    if _node_config().get("enabled"):
+        asyncio.create_task(_bootstrap_node())
 
 
 async def shutdown(ctx) -> None:
+    try:
+        await _stop_node_runtime()
+    except Exception:
+        pass
     for agent in list(_agents.values()):
         agent.sink.close()
         try:
@@ -1220,6 +1835,7 @@ async def shutdown(ctx) -> None:
     _agents.clear()
     _viewers.clear()
     _tickets.clear()
+    _relay_tickets.clear()
 
 
 def register(ctx) -> None:

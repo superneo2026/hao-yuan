@@ -1,7 +1,7 @@
 {
   "name": "remote-desktop",
   "title": "远程桌面",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "跨 Windows/Linux/macOS 的可视化远程桌面：反向隧道连接、画面与键鼠、多显示器、剪贴板、文件传输、音频与会话录像。",
   "author": "HaoYuan",
   "requires": [],
@@ -14,13 +14,13 @@
     ]
   },
   "frontend": {
-    "app": "/remote-desktop/ui/?v=20261203a",
+    "app": "/remote-desktop/ui/?v=20261208a",
     "nav": [
       {
         "label": "远程桌面",
         "path": "/plugin/remote-desktop",
         "icon": "globe",
-        "app": "/remote-desktop/ui/?v=20261203a"
+        "app": "/remote-desktop/ui/?v=20261208a"
       }
     ],
     "commands": [

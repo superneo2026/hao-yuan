@@ -398,3 +398,48 @@ details.add-host[open] summary { color: var(--text); margin-bottom: 6px; }
 .dot.connecting { background: var(--warn); box-shadow: 0 0 8px rgba(242, 185, 104, 0.6); }
 .host-sub { flex-wrap: wrap; row-gap: 4px; }
 .host-sub > span { white-space: nowrap; }
+
+.title-actions { display: flex; align-items: center; gap: 6px; }
+.scope-tag {
+  font-style: normal;
+  color: var(--brand2);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 11px;
+}
+
+.switch { display: inline-flex; align-items: center; gap: 6px; text-transform: none; letter-spacing: 0; }
+.switch input { accent-color: var(--brand); }
+
+.node-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius);
+  padding: 10px;
+}
+.node-line { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.node-line > span { color: var(--muted); min-width: 54px; }
+.node-line > b { font-family: ui-monospace, monospace; color: #cfe0ff; letter-spacing: 0.04em; }
+.node-line .tiny-btn { margin-left: auto; padding: 2px 8px; font-size: 11px; }
+.node-state { font-size: 11px; color: var(--muted); }
+.node-state.online { color: var(--good); }
+.node-state.error { color: var(--bad); }
+.node-error { font-size: 11px; color: var(--bad); }
+.check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.check input { accent-color: var(--brand); }
+
+.remote-list { display: flex; flex-direction: column; gap: 8px; }
+.remote-card {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius);
+  padding: 10px;
+}
+.remote-card.active { border-color: var(--brand); background: #17233c; }
+.remote-head { display: flex; align-items: center; gap: 8px; }
+.remote-name { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-sub { margin-top: 4px; font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+.remote-actions { display: flex; gap: 6px; margin-top: 8px; }
