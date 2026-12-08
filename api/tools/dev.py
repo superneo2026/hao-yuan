@@ -52,6 +52,34 @@ _CHILD_IO_ENV = {
     "PYTHONLEGACYWINDOWSSTDIO": "0",
 }
 
+# Engine runtime wiring. The API server exports these to describe *its own*
+# instance, and every tool child inherits the server's environment. If a shell
+# command launches another HaoYuan engine (a smoke test, or the packaged desktop
+# app), the inherited values make it attach to — and potentially stop — the live
+# instance instead of starting an isolated one. Strip them so tool shells behave
+# like a normal shell; explicit CLI flags (`--data-dir`, `--port`, ...) still win.
+_ENGINE_RUNTIME_ENV = (
+    "HAOYUAN_HOST",
+    "HAOYUAN_PORT",
+    "HAOYUAN_PORT_STRICT",
+    "HAOYUAN_DATA_DIR",
+    "HAOYUAN_RUNTIME_FILE",
+    "HAOYUAN_WEB_DIST_DIR",
+    "HAOYUAN_VERSION",
+    "HAOYUAN_CONFIG",
+    "HAOYUAN_VENV",
+    "HAOYUAN_PYTHON",
+    "HAOYUAN_EMBEDDED",
+)
+
+
+def _child_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for key in _ENGINE_RUNTIME_ENV:
+        env.pop(key, None)
+    env.update(_CHILD_IO_ENV)
+    return env
+
 
 def _workspace(ctx: ToolContext) -> SafeWorkspace:
     if not ctx.workspace:
@@ -753,8 +781,7 @@ def run_shell(ctx: ToolContext, args: dict[str, Any]) -> str:
     _guard_shell_escape(command, workspace.root)
     workdir = str(args.get("workdir") or args.get("cwd") or "").strip()
     cwd = str(workspace.resolve(workdir)) if workdir else str(workspace.root)
-    env = os.environ.copy()
-    env.update(_CHILD_IO_ENV)
+    env = _child_env()
     timeout = _shell_timeout(args)
     adapted = normalize_shell_command(command)
     if bool(args.get("background")):

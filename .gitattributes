@@ -11,3 +11,5 @@
 api/core/runtime.py -text
 # dev.py was originally committed with CRLF; disable EOL conversion to avoid a whole-file diff
 api/tools/dev.py -text
+# tests/test_tools.py was originally committed with CRLF; keep it byte-stable too
+api/tests/test_tools.py -text

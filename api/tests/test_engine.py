@@ -72,6 +72,22 @@ def test_runtime_file_env_override(monkeypatch, tmp_path):
     assert engine._resolve_runtime_file(_args(), tmp_path) == target.resolve()
 
 
+def test_explicit_data_dir_ignores_inherited_runtime_env(monkeypatch, tmp_path):
+    # A tool launched from a running engine inherits HAOYUAN_RUNTIME_FILE; an
+    # explicit --data-dir must still get its own isolated runtime file.
+    monkeypatch.setenv("HAOYUAN_RUNTIME_FILE", str(tmp_path / "live" / "runtime.json"))
+    data_dir = tmp_path / "smoke"
+    resolved = engine._resolve_runtime_file(_args(data_dir=str(data_dir)), data_dir)
+    assert resolved == (data_dir / "runtime.json").resolve()
+
+
+def test_runtime_belongs_to_rejects_other_instance(tmp_path):
+    other = {"data_dir": str(tmp_path / "live")}
+    assert not engine._runtime_belongs_to(other, tmp_path / "smoke")
+    assert engine._runtime_belongs_to({"data_dir": str(tmp_path / "smoke")}, tmp_path / "smoke")
+    assert engine._runtime_belongs_to({}, tmp_path / "smoke")
+
+
 def test_acquire_lock_rejects_live_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "_pid_is_engine", lambda pid: True)
     lock = tmp_path / "engine.lock"

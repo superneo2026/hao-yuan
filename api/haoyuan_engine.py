@@ -392,6 +392,13 @@ def _resolve_data_dir(args: argparse.Namespace) -> Path:
 def _resolve_runtime_file(args: argparse.Namespace, data_dir: Path) -> Path:
     if getattr(args, "runtime_file", None):
         return Path(args.runtime_file).expanduser().resolve()
+    if getattr(args, "data_dir", None):
+        # An explicit --data-dir always defines an isolated instance. Derive the
+        # runtime file from it instead of honoring an inherited HAOYUAN_RUNTIME_FILE:
+        # tools launched from a running engine inherit that variable, so without
+        # this guard `serve --data-dir <tmp>` would attach to (and could stop) the
+        # parent instance instead of starting its own.
+        return (data_dir / "runtime.json").resolve()
     env_file = os.getenv("HAOYUAN_RUNTIME_FILE", "").strip()
     if env_file:
         return Path(env_file).expanduser().resolve()
@@ -890,6 +897,22 @@ def _terminate_instance(runtime_file: Path, lock_file: Path, data: dict, *, port
     return pids
 
 
+def _runtime_belongs_to(existing: dict, data_dir: Path) -> bool:
+    """Whether a runtime payload describes the instance for ``data_dir``.
+
+    A runtime file can be shared via an inherited HAOYUAN_RUNTIME_FILE. Never
+    treat (or stop) an unrelated instance as "already running" just because it
+    answers on the same runtime path the caller passed in.
+    """
+    recorded = str(existing.get("data_dir") or "").strip()
+    if not recorded:
+        return True
+    try:
+        return Path(recorded).expanduser().resolve() == Path(data_dir).expanduser().resolve()
+    except OSError:
+        return False
+
+
 def _run_serve(
     args: argparse.Namespace,
     *,
@@ -906,9 +929,10 @@ def _run_serve(
     runtime_file.parent.mkdir(parents=True, exist_ok=True)
 
     existing = _read_json(runtime_file)
+    belongs = _runtime_belongs_to(existing, data_dir)
     existing_port = int(existing.get("api_port") or 0)
     existing_host = str(existing.get("host") or host)
-    ready = bool(existing_port) and _is_healthy(existing_host, existing_port)
+    ready = belongs and bool(existing_port) and _is_healthy(existing_host, existing_port)
     if ready:
         payload = {
             **existing,
@@ -928,7 +952,7 @@ def _run_serve(
                 _open_url(str(payload["url"]))
             return 0
 
-    if runtime_file.exists() and not ready:
+    if runtime_file.exists() and not ready and belongs:
         try:
             runtime_file.unlink()
         except OSError:
