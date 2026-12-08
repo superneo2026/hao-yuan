@@ -11,14 +11,16 @@ const textarea = ref(null)
 const showDir = ref(false)
 const teamId = ref('')
 const planning = ref(false)
-const executorKind = ref('auto')
+const executorKind = ref('role')
 const executorName = ref('')
+const defaultRole = ref('')
 const execRoles = ref([])
 const execTeams = ref([])
 const execOpen = ref(false)
+const execTeamOpen = ref(false)
 const execBtn = ref(null)
 const execPos = ref({ left: 8, bottom: 120 })
-const multiMode = computed(() => executorKind.value === 'team')
+const multiMode = computed(() => executorKind.value === 'team' || executorKind.value === 'smart')
 const activeTeam = computed(
   () => state.sessionTeams.find((team) => ['planning', 'running', 'merging'].includes(team.status)) || null
 )
@@ -91,26 +93,24 @@ watch(
 )
 
 function applyExecutorValue(value) {
-  if (!value || value === 'auto') {
-    executorKind.value = 'auto'
-    executorName.value = ''
-  } else {
-    const index = value.indexOf(':')
-    executorKind.value = (value.slice(0, index) || 'auto')
-    executorName.value = value.slice(index + 1)
-  }
-  teamId.value = executorKind.value === 'team' ? 'multi' : ''
+  const index = value ? value.indexOf(':') : -1
+  const kind = index >= 0 ? value.slice(0, index) : value || ''
+  const name = index >= 0 ? value.slice(index + 1) : ''
+  executorKind.value = kind === 'team' || kind === 'smart' ? kind : 'role'
+  executorName.value = name
+  teamId.value = executorKind.value === 'role' ? '' : 'multi'
 }
 const executorLabel = computed(() => {
-  if (executorKind.value === 'auto') return t('chat.execAuto', {}, '智能选择')
+  if (executorKind.value === 'smart') return `${t('chat.execTeam', {}, '专家团')}：${t('chat.execSmart', {}, '智能调度')}`
   const isTeam = executorKind.value === 'team'
   const pool = isTeam ? execTeams.value : execRoles.value
   const found = pool.find((item) => item.name === executorName.value)
   const name = found ? found.display_name || found.name : executorName.value
-  return `${t(isTeam ? 'chat.execTeam' : 'chat.execRole', {}, isTeam ? '团队' : '角色')}：${name}`
+  return `${t(isTeam ? 'chat.execTeam' : 'chat.execDefaultRole', {}, isTeam ? '专家团' : '默认角色')}：${name || '—'}`
 })
 function toggleExecutor() {
   execOpen.value = !execOpen.value
+  execTeamOpen.value = false
   if (execOpen.value) {
     const el = execBtn.value
     const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null
@@ -127,54 +127,37 @@ function toggleExecutor() {
 function pickExecutor(value) {
   applyExecutorValue(value)
   execOpen.value = false
-}
-async function recommendTeam() {
-  const goal = text.value.trim()
-  if (!goal) {
-    toast(t('chat.needTask', {}, '请先输入任务，再让 AI 选团队'), 'warn')
-    return
-  }
-  try {
-    const res = await api.recommendTeam({
-      goal,
-      provider: currentSession.value?.provider || '',
-      model: currentSession.value?.model || ''
-    })
-    if (!res || !res.team) {
-      toast(t('chat.execRecommendNone', {}, 'AI 未能选出团队'), 'warn')
-      return
-    }
-    await api.setDefaultExecutor('team:' + res.team)
-    await loadExecOptions()
-    execOpen.value = false
-    const name = res.display_name || res.team
-    toast(t('chat.execRecommendDone', { name }, '已选择团队：{name}') + (res.reason ? ` · ${res.reason}` : ''), 'good', 5200)
-  } catch (error) {
-    toast(error.message, 'bad', 6000)
-  }
+  execTeamOpen.value = false
 }
 async function loadExecOptions() {
   try {
     const res = await api.roles()
     const defRole = res.default || ''
+    defaultRole.value = defRole
     const rolePool = [...(res.builtin || []), ...(res.installed?.roles || [])]
     const role = rolePool.find((item) => item.name === defRole)
     execRoles.value = defRole ? [{ name: defRole, display_name: role ? role.display_name || defRole : defRole }] : []
-    const defTeam = res.default_team || ''
     const teamPool = [...(res.builtin_teams || []), ...(res.installed?.teams || [])]
-    const team = teamPool.find((item) => item.name === defTeam)
-    execTeams.value = team ? [team] : []
-    applyExecutorValue(team ? `team:${team.name}` : 'auto')
+    const selected = Array.isArray(res.selected_teams) ? res.selected_teams : []
+    // 角色中心多选的团队优先；未选择时退回全部团队，保证开箱可用。
+    execTeams.value = selected.length ? teamPool.filter((item) => selected.includes(item.name)) : teamPool
+    const defTeam = res.default_team || ''
+    const team = execTeams.value.find((item) => item.name === defTeam)
+    if (team) applyExecutorValue('team:' + team.name)
+    else if (execRoles.value.length) applyExecutorValue('role:' + execRoles.value[0].name)
+    else applyExecutorValue('role:')
   } catch {
     /* roles are optional */
   }
 }
+async function bindRole(name) {
+  if (!name) return
+  if (!state.currentId) await createSession({ kind: 'auto' })
+  await api.setSessionAgent(state.currentId, name)
+}
 async function applyExecutor() {
   if (executorKind.value === 'role' && executorName.value) {
-    if (!state.currentId) await createSession({ kind: 'auto' })
-    await api.setSessionAgent(state.currentId, executorName.value)
-  } else if (executorKind.value === 'auto' && state.currentId) {
-    await api.setSessionAgent(state.currentId, '')
+    await bindRole(executorName.value)
   }
 }
 
@@ -316,25 +299,13 @@ function singleAgentReason(plan) {
   return plan.reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
 }
 
-function rosterTasks(content, lead, members) {
-  const roles = members.length ? members : lead ? [lead] : []
-  const tasks = roles.map((role, index) => ({
-    id: 't' + (index + 1),
-    role,
-    title: role,
-    instruction: `作为团队成员「${role}」，完成整体目标中与你职责相关的部分，交付可核验的成果。\n目标：\n${content}`,
-    depends_on: []
-  }))
-  if (lead) {
-    tasks.push({
-      id: 't' + (roles.length + 1),
-      role: lead,
-      title: '整合与交付',
-      instruction: `作为团长「${lead}」，整合各成员产出、补齐缺口并核对最终结果是否符合目标。\n目标：\n${content}`,
-      depends_on: roles.map((_, i) => 't' + (i + 1))
-    })
-  }
-  return tasks
+async function fallbackToRole(content, reason) {
+  clearInput()
+  planning.value = false
+  const why = reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
+  toast(t('chat.teamFallbackRole', { reason: why }, '模型判断：{reason}，已改用默认角色执行'), 'info', 4800)
+  if (defaultRole.value) await bindRole(defaultRole.value)
+  await sendMessage(content)
 }
 
 async function send() {
@@ -363,37 +334,45 @@ async function send() {
   if (multiMode.value) {
     planning.value = true
     try {
-      const team = execTeams.value.find((item) => item.name === executorName.value) || null
+      let team = null
+      if (executorKind.value === 'smart') {
+        const picked = await api.pickTeam({
+          goal: content,
+          teams: execTeams.value.map((item) => item.name),
+          provider: currentSession.value?.provider || '',
+          model: currentSession.value?.model || ''
+        })
+        if (!picked || picked.mode !== 'team') {
+          await fallbackToRole(content, picked?.reason)
+          return
+        }
+        team = execTeams.value.find((item) => item.name === picked.team) || null
+        if (!team) {
+          await fallbackToRole(content, picked.reason)
+          return
+        }
+      } else {
+        team = execTeams.value.find((item) => item.name === executorName.value) || null
+      }
       const roster = team?.team || null
       const lead = roster?.leadRoleId || ''
       const members = Array.isArray(roster?.memberRoleIds) ? roster.memberRoleIds.filter(Boolean) : []
-      const plan = members.length
-        ? await planMultiAgent(content, {
-            provider: currentSession.value?.provider || '',
-            model: currentSession.value?.model || '',
-            members,
-            lead
-          })
-        : null
-      let tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+      const plan = await planMultiAgent(content, {
+        provider: currentSession.value?.provider || '',
+        model: currentSession.value?.model || '',
+        members,
+        lead
+      })
+      const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
       const plannerOk = plan?.mode === 'multi' && tasks.length >= 2
-      if (!plannerOk && !members.length) {
-        toast(t('chat.teamModelSingle', { reason: singleAgentReason(plan) }, '模型判断：{reason}'), 'info', 4600)
-        clearInput()
-        planning.value = false
-        await sendMessage(content)
-        if (state.currentId) {
-          teamId.value = 'multi'
-          saveAgentMode(state.currentId)
-        }
+      if (!plannerOk) {
+        // 选择团队后仍由模型判断复杂度：单 Agent 足够时改用默认角色执行，而不是硬拆团队。
+        await fallbackToRole(content, singleAgentReason(plan))
         return
-      }
-      if (!plannerOk && members.length) {
-        tasks = rosterTasks(content, lead, members)
       }
       const workspace = currentSession.value?.workspace || state.settings.default_workspace || ''
       if (!workspace) {
-        toast(t('chat.teamNeedsWorkspace', {}, '请先选择工作区，再启动团队'), 'warn')
+        toast(t('chat.teamNeedsWorkspace', {}, '请先选择工作区，再启动专家团'), 'warn')
         return
       }
       let originId = state.currentId
@@ -414,7 +393,10 @@ async function send() {
       teamId.value = 'multi'
       saveAgentMode(originId || state.currentId)
       clearInput()
-      toast(t('chat.teamStarted', { n: tasks.length }, '团队已按名册分工并开始执行（{n} 位成员）'), 'good', 3800)
+      const started = executorKind.value === 'smart' && team
+        ? t('chat.teamStartedNamed', { name: team.display_name || team.name, n: tasks.length }, '智能调度「{name}」已开始执行（{n} 位成员）')
+        : t('chat.teamStarted', { n: tasks.length }, '专家团已按名册分工并开始执行（{n} 位成员）')
+      toast(started, 'good', 3800)
     } catch (error) {
       toast(error.message, 'bad', 7000)
     } finally {
@@ -541,33 +523,56 @@ defineExpose({ fill })
         <div class="composer-toolbar">
           <div class="row" style="gap: 6px; min-width: 0">
             <span class="exec-wrap">
-              <button ref="execBtn" type="button" class="tool-pill exec-chip" :title="t('chat.execHint', {}, '选择执行者：自动 / 角色 / 团队')" @click="toggleExecutor">
-                <Icon :name="executorKind === 'team' ? 'network' : executorKind === 'role' ? 'user' : 'sparkles'" :size="13" />
+              <button ref="execBtn" type="button" class="tool-pill exec-chip" :title="t('chat.execHint', {}, '选择执行者：默认角色 / 专家团')" @click="toggleExecutor">
+                <Icon :name="executorKind === 'smart' ? 'sparkles' : executorKind === 'team' ? 'network' : 'user'" :size="13" />
                 <span class="truncate" style="max-width: 170px">{{ executorLabel }}</span>
                 <Icon name="chevron-down" :size="11" />
               </button>
               <template v-if="execOpen">
                 <div class="exec-backdrop" @click="execOpen = false"></div>
                 <div class="exec-menu" :style="{ left: execPos.left + 'px', bottom: execPos.bottom + 'px' }" @click.stop>
-                  <button class="exec-opt" :class="{ active: executorKind === 'auto' }" @click="pickExecutor('auto')">
-                    <Icon name="sparkles" :size="13" />
-                    <span>{{ t('chat.execAuto', {}, '智能选择') }}</span>
-                    <span class="exec-opt-sub">{{ t('chat.execAutoSub', {}, '按任务自动匹配') }}</span>
-                  </button>
-                  <button v-if="execRoles.length" class="exec-opt" :class="{ active: executorKind === 'role' && executorName === execRoles[0].name }" @click="pickExecutor('role:' + execRoles[0].name)">
+                  <button v-if="execRoles.length" class="exec-opt" :class="{ active: executorKind === 'role' }" @click="pickExecutor('role:' + execRoles[0].name)">
                     <Icon name="user" :size="13" />
-                    <span>{{ t('chat.execRole', {}, '角色') }}：{{ execRoles[0].display_name || execRoles[0].name }}</span>
+                    <span>{{ t('chat.execDefaultRole', {}, '默认角色') }}：{{ execRoles[0].display_name || execRoles[0].name }}</span>
                   </button>
-                  <button v-if="execTeams.length" class="exec-opt" :class="{ active: executorKind === 'team' && executorName === execTeams[0].name }" @click="pickExecutor('team:' + execTeams[0].name)">
-                    <Icon name="network" :size="13" />
-                    <span>{{ t('chat.execTeam', {}, '团队') }}：{{ execTeams[0].display_name || execTeams[0].name }}</span>
-                  </button>
-                  <div class="exec-div"></div>
-                  <button class="exec-opt exec-ai" @click="recommendTeam">
-                    <Icon name="sparkles" :size="13" />
-                    <span>{{ t('chat.execRecommend', {}, '帮我选团队') }}</span>
-                    <span class="exec-opt-sub">{{ t('chat.execRecommendSub', {}, 'AI 按任务推荐') }}</span>
-                  </button>
+                  <div v-if="execTeams.length" class="exec-group">
+                    <button
+                      type="button"
+                      class="exec-opt exec-parent"
+                      :class="{ active: executorKind === 'team' || executorKind === 'smart', open: execTeamOpen }"
+                      @click.stop="execTeamOpen = !execTeamOpen"
+                    >
+                      <Icon name="network" :size="13" />
+                      <span>{{ t('chat.execTeam', {}, '专家团') }}</span>
+                      <span class="exec-opt-sub">{{ executorKind === 'smart' ? t('chat.execSmart', {}, '智能调度') : executorKind === 'team' ? (execTeams.find((team) => team.name === executorName)?.display_name || executorName) : t('chat.execTeamPick', {}, '选择专家团') }}</span>
+                      <Icon name="chevron-down" :size="12" class="exec-caret" :class="{ open: execTeamOpen }" />
+                    </button>
+                    <div v-if="execTeamOpen" class="exec-sub">
+                      <button
+                        type="button"
+                        class="exec-opt sub exec-smart"
+                        :class="{ active: executorKind === 'smart' }"
+                        @click.stop="pickExecutor('smart')"
+                      >
+                        <Icon name="sparkles" :size="12" />
+                        <span class="truncate">{{ t('chat.execSmart', {}, '智能调度') }}</span>
+                        <span class="exec-opt-sub">{{ t('chat.execSmartSub', {}, '按复杂度自动选') }}</span>
+                        <Icon v-if="executorKind === 'smart'" name="check" :size="12" />
+                      </button>
+                      <button
+                        v-for="team in execTeams"
+                        :key="team.name"
+                        type="button"
+                        class="exec-opt sub"
+                        :class="{ active: executorKind === 'team' && executorName === team.name }"
+                        @click.stop="pickExecutor('team:' + team.name)"
+                      >
+                        <Icon name="network" :size="12" />
+                        <span class="truncate">{{ team.display_name || team.name }}</span>
+                        <Icon v-if="executorKind === 'team' && executorName === team.name" name="check" :size="12" />
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </template>
             </span>
@@ -721,12 +726,21 @@ defineExpose({ fill })
 .tool-pill.team-selected { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .exec-wrap { position: relative; display: inline-flex; }
 .exec-backdrop { position: fixed; inset: 0; z-index: 55; }
-.exec-menu { position: fixed; z-index: 60; width: 250px; max-width: 92vw; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-soft, 0 8px 28px rgba(0,0,0,.3)); padding: 6px; }
+.exec-menu { position: fixed; z-index: 60; width: 260px; max-width: 92vw; max-height: min(70vh, 460px); overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-soft, 0 8px 28px rgba(0,0,0,.3)); padding: 6px; }
 .exec-opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 9px 11px; border: none; border-radius: 9px; background: transparent; color: var(--ink-2); font-size: 13px; cursor: pointer; transition: .15s; white-space: nowrap; overflow: hidden; }
 .exec-opt + .exec-opt { margin-top: 2px; }
 .exec-opt:hover { background: var(--surface-2); color: var(--ink); }
 .exec-opt.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
-.exec-opt-sub { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
+.exec-opt-sub { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+.exec-parent .exec-caret { margin-left: 4px; color: var(--muted); transition: transform .16s var(--ease); flex: 0 0 auto; }
+.exec-parent .exec-caret.open { transform: rotate(180deg); }
+.exec-group { margin-top: 2px; }
+.exec-sub { margin: 2px 0 2px 10px; padding-left: 8px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+.exec-sub .exec-opt.sub { padding: 8px 10px; font-size: 12.5px; background: var(--surface-2); }
+.exec-sub .exec-opt.sub .truncate { flex: 1; min-width: 0; }
+.exec-sub .exec-opt.sub.active { background: var(--brand-soft); }
+.exec-sub .exec-opt.sub.exec-smart { color: var(--brand); }
+.exec-sub .exec-opt.sub.exec-smart .exec-opt-sub { color: var(--muted); }
 .exec-div { height: 1px; background: var(--line); margin: 4px 2px; }
 .exec-ai { color: var(--brand); }
 .exec-ai:hover { background: var(--brand-soft); color: var(--brand); }

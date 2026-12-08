@@ -277,6 +277,31 @@ def _normalize_plan_tasks(raw: Any, limit: int = PLAN_TASK_LIMIT) -> list[dict[s
     return tasks
 
 
+_CODING_ROLES = {"backend", "frontend", "test", "dev", "coding", "reviewer", "fix", "qa"}
+_READ_ROLES = {"research", "writer", "docs", "general", "analyst"}
+
+
+def _map_role_to_member(role: str, members: list[str], index: int) -> str:
+    """把计划里的角色映射到团队名册，优先保留能干活的能力而不是按位置轮流。
+
+    例如名册是 ``[general, coding]`` 时，backend/frontend/test 应落到 ``coding``，
+    而不是被轮流塞给只读的 ``general``，否则团队会一直「有任务但改不了文件」。
+    """
+    role = (role or "").strip()
+    lowered = role.lower()
+    if role in members:
+        return role
+    if lowered in _CODING_ROLES:
+        for candidate in members:
+            if candidate.lower() in ("coding", "dev", "developer"):
+                return candidate
+    if lowered in _READ_ROLES:
+        for candidate in members:
+            if candidate.lower() == "general":
+                return candidate
+    return members[index % len(members)]
+
+
 async def plan_agents(
     harness, goal: str, provider: str = "", model: str = "",
     members: list[str] | None = None, lead: str = "",
@@ -293,13 +318,12 @@ async def plan_agents(
     prompt = PLAN_PROMPT.replace("{max_tasks}", str(PLAN_TASK_LIMIT)).replace("{goal}", goal)
     if members:
         note = (
-            "\n\n团队名册约束（重要）：本次必须由以下成员角色分工完成，每个任务的 role 必须严格取自："
-            + ", ".join(members)
-            + "。"
+            "\n\n可用团队名册：" + ", ".join(members) + "。"
+            "如果你判断需要多 Agent 协作，每个任务的 role 应取自该名册；"
+            "如果你判断单 Agent 就能完成（问候、闲聊、简单问答、单文件修改等），仍然返回 single，不要为了用团队而硬拆任务。"
         )
         if lead:
-            note += f"团长为 {lead}，负责整合与最终交付。"
-        note += " 不要使用名册之外的角色。"
+            note += f"团队团长为 {lead}，负责整合与最终交付。"
         prompt += note
     try:
         text = await harness.gateway.complete_text(
@@ -319,8 +343,7 @@ async def plan_agents(
         tasks = _normalize_plan_tasks(data.get("tasks"))
         if members:
             for index, task in enumerate(tasks):
-                if task["role"] not in members:
-                    task["role"] = members[index % len(members)]
+                task["role"] = _map_role_to_member(task["role"], members, index)
         if mode == "multi" and len(tasks) >= 2:
             return {
                 "mode": "multi",
@@ -663,10 +686,60 @@ def _attach_task_pending(harness, tasks: list[dict[str, Any]]) -> None:
             task["pending"] = None
 
 
+# A worker session that already reached a terminal status but whose orchestration
+# task is still "running" means the ``done``/``error`` sink event was missed
+# (server restart, failed write, etc.). Left alone, the team card spins forever
+# and the origin composer keeps appending to a dead team. Reconcile after this
+# grace period so those orchestrations finish instead of looping.
+STALE_TASK_SECONDS = 120
+
+
+def _seconds_since(stamp: Any) -> float:
+    try:
+        value = datetime.strptime(str(stamp), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, (datetime.now() - value).total_seconds())
+
+
+async def _reconcile_stale_tasks(harness, orch: dict[str, Any] | None) -> bool:
+    if not orch or orch.get("status") not in ("running", "merging"):
+        return False
+    tasks = await harness.storage.list_orch_tasks(orch["id"])
+    changed = False
+    for task in tasks:
+        if task.get("status") != "running":
+            continue
+        session_id = task.get("session_id")
+        if not session_id or _seconds_since(task.get("updated_at")) < STALE_TASK_SECONDS:
+            continue
+        session = await harness.storage.get_session(session_id)
+        status = str((session or {}).get("status") or "")
+        if status not in ("done", "error", "cancelled", "idle"):
+            continue
+        new_status = "done" if status == "done" else "error"
+        result = (
+            "已完成（会话结束但事件丢失，已自动同步）"
+            if new_status == "done"
+            else f"员工会话状态为 {status or 'unknown'}，未产出结果（已自动结束以免卡住团队）"
+        )
+        await harness.storage.update_orch_task(task["id"], status=new_status, result=result)
+        await harness.events.emit(orch["id"], "orchestration.task." + new_status, {"task_id": task["id"], "reconciled": True})
+        changed = True
+    if not changed:
+        return False
+    tasks = await harness.storage.list_orch_tasks(orch["id"])
+    if tasks and all(task["status"] in ("done", "skipped", "error") for task in tasks):
+        await merge_all(harness, orch["id"])
+    return True
+
+
 async def get_orchestration(harness, oid: str) -> dict[str, Any] | None:
     orch = await harness.storage.get_orchestration(oid)
     if not orch:
         return None
+    if await _reconcile_stale_tasks(harness, orch):
+        orch = await harness.storage.get_orchestration(oid) or orch
     orch["tasks"] = await harness.storage.list_orch_tasks(oid)
     _attach_task_pending(harness, orch["tasks"])
     return orch
@@ -676,6 +749,9 @@ async def list_orchestrations(
     harness, session_id: str = "", include_tasks: bool = False
 ) -> list[dict[str, Any]]:
     items = await harness.storage.list_orchestrations(session_id)
+    for item in items:
+        if await _reconcile_stale_tasks(harness, item):
+            item.update(await harness.storage.get_orchestration(item["id"]) or {})
     if include_tasks:
         for item in items:
             item["tasks"] = await harness.storage.list_orch_tasks(item["id"])

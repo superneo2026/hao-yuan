@@ -477,3 +477,81 @@ def test_plan_agents_clamps_roles_to_team_members():
     )
     assert result["mode"] == "multi"
     assert all(task["role"] in ("coding", "general") for task in result["tasks"])
+
+
+def test_plan_agents_with_roster_still_respects_single_choice():
+    payload = {"mode": "single", "reason": "just a greeting"}
+    result = asyncio.run(
+        orchestrator.plan_agents(
+            _PlanHarness(json.dumps(payload)), "你好", "mock", "mock-deterministic",
+            ["general", "coding"], "general",
+        )
+    )
+    assert result["mode"] == "single"
+    assert result["reason"] == "just a greeting"
+
+
+def test_plan_agents_maps_coding_roles_to_capable_member():
+    payload = {
+        "mode": "multi",
+        "reason": "backend and tests",
+        "tasks": [
+            {"id": "be", "role": "backend", "title": "Backend", "instruction": "do backend", "depends_on": []},
+            {"id": "qa", "role": "test", "title": "QA", "instruction": "run tests", "depends_on": ["be"]},
+            {"id": "doc", "role": "docs", "title": "Docs", "instruction": "write docs", "depends_on": []},
+        ],
+    }
+    result = asyncio.run(
+        orchestrator.plan_agents(
+            _PlanHarness(json.dumps(payload)), "Build it", "mock", "mock-deterministic",
+            ["general", "coding"], "coding",
+        )
+    )
+    roles = [task["role"] for task in result["tasks"]]
+    assert roles[0] == "coding"
+    assert roles[1] == "coding"
+    assert roles[2] == "general"
+
+
+def test_get_orchestration_reconciles_stale_running_task(client, tmp_path):
+    import os
+    import sqlite3
+
+    workspace = tmp_path / "stale-plain"
+    workspace.mkdir()
+    (workspace / "README.md").write_text("# stale\n", encoding="utf-8")
+    body = client.post(
+        "/api/orchestrations",
+        json={
+            "goal": "Reconcile a lost worker event",
+            "workspace": str(workspace),
+            "tasks": [
+                {"id": "only", "role": "backend", "title": "Only", "instruction": "noop", "depends_on": []}
+            ],
+        },
+    ).json()
+    assert body["code"] == 200, body
+    oid = body["data"]["id"]
+    task = body["data"]["tasks"][0]
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if client.get(f"/api/orchestrations/{oid}").json()["data"]["status"] in ("done", "error"):
+            break
+        time.sleep(0.1)
+
+    db = os.path.join(os.environ["HAOYUAN_DATA_DIR"], "haoyuan.db")
+    con = sqlite3.connect(db)
+    try:
+        con.execute("UPDATE orchestrations SET status='running', error='' WHERE id=?", (oid,))
+        con.execute(
+            "UPDATE orchestration_tasks SET status='running', updated_at='2000-01-01 00:00:00' WHERE id=?",
+            (task["id"],),
+        )
+        con.execute("UPDATE sessions SET status='error' WHERE id=?", (task["session_id"],))
+        con.commit()
+    finally:
+        con.close()
+
+    detail = client.get(f"/api/orchestrations/{oid}").json()["data"]
+    assert detail["status"] == "error"
+    assert detail["tasks"][0]["status"] == "error"

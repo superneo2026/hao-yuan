@@ -194,7 +194,7 @@ function focusTask(task) {
 
 async function stopTeam() {
   if (stopping.value) return
-  if (!window.confirm(t('orch.stopConfirm', {}, '停止正在执行的多 Agent 团队？'))) return
+  if (!window.confirm(t('orch.stopConfirm', {}, '停止正在执行的专家团？'))) return
   stopping.value = true
   try {
     await stopOrchestration(props.team.id)

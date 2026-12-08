@@ -62,6 +62,20 @@ function qs(params = {}) {
   return text ? `?${text}` : ''
 }
 
+function filenameFromResponse(response) {
+  const header = response.headers.get('Content-Disposition') || ''
+  const utf8 = header.match(/filename\*=UTF-8''([^;]+)/i)
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8[1])
+    } catch {
+      return utf8[1]
+    }
+  }
+  const plain = header.match(/filename="?([^";]+)"?/i)
+  return plain ? plain[1] : 'document.md'
+}
+
 export async function supervisorChatStream({ message, chatId = '', model = '', onEvent, signal }) {
   const headers = { 'Content-Type': 'application/json' }
   const token = getAuthToken()
@@ -199,7 +213,8 @@ export const api = {
   cloneRole: (source, to = '') => request('/api/roles/clone', { method: 'POST', body: JSON.stringify({ source, to }) }),
   setDefaultRole: (name) => request('/api/roles/default', { method: 'POST', body: JSON.stringify({ name }) }),
   setDefaultExecutor: (value) => request('/api/roles/default-executor', { method: 'POST', body: JSON.stringify({ value }) }),
-  recommendTeam: (body) => request('/api/roles/recommend-team', { method: 'POST', body: JSON.stringify(body) }),
+  setSelectedTeams: (teams) => request('/api/roles/selected-teams', { method: 'POST', body: JSON.stringify({ teams }) }),
+  pickTeam: (body) => request('/api/roles/pick-team', { method: 'POST', body: JSON.stringify(body) }),
   setSessionAgent: (sessionId, agent) => request('/api/roles/session-agent', { method: 'POST', body: JSON.stringify({ session_id: sessionId, agent }) }),
 
   knowledgeConfig: () => request('/api/knowledge/config'),
@@ -210,7 +225,27 @@ export const api = {
   updateKnowledgeBase: (id, body) => request(`/api/knowledge/bases/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteKnowledgeBase: (id) => request(`/api/knowledge/bases/${id}`, { method: 'DELETE' }),
   knowledgeDocs: (id, params = {}) => request(`/api/knowledge/bases/${id}/docs${qs(params)}`),
+  knowledgeAllDocs: (params = {}) => request(`/api/knowledge/docs${qs(params)}`),
+  knowledgeTree: (id) => request(`/api/knowledge/bases/${id}/tree`),
+  knowledgeFolders: (id) => request(`/api/knowledge/bases/${id}/folders`),
+  createKnowledgeFolder: (id, body) => request(`/api/knowledge/bases/${id}/folders`, { method: 'POST', body: JSON.stringify(body) }),
+  updateKnowledgeFolder: (id, body) => request(`/api/knowledge/folders/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteKnowledgeFolder: (id) => request(`/api/knowledge/folders/${id}`, { method: 'DELETE' }),
   knowledgeDoc: (id) => request(`/api/knowledge/docs/${id}`),
+  viewKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}/view`, { method: 'POST' }),
+  starKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}/star`, { method: 'POST' }),
+  relatedKnowledgeDocs: (id, limit = 6) => request(`/api/knowledge/docs/${id}/related${qs({ limit })}`),
+  knowledgeDocVersions: (id) => request(`/api/knowledge/docs/${id}/versions`),
+  knowledgeDocVersion: (id, versionId) => request(`/api/knowledge/docs/${id}/versions/${versionId}`),
+  restoreKnowledgeDocVersion: (id, versionId) => request(`/api/knowledge/docs/${id}/versions/${versionId}/restore`, { method: 'POST' }),
+  downloadKnowledgeDoc: async (id) => {
+    const token = getAuthToken()
+    const response = await fetch(`${BASE}/api/knowledge/docs/${id}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return { blob: await response.blob(), filename: filenameFromResponse(response) }
+  },
   addKnowledgeDocText: (id, body) => request(`/api/knowledge/bases/${id}/docs/text`, { method: 'POST', body: JSON.stringify(body) }),
   addKnowledgeDocFile: (id, file, title = '') => {
     const form = new FormData()

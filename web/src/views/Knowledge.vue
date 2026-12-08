@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { api } from '../api/client'
@@ -9,59 +10,153 @@ import Icon from '../components/Icon.vue'
 
 marked.setOptions({ gfm: true, breaks: true })
 
+const route = useRoute()
+
 const palette = ['#7c6cff', '#3dd6f5', '#3ad9a2', '#f2b968', '#f47787', '#ff78be', '#5f9cf0', '#b18cff']
 
+const emptyStats = {
+  bases: 0, folders: 0, docs: 0, chars: 0, pinned: 0, starred: 0, views: 0,
+  recent: [], favorites: [], viewed: [], top_bases: [], tags: []
+}
+
+const templates = [
+  {
+    id: 'blank', label: '空白文档', icon: 'file', desc: '从零开始撰写',
+    title: '', content: ''
+  },
+  {
+    id: 'guide', label: '操作指南', icon: 'compass', desc: '步骤化的使用说明',
+    title: '操作指南',
+    content: '# 操作指南\n\n## 适用场景\n\n描述这份指南解决的问题。\n\n## 前置条件\n\n- 条件一\n- 条件二\n\n## 操作步骤\n\n1. 第一步\n2. 第二步\n3. 第三步\n\n## 常见问题\n\n> 遇到问题时在这里补充。\n'
+  },
+  {
+    id: 'faq', label: '常见问题', icon: 'message', desc: '问答式知识沉淀',
+    title: '常见问题',
+    content: '# 常见问题\n\n## Q1：这里写问题？\n\n在这里写答案。\n\n## Q2：这里写问题？\n\n在这里写答案。\n'
+  },
+  {
+    id: 'onboarding', label: '新人入职', icon: 'user', desc: '团队入门手册',
+    title: '新人入职指引',
+    content: '# 新人入职指引\n\n欢迎加入团队！这份文档帮助你快速上手。\n\n## 第一天\n\n- [ ] 领取账号\n- [ ] 加入项目群\n\n## 第一周\n\n- [ ] 熟悉项目结构\n- [ ] 阅读核心文档\n'
+  },
+  {
+    id: 'prd', label: '产品需求', icon: 'layers', desc: '结构化的需求文档',
+    title: '产品需求文档',
+    content: '# 产品需求文档\n\n## 背景\n\n## 目标\n\n## 用户故事\n\n作为用户，我希望……以便……\n\n## 功能范围\n\n## 验收标准\n\n- [ ] 标准一\n- [ ] 标准二\n'
+  }
+]
+
 const config = ref({ enabled: false, base_ids: [] })
-const stats = ref({ bases: 0, docs: 0, chars: 0, pinned: 0, recent: [], top_bases: [] })
+const stats = ref({ ...emptyStats })
 const bases = ref([])
 const loading = ref(false)
 
-const view = ref('home')
+const nav = ref('home')
+const sidebarOpen = ref(false)
+const baseQuery = ref('')
+const openBases = reactive(new Set())
+const trees = reactive({})
+
+const activeBaseId = ref('')
+const activeFolderId = ref(null)
+const activeTag = ref('')
+
+const baseDocs = ref([])
+const baseDocsTotal = ref(0)
+const baseDocsLoading = ref(false)
+const docQuery = ref('')
+const baseView = ref('list')
+
 const query = ref('')
-const activeBase = ref('')
 const searching = ref(false)
 const searched = ref(false)
-const lastQuery = ref('')
 const results = ref([])
 const resultTerms = ref([])
 const resultTook = ref(0)
 const resultTotal = ref(0)
+const lastQuery = ref('')
 
-const manageBaseId = ref('')
-const docs = ref([])
-const docsTotal = ref(0)
-const docsQuery = ref('')
+const globalDocs = ref([])
+const globalTotal = ref(0)
+const globalLoading = ref(false)
+
+const doc = ref(null)
+const docLoading = ref(false)
+const related = ref([])
+const docToc = ref([])
+const activeTocId = ref('')
+const versions = ref([])
+const versionOpen = ref(false)
+const previewVersion = ref(null)
 
 const editorOpen = ref(false)
 const editorMode = ref('create')
-const preview = ref(false)
+const editorView = ref('split')
+const editorFolders = ref([])
 const saving = ref(false)
-const form = reactive({ id: '', base_id: '', title: '', content: '', tags: '', pinned: false })
-const previewHtml = computed(() => {
-  try {
-    return DOMPurify.sanitize(marked.parse(form.content || ''))
-  } catch {
-    return ''
-  }
-})
+const contentRef = ref(null)
+const form = reactive({ id: '', base_id: '', folder_id: '', title: '', content: '', tags: '', pinned: false, starred: false })
 
 const baseModal = ref(false)
 const baseForm = reactive({ id: '', name: '', description: '', color: palette[0] })
-
-const confirm = reactive({ open: false, kind: '', id: '', title: '' })
-
+const folderModal = ref(false)
+const folderForm = reactive({ id: '', base_id: '', parent_id: '', name: '' })
+const confirm = reactive({ open: false, kind: '', id: '', title: '', extra: null })
 const fileInput = ref(null)
+const scrollRef = ref(null)
 
-const currentManage = computed(() => bases.value.find((b) => b.id === manageBaseId.value) || null)
+let searchTimer = null
+let docsTimer = null
+let searchSeq = 0
+let tocObserver = null
+
+const currentBase = computed(() => bases.value.find((b) => b.id === activeBaseId.value) || null)
+const currentTree = computed(() => trees[activeBaseId.value] || { folders: [], docs: [] })
+const currentFolder = computed(() => (currentTree.value.folders || []).find((f) => f.id === activeFolderId.value) || null)
+
+const filteredBases = computed(() => {
+  const q = baseQuery.value.trim().toLowerCase()
+  if (!q) return bases.value
+  return bases.value.filter(
+    (b) => (b.name || '').toLowerCase().includes(q) || (b.description || '').toLowerCase().includes(q)
+  )
+})
+
+const visibleBaseDocs = computed(() => {
+  const list = baseDocs.value || []
+  if (activeFolderId.value === null) return list
+  return list.filter((d) => (d.folder_id || '') === activeFolderId.value)
+})
+
 const suggestions = computed(() => {
   const items = bases.value.slice(0, 3).map((b) => b.name)
   items.push('产品说明', '操作手册', '常见问题')
   return [...new Set(items)].slice(0, 6)
 })
 
-let searchTimer = null
-let docsTimer = null
-let searchSeq = 0
+const docHtml = computed(() => renderMarkdown(doc.value?.content || ''))
+const previewHtml = computed(() => renderMarkdown(form.content || ''))
+const editorFolderOptions = computed(() => flattenFolders(editorFolders.value))
+const hasToc = computed(() => docToc.value.length > 1)
+
+const crumbs = computed(() => {
+  if (nav.value === 'base' && currentBase.value) {
+    const parts = [currentBase.value.name]
+    if (currentFolder.value) parts.push(currentFolder.value.name)
+    return parts
+  }
+  if (nav.value === 'doc' && doc.value) {
+    const parts = [doc.value.base_name || '知识库']
+    if (doc.value.folder_name) parts.push(doc.value.folder_name)
+    parts.push(doc.value.title)
+    return parts
+  }
+  if (nav.value === 'starred') return ['我的收藏']
+  if (nav.value === 'library') return ['全部文档']
+  if (nav.value === 'tags') return activeTag.value ? ['标签', activeTag.value] : ['标签']
+  if (nav.value === 'search') return ['检索结果']
+  return ['知识库']
+})
 
 function baseColor(base) {
   if (!base) return palette[0]
@@ -75,7 +170,7 @@ function baseColorBy(id, name) {
   return baseColor(bases.value.find((b) => b.id === id) || { id, name })
 }
 function gradient(color) {
-  return `linear-gradient(135deg, ${color}, color-mix(in srgb, ${color} 52%, #ffffff))`
+  return `linear-gradient(135deg, ${color}, color-mix(in srgb, ${color} 55%, #ffffff))`
 }
 function initial(name) {
   return (name || '?').trim().slice(0, 1).toUpperCase()
@@ -98,6 +193,23 @@ function fmtDate(value) {
   if (Number.isNaN(date.getTime())) return String(value).slice(0, 10)
   return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
+function timeAgo(value) {
+  if (!value) return '—'
+  const then = new Date(value).getTime()
+  if (Number.isNaN(then)) return fmtDate(value)
+  const diff = Date.now() - then
+  if (diff < 60000) return '刚刚'
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+  if (diff < 86400000 * 7) return `${Math.floor(diff / 86400000)} 天前`
+  return fmtDate(value)
+}
+function wordCount(text) {
+  return (text || '').replace(/\s+/g, '').length
+}
+function readingMinutes(text) {
+  return Math.max(1, Math.round(wordCount(text) / 400))
+}
 function escapeHtml(text) {
   return String(text || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 }
@@ -113,6 +225,56 @@ function highlight(text, terms) {
   } catch {
     return safe
   }
+}
+function renderMarkdown(text) {
+  let html = ''
+  try {
+    html = marked.parse(text || '')
+  } catch {
+    html = ''
+  }
+  const clean = DOMPurify.sanitize(html, { ADD_ATTR: ['id', 'target', 'rel'] })
+  let index = 0
+  return clean.replace(/<h([1-4])([^>]*)>/g, (match, level, attrs) => {
+    if (/\bid=/.test(attrs)) return match
+    const id = `sec-${index++}`
+    return `<h${level}${attrs} id="${id}">`
+  })
+}
+function buildToc(text) {
+  const lines = (text || '').split('\n')
+  const out = []
+  let inCode = false
+  let index = 0
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inCode = !inCode
+      continue
+    }
+    if (inCode) continue
+    const m = /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(line)
+    if (m) {
+      out.push({ level: m[1].length, text: m[2].replace(/[*_`~]/g, ''), id: `sec-${index}` })
+      index += 1
+    }
+  }
+  return out
+}
+function flattenFolders(folders) {
+  const out = []
+  const walk = (parentId, depth) => {
+    for (const folder of (folders || []).filter((f) => (f.parent_id || '') === parentId)) {
+      out.push({ ...folder, depth })
+      walk(folder.id, depth + 1)
+    }
+  }
+  walk('', 0)
+  return out
+}
+function treeFoldersFor(baseId) {
+  const tree = trees[baseId]
+  if (!tree) return []
+  return flattenFolders(tree.folders || [])
 }
 
 async function loadConfig() {
@@ -132,7 +294,7 @@ async function toggleAI() {
 }
 async function loadStats() {
   try {
-    stats.value = await api.knowledgeStats()
+    stats.value = { ...emptyStats, ...(await api.knowledgeStats()) }
   } catch {
     /* keep defaults */
   }
@@ -149,38 +311,106 @@ async function refresh() {
   loading.value = true
   try {
     await Promise.all([loadStats(), loadBases()])
-    if (manageBaseId.value && !bases.value.some((b) => b.id === manageBaseId.value)) {
-      manageBaseId.value = bases.value[0]?.id || ''
-    }
-    if (activeBase.value && !bases.value.some((b) => b.id === activeBase.value)) {
-      activeBase.value = ''
+    if (activeBaseId.value && !bases.value.some((b) => b.id === activeBaseId.value)) {
+      activeBaseId.value = ''
+      if (nav.value === 'base' || nav.value === 'doc') goHome()
     }
   } finally {
     loading.value = false
   }
 }
+async function loadTree(baseId) {
+  try {
+    trees[baseId] = await api.knowledgeTree(baseId)
+  } catch {
+    trees[baseId] = { folders: [], docs: [] }
+  }
+}
+
+function toggleBase(id) {
+  if (openBases.has(id)) {
+    openBases.delete(id)
+    return
+  }
+  openBases.add(id)
+  if (!trees[id]) loadTree(id)
+}
+
+function closeSidebar() {
+  sidebarOpen.value = false
+}
+
+function goHome() {
+  nav.value = 'home'
+  activeBaseId.value = ''
+  activeFolderId.value = null
+  sidebarOpen.value = false
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
+}
+
+async function openBase(id, folderId = null) {
+  activeBaseId.value = id
+  activeFolderId.value = folderId
+  nav.value = 'base'
+  docQuery.value = ''
+  sidebarOpen.value = false
+  openBases.add(id)
+  if (!trees[id]) await loadTree(id)
+  await loadBaseDocs()
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
+}
+
+async function openFolder(baseId, folderId) {
+  await openBase(baseId, folderId)
+}
+
+async function loadBaseDocs() {
+  if (!activeBaseId.value) {
+    baseDocs.value = []
+    baseDocsTotal.value = 0
+    return
+  }
+  baseDocsLoading.value = true
+  try {
+    const res = await api.knowledgeDocs(activeBaseId.value, { q: docQuery.value.trim(), limit: 500 })
+    baseDocs.value = res.docs || []
+    baseDocsTotal.value = res.total || baseDocs.value.length
+  } catch {
+    baseDocs.value = []
+    baseDocsTotal.value = 0
+  } finally {
+    baseDocsLoading.value = false
+  }
+}
+function onDocQuery() {
+  clearTimeout(docsTimer)
+  docsTimer = setTimeout(loadBaseDocs, 260)
+}
 
 function onQueryInput() {
   clearTimeout(searchTimer)
   if (!query.value.trim()) {
-    resetSearch()
+    if (nav.value === 'search') goHome()
     return
   }
-  searchTimer = setTimeout(() => doSearch(), 320)
+  searchTimer = setTimeout(() => doSearch(), 340)
 }
 async function doSearch() {
   clearTimeout(searchTimer)
   const q = query.value.trim()
   if (!q) {
-    resetSearch()
+    if (nav.value === 'search') goHome()
     return
   }
   const seq = ++searchSeq
   searching.value = true
   searched.value = true
+  nav.value = 'search'
   lastQuery.value = q
+  sidebarOpen.value = false
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
   try {
-    const res = await api.searchKnowledge({ query: q, base_ids: activeBase.value ? [activeBase.value] : [], limit: 40 })
+    const res = await api.searchKnowledge({ query: q, limit: 40 })
     if (seq !== searchSeq) return
     results.value = res.hits || []
     resultTerms.value = res.terms || []
@@ -192,6 +422,10 @@ async function doSearch() {
     if (seq === searchSeq) searching.value = false
   }
 }
+function quickSearch(text) {
+  query.value = text
+  doSearch()
+}
 function resetSearch() {
   clearTimeout(searchTimer)
   searchSeq += 1
@@ -202,46 +436,92 @@ function resetSearch() {
   resultTotal.value = 0
   lastQuery.value = ''
   searching.value = false
-}
-function setBaseFilter(id) {
-  activeBase.value = id === '' ? '' : activeBase.value === id ? '' : id
-  if (query.value.trim()) doSearch()
-}
-function applySuggestion(text) {
-  query.value = text
-  doSearch()
+  if (nav.value === 'search') goHome()
 }
 
-async function enterManage(baseId) {
-  view.value = 'manage'
-  const target = baseId || manageBaseId.value || bases.value[0]?.id || ''
-  manageBaseId.value = target
-  docsQuery.value = ''
-  await loadDocs()
+async function openStarred() {
+  nav.value = 'starred'
+  activeBaseId.value = ''
+  sidebarOpen.value = false
+  await loadGlobal({ starred: true })
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
 }
-function selectManage(id) {
-  manageBaseId.value = id
-  docsQuery.value = ''
-  loadDocs()
+async function openLibrary() {
+  nav.value = 'library'
+  activeBaseId.value = ''
+  activeTag.value = ''
+  sidebarOpen.value = false
+  await loadGlobal({})
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
 }
-function onDocsQuery() {
-  clearTimeout(docsTimer)
-  docsTimer = setTimeout(loadDocs, 260)
+function goTags() {
+  nav.value = 'tags'
+  activeTag.value = ''
+  sidebarOpen.value = false
 }
-async function loadDocs() {
-  if (!manageBaseId.value) {
-    docs.value = []
-    docsTotal.value = 0
-    return
-  }
+async function openTag(tag) {
+  nav.value = 'tags'
+  activeTag.value = tag
+  sidebarOpen.value = false
+  await loadGlobal({ tag })
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
+}
+async function loadGlobal(params) {
+  globalLoading.value = true
   try {
-    const res = await api.knowledgeDocs(manageBaseId.value, { q: docsQuery.value.trim(), limit: 500 })
-    docs.value = res.docs || []
-    docsTotal.value = res.total || docs.value.length
+    const res = await api.knowledgeAllDocs({ ...params, limit: 200 })
+    globalDocs.value = res.docs || []
+    globalTotal.value = res.total || globalDocs.value.length
   } catch {
-    docs.value = []
-    docsTotal.value = 0
+    globalDocs.value = []
+    globalTotal.value = 0
+  } finally {
+    globalLoading.value = false
   }
+}
+
+async function openDoc(id) {
+  nav.value = 'doc'
+  sidebarOpen.value = false
+  docLoading.value = true
+  previewVersion.value = null
+  activeTocId.value = ''
+  try {
+    doc.value = await api.knowledgeDoc(id)
+    docToc.value = buildToc(doc.value?.content || '')
+    if (scrollRef.value) scrollRef.value.scrollTop = 0
+    api.viewKnowledgeDoc(id).catch(() => {})
+    api.relatedKnowledgeDocs(id).then((res) => { related.value = res.docs || [] }).catch(() => { related.value = [] })
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+    goHome()
+  } finally {
+    docLoading.value = false
+  }
+  await nextTick()
+  setupTocObserver()
+}
+
+function setupTocObserver() {
+  if (tocObserver) tocObserver.disconnect()
+  if (!hasToc.value) return
+  const root = scrollRef.value
+  if (!root) return
+  const headings = docToc.value.map((item) => document.getElementById(item.id)).filter(Boolean)
+  if (!headings.length || typeof IntersectionObserver === 'undefined') return
+  tocObserver = new IntersectionObserver(
+    (entries) => {
+      const visible = entries.filter((e) => e.isIntersecting)
+      if (visible.length) activeTocId.value = visible[0].target.id
+    },
+    { root, rootMargin: '-12% 0px -70% 0px', threshold: 0 }
+  )
+  headings.forEach((heading) => tocObserver.observe(heading))
+}
+function scrollToHeading(id) {
+  const el = document.getElementById(id)
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  activeTocId.value = id
 }
 
 function openCreateDoc(baseId) {
@@ -251,30 +531,59 @@ function openCreateDoc(baseId) {
     return
   }
   editorMode.value = 'create'
-  preview.value = false
+  editorView.value = 'split'
   form.id = ''
-  form.base_id = baseId || manageBaseId.value || activeBase.value || bases.value[0].id
+  form.base_id = baseId || activeBaseId.value || bases.value[0].id
+  form.folder_id = activeFolderId.value || ''
   form.title = ''
   form.content = ''
   form.tags = ''
   form.pinned = false
+  form.starred = false
+  loadEditorFolders(form.base_id)
   editorOpen.value = true
 }
-async function openDoc(id) {
+async function openEditDoc(target) {
+  const id = typeof target === 'string' ? target : target?.id
+  if (!id) return
   try {
-    const doc = await api.knowledgeDoc(id)
+    const data = target?.content && target?.base_id ? target : await api.knowledgeDoc(id)
     editorMode.value = 'edit'
-    preview.value = false
-    form.id = doc.id
-    form.base_id = doc.base_id
-    form.title = doc.title
-    form.content = doc.content
-    form.tags = (doc.tags || []).join(', ')
-    form.pinned = Boolean(doc.pinned)
+    editorView.value = 'split'
+    form.id = data.id
+    form.base_id = data.base_id
+    form.folder_id = data.folder_id || ''
+    form.title = data.title
+    form.content = data.content
+    form.tags = (data.tags || []).join(', ')
+    form.pinned = Boolean(data.pinned)
+    form.starred = Boolean(data.starred)
+    await loadEditorFolders(form.base_id)
     editorOpen.value = true
   } catch (error) {
     toast(error.message, 'bad', 5000)
   }
+}
+async function loadEditorFolders(baseId) {
+  if (!baseId) {
+    editorFolders.value = []
+    return
+  }
+  try {
+    const res = await api.knowledgeFolders(baseId)
+    editorFolders.value = res.folders || []
+  } catch {
+    editorFolders.value = []
+  }
+}
+async function onEditorBaseChange() {
+  form.folder_id = ''
+  await loadEditorFolders(form.base_id)
+}
+function applyTemplate(item) {
+  form.title = item.title
+  form.content = item.content
+  if (item.id !== 'blank') editorView.value = 'split'
 }
 async function saveDoc() {
   if (!form.base_id) {
@@ -290,42 +599,126 @@ async function saveDoc() {
     title: form.title.trim(),
     content: form.content,
     tags: form.tags,
-    pinned: form.pinned
+    pinned: form.pinned,
+    starred: form.starred,
+    folder_id: form.folder_id || ''
   }
   try {
+    let saved
     if (editorMode.value === 'edit') {
-      await api.updateKnowledgeDoc(form.id, { ...payload, base_id: form.base_id })
+      saved = await api.updateKnowledgeDoc(form.id, { ...payload, base_id: form.base_id })
       toast('已保存', 'good')
     } else {
-      await api.addKnowledgeDocText(form.base_id, payload)
+      saved = await api.addKnowledgeDocText(form.base_id, payload)
       toast('文档已创建', 'good')
     }
     editorOpen.value = false
     await refresh()
-    if (view.value === 'manage') await loadDocs()
+    if (trees[form.base_id]) await loadTree(form.base_id)
+    if (nav.value === 'base') {
+      if (activeBaseId.value !== form.base_id) await openBase(form.base_id)
+      else await loadBaseDocs()
+    }
+    if (nav.value === 'starred') await loadGlobal({ starred: true })
+    if (nav.value === 'library') await loadGlobal({})
+    if (nav.value === 'tags' && activeTag.value) await loadGlobal({ tag: activeTag.value })
     if (searched.value && query.value.trim()) await doSearch()
+    const targetId = editorMode.value === 'edit' ? form.id : saved?.id
+    if (targetId) await openDoc(targetId)
   } catch (error) {
     toast(error.message, 'bad', 6000)
   } finally {
     saving.value = false
   }
 }
+function applyMd(before, after = '', placeholder = '文本') {
+  const ta = contentRef.value
+  if (!ta) return
+  const start = ta.selectionStart
+  const end = ta.selectionEnd
+  const value = form.content
+  const selected = value.slice(start, end) || placeholder
+  form.content = value.slice(0, start) + before + selected + after + value.slice(end)
+  nextTick(() => {
+    ta.focus()
+    const pos = start + before.length + selected.length
+    ta.setSelectionRange(pos, pos)
+  })
+}
+function applyLine(prefix) {
+  const ta = contentRef.value
+  if (!ta) return
+  const start = ta.selectionStart
+  const end = ta.selectionEnd
+  const value = form.content
+  const lineStart = value.lastIndexOf('\n', start - 1) + 1
+  form.content = value.slice(0, lineStart) + prefix + value.slice(lineStart)
+  nextTick(() => {
+    ta.focus()
+    ta.setSelectionRange(start + prefix.length, end + prefix.length)
+  })
+}
+
+async function toggleStarDoc(id) {
+  try {
+    const res = await api.starKnowledgeDoc(id)
+    if (doc.value && doc.value.id === id) doc.value.starred = res.starred
+    const item = baseDocs.value.find((d) => d.id === id) || globalDocs.value.find((d) => d.id === id)
+    if (item) item.starred = res.starred
+    toast(res.starred ? '已加入收藏' : '已取消收藏', 'good', 1800)
+    await loadStats()
+    if (nav.value === 'starred') await loadGlobal({ starred: true })
+    else if (nav.value === 'library') await loadGlobal({})
+    else if (nav.value === 'tags' && activeTag.value) await loadGlobal({ tag: activeTag.value })
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+  }
+}
 async function copyDoc(id) {
   try {
-    await api.duplicateKnowledgeDoc(id)
+    const res = await api.duplicateKnowledgeDoc(id)
     toast('已复制为副本', 'good')
     await refresh()
-    if (view.value === 'manage') await loadDocs()
-    if (searched.value) await doSearch()
+    if (activeBaseId.value) {
+      await loadTree(activeBaseId.value)
+      if (nav.value === 'base') await loadBaseDocs()
+    }
+    if (res?.id) await openDoc(res.id)
   } catch (error) {
     toast(error.message, 'bad', 6000)
   }
 }
-function askDeleteDoc(doc) {
+async function downloadDoc(target) {
+  const id = typeof target === 'string' ? target : target?.id
+  try {
+    const { blob, filename } = await api.downloadKnowledgeDoc(id)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename || 'document.md'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (error) {
+    toast(error.message || '导出失败', 'bad', 5000)
+  }
+}
+async function copyLink(id) {
+  const link = `${window.location.origin}${window.location.pathname}#/knowledge?doc=${encodeURIComponent(id)}`
+  try {
+    await navigator.clipboard.writeText(link)
+    toast('链接已复制', 'good', 2000)
+  } catch {
+    toast('复制失败，请手动复制', 'warn', 3000)
+  }
+}
+
+function askDeleteDoc(target) {
   confirm.open = true
   confirm.kind = 'doc'
-  confirm.id = doc.id
-  confirm.title = doc.title || '未命名文档'
+  confirm.id = target.id
+  confirm.title = target.title || '未命名文档'
 }
 function askDeleteBase(base) {
   if (!base?.id) return
@@ -334,21 +727,42 @@ function askDeleteBase(base) {
   confirm.id = base.id
   confirm.title = base.name || '未命名知识库'
 }
+function askDeleteFolder(folder) {
+  confirm.open = true
+  confirm.kind = 'folder'
+  confirm.id = folder.id
+  confirm.title = folder.name || '未命名文件夹'
+}
 async function confirmDelete() {
   const { kind, id } = confirm
   try {
     if (kind === 'base') {
       await api.deleteKnowledgeBase(id)
-      if (manageBaseId.value === id) manageBaseId.value = ''
+      if (activeBaseId.value === id) goHome()
+      delete trees[id]
+      openBases.delete(id)
+      baseModal.value = false
       toast('知识库已删除', 'good')
+    } else if (kind === 'folder') {
+      await api.deleteKnowledgeFolder(id)
+      if (activeFolderId.value === id) activeFolderId.value = null
+      folderModal.value = false
+      toast('文件夹已删除', 'good')
     } else {
       await api.deleteKnowledgeDoc(id)
-      if (editorOpen.value && form.id === id) editorOpen.value = false
+      if (doc.value && doc.value.id === id) goHome()
+      if (form.id === id) editorOpen.value = false
       toast('文档已删除', 'good')
     }
     confirm.open = false
     await refresh()
-    if (view.value === 'manage') await loadDocs()
+    if (activeBaseId.value) {
+      await loadTree(activeBaseId.value)
+      if (nav.value === 'base') await loadBaseDocs()
+    }
+    if (nav.value === 'starred') await loadGlobal({ starred: true })
+    if (nav.value === 'library') await loadGlobal({})
+    if (nav.value === 'tags' && activeTag.value) await loadGlobal({ tag: activeTag.value })
     if (searched.value && query.value.trim()) await doSearch()
   } catch (error) {
     toast(error.message, 'bad', 6000)
@@ -375,12 +789,14 @@ async function saveBase() {
       toast('已保存', 'good')
     } else {
       const created = await api.createKnowledgeBase({ name, description: baseForm.description, color: baseForm.color })
-      manageBaseId.value = created.id
       toast('知识库已创建', 'good')
+      await refresh()
+      baseModal.value = false
+      await openBase(created.id)
+      return
     }
     baseModal.value = false
     await refresh()
-    if (view.value === 'manage') await loadDocs()
   } catch (error) {
     toast(error.message, 'bad', 6000)
   } finally {
@@ -388,11 +804,72 @@ async function saveBase() {
   }
 }
 
-function pickFile() {
-  if (view.value === 'manage' && !manageBaseId.value) {
+function openFolderModal(folder) {
+  if (!activeBaseId.value) {
     toast('请先选择知识库', 'warn')
     return
   }
+  folderForm.id = folder?.id || ''
+  folderForm.base_id = folder?.base_id || activeBaseId.value
+  folderForm.parent_id = folder?.parent_id || (activeFolderId.value || '')
+  folderForm.name = folder?.name || ''
+  folderModal.value = true
+}
+async function saveFolder() {
+  const name = folderForm.name.trim()
+  if (!name) {
+    toast('文件夹名称不能为空', 'bad')
+    return
+  }
+  saving.value = true
+  try {
+    if (folderForm.id) {
+      await api.updateKnowledgeFolder(folderForm.id, { name, parent_id: folderForm.parent_id })
+      toast('已保存', 'good')
+    } else {
+      await api.createKnowledgeFolder(folderForm.base_id, { name, parent_id: folderForm.parent_id })
+      toast('文件夹已创建', 'good')
+    }
+    folderModal.value = false
+    await loadTree(folderForm.base_id)
+  } catch (error) {
+    toast(error.message, 'bad', 6000)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function openVersions() {
+  if (!doc.value) return
+  try {
+    const res = await api.knowledgeDocVersions(doc.value.id)
+    versions.value = res.versions || []
+    versionOpen.value = true
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+  }
+}
+async function viewVersion(version) {
+  try {
+    previewVersion.value = await api.knowledgeDocVersion(doc.value.id, version.id)
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+  }
+}
+async function restoreVersion(version) {
+  try {
+    await api.restoreKnowledgeDocVersion(doc.value.id, version.id)
+    toast('已恢复所选版本', 'good')
+    versionOpen.value = false
+    previewVersion.value = null
+    await openDoc(doc.value.id)
+    await refresh()
+  } catch (error) {
+    toast(error.message, 'bad', 6000)
+  }
+}
+
+function pickFile() {
   if (!bases.value.length) {
     toast('请先创建一个知识库', 'warn')
     openBaseModal()
@@ -404,18 +881,19 @@ async function uploadFile(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
   if (!file) return
-  const baseId = view.value === 'manage' ? manageBaseId.value : activeBase.value || manageBaseId.value || bases.value[0]?.id
+  const baseId = activeBaseId.value || bases.value[0]?.id
   if (!baseId) {
     toast('请先选择一个知识库', 'warn')
     return
   }
   loading.value = true
   try {
-    await api.addKnowledgeDocFile(baseId, file)
+    const res = await api.addKnowledgeDocFile(baseId, file)
     toast('文件已导入', 'good')
     await refresh()
-    if (view.value === 'manage') await loadDocs()
-    if (searched.value && query.value.trim()) await doSearch()
+    if (trees[baseId]) await loadTree(baseId)
+    if (nav.value === 'base' && activeBaseId.value === baseId) await loadBaseDocs()
+    if (res?.id) await openDoc(res.id)
   } catch (error) {
     toast(error.message, 'bad', 7000)
   } finally {
@@ -426,314 +904,635 @@ async function uploadFile(event) {
 onMounted(async () => {
   await loadConfig()
   await refresh()
-  manageBaseId.value = bases.value[0]?.id || ''
+  const deepDoc = typeof route.query.doc === 'string' ? route.query.doc : ''
+  if (deepDoc) {
+    await openDoc(deepDoc)
+  }
 })
 </script>
 
 <template>
-  <div class="page kb">
-    <header class="hero">
-      <div class="hero-glow" aria-hidden="true"></div>
-      <div class="hero-top">
-        <div class="hero-main">
-          <div class="kicker"><Icon name="book" :size="13" /> {{ t('kb.kicker', {}, '本地知识库') }}</div>
-          <h1>{{ t('kb.title', {}, '知识库') }}</h1>
-          <p>{{ t('kb.subtitle', {}, '本地优先的团队知识系统：智能检索、随手编辑、AI 随取随用。') }}</p>
-          <div class="hero-chips">
-            <span class="chip"><Icon name="database" :size="13" /> {{ stats.bases }} 知识库</span>
-            <span class="chip"><Icon name="file" :size="13" /> {{ fmtNum(stats.docs) }} 文档</span>
-            <span class="chip"><Icon name="layers" :size="13" /> {{ fmtNum(stats.chars) }} 字</span>
-            <button class="chip ai" :class="{ on: config.enabled }" title="点击切换 AI 检索" @click="toggleAI"><span class="dot"></span>{{ config.enabled ? 'AI 检索已开启' : 'AI 检索未开启' }}</button>
+  <div class="kb">
+    <div v-if="sidebarOpen" class="kb-scrim" @click="closeSidebar"></div>
+
+    <aside class="kb-side" :class="{ open: sidebarOpen }">
+      <div class="side-head">
+        <div class="side-brand">
+          <span class="side-logo"><Icon name="book" :size="20" /></span>
+          <div class="side-brand-text">
+            <b>知识库</b>
+            <span>Knowledge Studio</span>
           </div>
         </div>
-        <div class="hero-actions">
-          <button class="btn ghost" :disabled="loading" @click="pickFile"><Icon name="upload" :size="15" /> 导入文件</button>
-          <button class="btn primary" @click="openCreateDoc()"><Icon name="plus" :size="15" /> 新建文档</button>
-        </div>
+        <button class="icon-btn side-close" title="关闭" @click="closeSidebar"><Icon name="close" :size="16" /></button>
       </div>
 
-      <div v-if="view === 'home'" class="search-zone">
-        <div class="search-box">
-          <Icon name="search" :size="20" class="s-ico" />
-          <input v-model="query" :placeholder="t('kb.searchPh', {}, '搜索全部知识库，回车开始检索…')" @input="onQueryInput" @keydown.enter="doSearch" />
-          <button v-if="query" class="clear" title="清空" @click="resetSearch"><Icon name="close" :size="15" /></button>
-          <button class="go" :disabled="searching" @click="doSearch"><Icon name="search" :size="16" /> {{ searching ? '检索中' : '检索' }}</button>
+      <div class="side-scroll">
+        <div class="side-search">
+          <Icon name="search" :size="15" />
+          <input v-model="baseQuery" placeholder="筛选知识库" />
+          <button v-if="baseQuery" class="clear-mini" @click="baseQuery = ''"><Icon name="close" :size="12" /></button>
         </div>
-        <div class="filters">
-          <button class="filter-chip" :class="{ active: !activeBase }" @click="setBaseFilter('')">全部知识库</button>
-          <button v-for="b in bases" :key="b.id" class="filter-chip" :class="{ active: activeBase === b.id }" @click="setBaseFilter(b.id)">
-            <span class="cdot" :style="{ background: baseColor(b) }"></span>{{ b.name }}
+
+        <button class="side-cta" @click="openBaseModal()"><Icon name="plus" :size="15" /> 新建知识库</button>
+
+        <nav class="side-nav">
+          <button :class="{ active: nav === 'home' }" @click="goHome"><Icon name="home" :size="16" /> 首页</button>
+          <button :class="{ active: nav === 'library' }" @click="openLibrary"><Icon name="layers" :size="16" /> 全部文档</button>
+          <button :class="{ active: nav === 'starred' }" @click="openStarred">
+            <Icon name="star" :size="16" /> 我的收藏
+            <span v-if="stats.starred" class="nav-count">{{ stats.starred }}</span>
           </button>
-          <span v-if="!bases.length" class="filters-hint">还没有知识库，先创建一个吧</span>
-        </div>
-      </div>
-    </header>
+          <button :class="{ active: nav === 'tags' && !activeTag }" @click="goTags"><Icon name="tag" :size="16" /> 标签</button>
+        </nav>
 
-    <div class="viewbar">
-      <div class="segmented">
-        <button :class="{ active: view === 'home' }" @click="view = 'home'"><Icon name="search" :size="15" /> 检索</button>
-        <button :class="{ active: view === 'manage' }" @click="enterManage()"><Icon name="folder" :size="15" /> 文档管理</button>
-      </div>
-      <span class="viewbar-hint">{{ view === 'home' ? '输入关键词，回车即可检索全部本地资料' : '在本地整理你的知识资产，随改随存' }}</span>
-    </div>
-
-    <section v-if="view === 'home' && searched" class="results">
-      <div class="results-head">
-        <div class="results-title">
-          <Icon name="search" :size="16" />
-          <b>“{{ lastQuery }}”</b>
-          <span class="muted">{{ resultTotal }} 条结果 · {{ resultTook }}ms</span>
-          <span v-if="activeBase" class="scope">范围：{{ baseName(activeBase) }}</span>
-        </div>
-        <button class="btn sm ghost" @click="resetSearch"><Icon name="close" :size="14" /> 返回首页</button>
-      </div>
-
-      <div v-if="searching && !results.length" class="empty big">
-        <span class="spin"><Icon name="refresh" :size="24" /></span>
-        <b>正在检索…</b>
-        <p>在全部本地文档中查找相关内容。</p>
-      </div>
-      <div v-else-if="!results.length" class="empty big">
-        <Icon name="search" :size="30" />
-        <b>没有找到相关内容</b>
-        <p>换个关键词，或到「文档管理」里补充资料。</p>
-        <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建文档</button>
-      </div>
-      <div v-else class="result-list">
-        <article v-for="hit in results" :key="hit.id" class="result">
-          <div class="result-top">
-            <button class="result-title" @click="openDoc(hit.id)">{{ hit.title }}</button>
-            <span v-if="hit.pinned" class="pin-badge"><Icon name="pin" :size="12" /> 置顶</span>
-            <span class="score muted">{{ hit.score }}</span>
+        <div class="side-group">
+          <div class="side-group-head">
+            <span>知识库</span>
+            <button class="mini-add" title="新建" @click="openBaseModal()"><Icon name="plus" :size="13" /></button>
           </div>
-          <p class="result-snippet" v-html="highlight(hit.snippet, resultTerms)"></p>
-          <div class="result-foot">
-            <span class="base-badge"><span class="cdot" :style="{ background: baseColorBy(hit.base_id, hit.base_name) }"></span>{{ hit.base_name || '未分组' }}</span>
-            <span class="meta"><Icon name="clock" :size="12" /> {{ fmtDate(hit.updated_at) }}</span>
-            <span v-if="hit.tags && hit.tags.length" class="tags">
-              <span v-for="tag in hit.tags" :key="tag" class="tag">#{{ tag }}</span>
-            </span>
-            <span class="sp"></span>
-            <div class="row-actions">
-              <button class="pill-btn" @click="openDoc(hit.id)"><Icon name="edit" :size="14" /> 编辑</button>
-              <button class="pill-btn" title="复制" @click="copyDoc(hit.id)"><Icon name="copy" :size="14" /></button>
-              <button class="pill-btn danger" @click="askDeleteDoc(hit)"><Icon name="trash" :size="14" /> 删除</button>
+          <div class="base-list">
+            <div v-for="b in filteredBases" :key="b.id" class="base-entry">
+              <div class="base-row" :class="{ active: activeBaseId === b.id && nav === 'base' && activeFolderId === null }">
+                <button class="base-main" @click="openBase(b.id)">
+                  <span class="base-dot" :style="{ background: baseColor(b) }"></span>
+                  <span class="base-name">{{ b.name }}</span>
+                  <span class="base-count">{{ b.doc_count }}</span>
+                </button>
+                <button class="base-caret" :class="{ open: openBases.has(b.id) }" @click.stop="toggleBase(b.id)">
+                  <Icon name="chevron-down" :size="12" />
+                </button>
+              </div>
+              <div v-if="openBases.has(b.id)" class="folder-tree">
+                <button
+                  class="folder-row all"
+                  :class="{ active: activeBaseId === b.id && nav === 'base' && activeFolderId === null }"
+                  @click="openBase(b.id, null)"
+                >
+                  <Icon name="layers" :size="13" /> 全部文档
+                  <span class="folder-count">{{ b.doc_count }}</span>
+                </button>
+                <button
+                  v-for="f in treeFoldersFor(b.id)"
+                  :key="f.id"
+                  class="folder-row"
+                  :class="{ active: activeBaseId === b.id && nav === 'base' && activeFolderId === f.id }"
+                  :style="{ paddingLeft: `${14 + f.depth * 14}px` }"
+                  @click="openFolder(b.id, f.id)"
+                >
+                  <Icon name="folder" :size="13" />
+                  <span class="folder-name">{{ f.name }}</span>
+                </button>
+                <div v-if="!treeFoldersFor(b.id).length" class="folder-empty">暂无文件夹</div>
+              </div>
             </div>
+            <div v-if="!filteredBases.length" class="side-empty">暂无知识库</div>
           </div>
-        </article>
-      </div>
-    </section>
+        </div>
 
-    <section v-else-if="view === 'home'" class="dashboard">
-      <div class="stat-row">
-        <div class="stat">
-          <span class="stat-ico"><Icon name="database" :size="18" /></span>
-          <div class="stat-body"><b>{{ stats.bases }}</b><span>知识库</span></div>
-        </div>
-        <div class="stat">
-          <span class="stat-ico c2"><Icon name="file" :size="18" /></span>
-          <div class="stat-body"><b>{{ fmtNum(stats.docs) }}</b><span>文档</span></div>
-        </div>
-        <div class="stat">
-          <span class="stat-ico c3"><Icon name="layers" :size="18" /></span>
-          <div class="stat-body"><b>{{ fmtNum(stats.chars) }}</b><span>知识字数</span></div>
-        </div>
-        <div class="stat">
-          <span class="stat-ico c4"><Icon name="sparkles" :size="18" /></span>
-          <div class="stat-body"><b>{{ config.enabled ? '已开启' : '未开启' }}</b><span>AI 检索</span></div>
-        </div>
-      </div>
-
-      <div class="dash-grid">
-        <section class="panel collection">
-          <div class="panel-head">
-            <div class="panel-title"><Icon name="database" :size="16" /> 我的知识库</div>
-            <button class="link-btn" @click="openBaseModal()"><Icon name="plus" :size="14" /> 新建</button>
-          </div>
-          <div class="base-grid">
-            <article v-for="b in bases" :key="b.id" class="base-card" @click="enterManage(b.id)">
-              <div class="base-card-top">
-                <span class="base-avatar" :style="{ background: gradient(baseColor(b)) }">{{ initial(b.name) }}</span>
-                <div class="base-card-id">
-                  <b class="truncate">{{ b.name }}</b>
-                  <span class="muted truncate">{{ b.doc_count }} 篇 · 更新 {{ fmtDate(b.updated_at) }}</span>
-                </div>
-              </div>
-              <p class="base-desc clamp2">{{ b.description || '暂无描述，点击进入整理文档' }}</p>
-              <div class="base-card-foot" @click.stop>
-                <span class="link-btn" @click="enterManage(b.id)">打开 <Icon name="arrow-right" :size="12" /></span>
-                <div class="row-actions">
-                  <button class="icon-btn" title="编辑" @click="openBaseModal(b)"><Icon name="edit" :size="14" /></button>
-                  <button class="icon-btn danger" title="删除" @click="askDeleteBase(b)"><Icon name="trash" :size="14" /></button>
-                </div>
-              </div>
-            </article>
-            <button class="base-card create" @click="openBaseModal()">
-              <span class="base-avatar ghost"><Icon name="plus" :size="20" /></span>
-              <div class="base-card-id"><b>新建知识库</b><span class="muted">按主题组织资料</span></div>
+        <div v-if="stats.tags && stats.tags.length" class="side-group">
+          <div class="side-group-head"><span>热门标签</span></div>
+          <div class="side-tags">
+            <button v-for="tg in stats.tags.slice(0, 14)" :key="tg.name" @click="openTag(tg.name)">
+              #{{ tg.name }}<em>{{ tg.count }}</em>
             </button>
           </div>
-        </section>
-
-        <section class="panel recent">
-          <div class="panel-head">
-            <div class="panel-title"><Icon name="clock" :size="16" /> 最近更新</div>
-            <button class="link-btn" @click="enterManage()">全部 <Icon name="arrow-right" :size="13" /></button>
-          </div>
-          <div v-if="stats.recent && stats.recent.length" class="recent-list">
-            <article v-for="doc in stats.recent" :key="doc.id" class="recent-row">
-              <span class="recent-ico" :class="{ pin: doc.pinned }"><Icon :name="doc.pinned ? 'pin' : 'file'" :size="15" /></span>
-              <div class="recent-main" @click="openDoc(doc.id)">
-                <b class="truncate">{{ doc.title }}</b>
-                <span class="muted truncate">{{ doc.base_name || '未分组' }} · {{ fmtDate(doc.updated_at) }}</span>
-              </div>
-              <div class="row-actions">
-                <button class="icon-btn" title="编辑" @click="openDoc(doc.id)"><Icon name="edit" :size="14" /></button>
-                <button class="icon-btn danger" title="删除" @click="askDeleteDoc(doc)"><Icon name="trash" :size="14" /></button>
-              </div>
-            </article>
-          </div>
-          <div v-else class="empty">
-            <Icon name="file" :size="26" />
-            <b>还没有文档</b>
-            <p>新建一篇，或导入 txt / md / pdf / docx。</p>
-            <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建文档</button>
-          </div>
-        </section>
+        </div>
       </div>
 
-      <section class="panel quick">
-        <div class="panel-head"><div class="panel-title"><Icon name="sparkles" :size="16" /> 试试这样搜</div></div>
-        <div class="quick-chips">
-          <button v-for="item in suggestions" :key="item" @click="applySuggestion(item)"><Icon name="search" :size="13" /> {{ item }}</button>
-        </div>
-      </section>
-    </section>
+      <div class="side-foot">
+        <span class="status-dot" :class="config.enabled ? 'done' : ''"></span>
+        <span class="foot-label">{{ config.enabled ? 'AI 检索已开启' : 'AI 检索未开启' }}</span>
+        <button class="foot-toggle" :class="{ on: config.enabled }" @click="toggleAI"></button>
+      </div>
+    </aside>
 
-    <section v-else class="manage">
-      <aside class="manage-side panel">
-        <div class="panel-head">
-          <div class="panel-title"><Icon name="database" :size="16" /> 知识库</div>
-          <button class="link-btn" @click="openBaseModal()"><Icon name="plus" :size="14" /> 新建</button>
+    <section class="kb-body">
+      <header class="kb-toolbar">
+        <button class="icon-btn menu-btn" title="菜单" @click="sidebarOpen = true"><Icon name="menu" :size="17" /></button>
+        <div class="crumbs">
+          <template v-for="(crumb, index) in crumbs" :key="index">
+            <span class="crumb-sep" v-if="index">/</span>
+            <span class="crumb" :class="{ last: index === crumbs.length - 1 }">{{ crumb }}</span>
+          </template>
         </div>
-        <div class="side-list">
-          <button
-            v-for="b in bases"
-            :key="b.id"
-            class="side-item"
-            :class="{ active: manageBaseId === b.id }"
-            @click="selectManage(b.id)"
-          >
-            <span class="cdot big" :style="{ background: baseColor(b) }"></span>
-            <span class="side-meta"><b class="truncate">{{ b.name }}</b><span class="muted">{{ b.doc_count }} 篇</span></span>
-            <span class="side-acts" @click.stop>
-              <button class="icon-btn" title="编辑" @click="openBaseModal(b)"><Icon name="edit" :size="13" /></button>
-              <button class="icon-btn danger" title="删除" @click="askDeleteBase(b)"><Icon name="trash" :size="13" /></button>
-            </span>
-          </button>
-          <div v-if="!bases.length" class="empty-sm">还没有知识库</div>
+        <div class="tool-search">
+          <Icon name="search" :size="15" />
+          <input
+            v-model="query"
+            placeholder="搜索全部知识库…"
+            @input="onQueryInput"
+            @keydown.enter="doSearch"
+          />
+          <button v-if="query" class="clear-mini" @click="resetSearch"><Icon name="close" :size="12" /></button>
         </div>
-      </aside>
+        <div class="tool-actions">
+          <button class="btn ghost sm hide-sm" :disabled="loading" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
+          <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建</button>
+        </div>
+      </header>
 
-      <section class="manage-main panel">
-        <template v-if="currentManage">
-          <div class="manage-head">
-            <div class="manage-title">
-              <span class="base-avatar sm" :style="{ background: gradient(baseColor(currentManage)) }">{{ initial(currentManage.name) }}</span>
-              <div>
-                <b>{{ currentManage.name }}</b>
-                <p class="muted">{{ currentManage.description || '暂无描述' }}</p>
-              </div>
-            </div>
-            <div class="manage-actions">
-              <button class="btn sm ghost" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
-              <button class="btn sm primary" @click="openCreateDoc(currentManage.id)"><Icon name="plus" :size="14" /> 新建文档</button>
-            </div>
-          </div>
-          <div class="manage-toolbar">
-            <div class="search-sm">
-              <Icon name="search" :size="15" />
-              <input v-model="docsQuery" placeholder="在当前知识库中搜索" @input="onDocsQuery" />
-              <button v-if="docsQuery" class="clear" @click="docsQuery = ''; loadDocs()"><Icon name="close" :size="13" /></button>
-            </div>
-            <span class="muted">{{ docsTotal }} 篇</span>
-          </div>
-
-          <div v-if="docs.length" class="doc-table">
-            <article v-for="doc in docs" :key="doc.id" class="doc-item">
-              <span class="doc-ico" :class="{ pin: doc.pinned }"><Icon :name="doc.pinned ? 'pin' : 'file'" :size="15" /></span>
-              <div class="doc-main" @click="openDoc(doc.id)">
-                <div class="doc-title-row">
-                  <b class="truncate">{{ doc.title }}</b>
-                  <span v-for="tag in doc.tags" :key="tag" class="tag">#{{ tag }}</span>
+      <div ref="scrollRef" class="kb-scroll">
+        <!-- ============ HOME ============ -->
+        <div v-if="nav === 'home'" class="home">
+          <section class="hero">
+            <div class="hero-bg" aria-hidden="true"></div>
+            <div class="hero-grid">
+              <div class="hero-main">
+                <span class="hero-kicker"><Icon name="sparkles" :size="13" /> 豪源知识库</span>
+                <h1>让知识沉淀，<br />让团队随取随用</h1>
+                <p>集中管理文档、操作手册与经验沉淀，支持智能检索与 AI 问答，随时随地高效协作。</p>
+                <form class="hero-search" @submit.prevent="doSearch">
+                  <Icon name="search" :size="20" />
+                  <input v-model="query" placeholder="搜索文档、手册、经验…" @input="onQueryInput" />
+                  <button type="submit" class="hero-search-btn"><Icon name="arrow-right" :size="16" /> 搜索</button>
+                </form>
+                <div class="hero-quick">
+                  <span>试试：</span>
+                  <button v-for="s in suggestions" :key="s" @click="quickSearch(s)">{{ s }}</button>
                 </div>
-                <span class="muted clamp1">{{ doc.summary || '—' }}</span>
               </div>
-              <span class="doc-size muted">{{ fmtNum(doc.size) }} 字</span>
-              <span class="doc-date muted">{{ fmtDate(doc.updated_at) }}</span>
-              <div class="row-actions">
-                <button class="icon-btn" title="编辑" @click="openDoc(doc.id)"><Icon name="edit" :size="14" /></button>
-                <button class="icon-btn" title="复制" @click="copyDoc(doc.id)"><Icon name="copy" :size="14" /></button>
-                <button class="icon-btn danger" title="删除" @click="askDeleteDoc(doc)"><Icon name="trash" :size="14" /></button>
+              <div class="hero-side">
+                <button class="hero-cta" @click="openCreateDoc()">
+                  <span class="cta-ico"><Icon name="plus" :size="18" /></span>
+                  <span class="cta-text"><b>新建文档</b><small>记录此刻的想法</small></span>
+                  <Icon name="arrow-right" :size="16" class="cta-arrow" />
+                </button>
+                <button class="hero-cta alt" @click="openBaseModal()">
+                  <span class="cta-ico"><Icon name="database" :size="18" /></span>
+                  <span class="cta-text"><b>创建知识库</b><small>按主题组织资料</small></span>
+                  <Icon name="arrow-right" :size="16" class="cta-arrow" />
+                </button>
+                <button class="hero-ai" :class="{ on: config.enabled }" @click="toggleAI">
+                  <Icon name="brain" :size="16" />
+                  <span>{{ config.enabled ? 'AI 检索已开启' : '开启 AI 检索' }}</span>
+                  <span class="ai-switch" :class="{ on: config.enabled }"></span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="stat-row">
+            <div class="stat">
+              <span class="stat-ico"><Icon name="database" :size="18" /></span>
+              <div><b>{{ fmtNum(stats.bases) }}</b><span>知识库</span></div>
+            </div>
+            <div class="stat">
+              <span class="stat-ico c2"><Icon name="file" :size="18" /></span>
+              <div><b>{{ fmtNum(stats.docs) }}</b><span>文档</span></div>
+            </div>
+            <div class="stat">
+              <span class="stat-ico c3"><Icon name="layers" :size="18" /></span>
+              <div><b>{{ fmtNum(stats.chars) }}</b><span>知识字数</span></div>
+            </div>
+            <div class="stat">
+              <span class="stat-ico c4"><Icon name="eye" :size="18" /></span>
+              <div><b>{{ fmtNum(stats.views) }}</b><span>累计阅读</span></div>
+            </div>
+          </section>
+
+          <section class="panel-block">
+            <div class="section-head">
+              <h2><Icon name="database" :size="16" /> 我的知识库</h2>
+              <button class="link-btn" @click="openBaseModal()"><Icon name="plus" :size="14" /> 新建</button>
+            </div>
+            <div class="base-grid">
+              <article v-for="b in bases" :key="b.id" class="base-card" @click="openBase(b.id)">
+                <span class="base-card-glow" :style="{ background: gradient(baseColor(b)) }"></span>
+                <div class="base-card-top">
+                  <span class="base-avatar" :style="{ background: gradient(baseColor(b)) }">{{ initial(b.name) }}</span>
+                  <div class="base-card-id">
+                    <b>{{ b.name }}</b>
+                    <span>{{ b.doc_count }} 篇 · {{ timeAgo(b.updated_at) }}</span>
+                  </div>
+                </div>
+                <p class="base-desc">{{ b.description || '暂无描述，点击进入整理文档' }}</p>
+                <div class="base-card-foot" @click.stop>
+                  <button class="link-btn" @click="openBase(b.id)">打开 <Icon name="arrow-right" :size="12" /></button>
+                  <div class="row-actions">
+                    <button class="icon-btn" title="编辑" @click="openBaseModal(b)"><Icon name="edit" :size="14" /></button>
+                    <button class="icon-btn danger" title="删除" @click="askDeleteBase(b)"><Icon name="trash" :size="14" /></button>
+                  </div>
+                </div>
+              </article>
+              <button class="base-card create" @click="openBaseModal()">
+                <span class="base-avatar ghost"><Icon name="plus" :size="20" /></span>
+                <div class="base-card-id"><b>新建知识库</b><span>按主题组织资料</span></div>
+              </button>
+            </div>
+          </section>
+
+          <div class="home-cols">
+            <section class="panel-block">
+              <div class="section-head">
+                <h2><Icon name="clock" :size="16" /> 最近更新</h2>
+                <button class="link-btn" @click="openLibrary">全部 <Icon name="arrow-right" :size="12" /></button>
+              </div>
+              <div v-if="stats.recent && stats.recent.length" class="doc-rows">
+                <button v-for="item in stats.recent" :key="item.id" class="doc-row" @click="openDoc(item.id)">
+                  <span class="doc-ico" :class="{ pin: item.pinned }"><Icon :name="item.pinned ? 'pin' : 'file'" :size="15" /></span>
+                  <span class="doc-row-main">
+                    <b>{{ item.title }}</b>
+                    <small>{{ item.base_name || '未分组' }} · {{ timeAgo(item.updated_at) }}</small>
+                  </span>
+                  <span v-if="item.starred" class="star-on"><Icon name="star" :size="13" /></span>
+                  <Icon name="chevron-right" :size="14" class="doc-row-arrow" />
+                </button>
+              </div>
+              <div v-else class="empty-inline">
+                <Icon name="file" :size="24" />
+                <b>还没有文档</b>
+                <p>新建一篇，或导入 txt / md / pdf / docx。</p>
+                <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建文档</button>
+              </div>
+            </section>
+
+            <section class="panel-block">
+              <div class="section-head">
+                <h2><Icon name="star" :size="16" /> 我的收藏</h2>
+                <button class="link-btn" @click="openStarred">全部 <Icon name="arrow-right" :size="12" /></button>
+              </div>
+              <div v-if="stats.favorites && stats.favorites.length" class="doc-rows">
+                <button v-for="item in stats.favorites" :key="item.id" class="doc-row" @click="openDoc(item.id)">
+                  <span class="doc-ico star"><Icon name="star" :size="14" /></span>
+                  <span class="doc-row-main">
+                    <b>{{ item.title }}</b>
+                    <small>{{ item.base_name || '未分组' }} · {{ timeAgo(item.updated_at) }}</small>
+                  </span>
+                  <Icon name="chevron-right" :size="14" class="doc-row-arrow" />
+                </button>
+              </div>
+              <div v-else class="empty-inline">
+                <Icon name="star" :size="24" />
+                <b>暂无收藏</b>
+                <p>在文档右上角点击收藏，方便随时取用。</p>
+              </div>
+            </section>
+          </div>
+
+          <section v-if="stats.tags && stats.tags.length" class="panel-block">
+            <div class="section-head"><h2><Icon name="tag" :size="16" /> 标签云</h2></div>
+            <div class="tag-cloud big">
+              <button v-for="tg in stats.tags" :key="tg.name" @click="openTag(tg.name)">
+                #{{ tg.name }}<em>{{ tg.count }}</em>
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- ============ BASE ============ -->
+        <div v-else-if="nav === 'base'" class="base-view">
+          <template v-if="currentBase">
+            <section class="base-banner" :style="{ '--tint': baseColor(currentBase) }">
+              <span class="base-banner-glow" :style="{ background: gradient(baseColor(currentBase)) }"></span>
+              <div class="base-banner-main">
+                <span class="base-avatar lg" :style="{ background: gradient(baseColor(currentBase)) }">{{ initial(currentBase.name) }}</span>
+                <div class="base-banner-id">
+                  <h1>{{ currentBase.name }}</h1>
+                  <p>{{ currentBase.description || '暂无描述' }}</p>
+                  <div class="base-banner-meta">
+                    <span><Icon name="file" :size="13" /> {{ currentBase.doc_count }} 篇文档</span>
+                    <span><Icon name="folder" :size="13" /> {{ currentTree.folders.length }} 个文件夹</span>
+                    <span><Icon name="clock" :size="13" /> 更新于 {{ timeAgo(currentBase.updated_at) }}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="base-banner-actions">
+                <button class="btn ghost sm" @click="openBaseModal(currentBase)"><Icon name="edit" :size="14" /> 编辑</button>
+                <button class="btn ghost sm" @click="openFolderModal()"><Icon name="folder" :size="14" /> 文件夹</button>
+                <button class="btn ghost sm" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
+                <button class="btn primary sm" @click="openCreateDoc(currentBase.id)"><Icon name="plus" :size="14" /> 新建文档</button>
+              </div>
+            </section>
+
+            <div class="base-toolbar">
+              <div class="filter-tabs">
+                <button :class="{ active: activeFolderId === null }" @click="activeFolderId = null">
+                  <Icon name="layers" :size="14" /> 全部
+                </button>
+                <button
+                  v-for="f in flattenFolders(currentTree.folders)"
+                  :key="f.id"
+                  :class="{ active: activeFolderId === f.id }"
+                  :style="{ paddingLeft: activeFolderId === f.id ? undefined : undefined }"
+                  @click="activeFolderId = f.id"
+                >
+                  <Icon name="folder" :size="13" /> {{ f.name }}
+                </button>
+              </div>
+              <div class="base-toolbar-right">
+                <div class="search-sm">
+                  <Icon name="search" :size="14" />
+                  <input v-model="docQuery" placeholder="在知识库中搜索" @input="onDocQuery" />
+                  <button v-if="docQuery" class="clear-mini" @click="docQuery = ''; loadBaseDocs()"><Icon name="close" :size="12" /></button>
+                </div>
+                <div class="view-toggle">
+                  <button :class="{ active: baseView === 'list' }" title="列表" @click="baseView = 'list'"><Icon name="list" :size="15" /></button>
+                  <button :class="{ active: baseView === 'grid' }" title="卡片" @click="baseView = 'grid'"><Icon name="grid" :size="15" /></button>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="activeFolderId !== null && currentFolder" class="folder-note">
+              <Icon name="folder" :size="14" />
+              <span>文件夹「{{ currentFolder.name }}」</span>
+              <button class="link-btn" @click="openFolderModal(currentFolder)"><Icon name="edit" :size="12" /> 重命名</button>
+              <button class="link-btn danger-link" @click="askDeleteFolder(currentFolder)"><Icon name="trash" :size="12" /> 删除</button>
+            </div>
+
+            <div v-if="baseDocsLoading" class="loading-block"><span class="spin"><Icon name="refresh" :size="20" /></span> 正在加载…</div>
+
+            <div v-else-if="visibleBaseDocs.length" :class="baseView === 'grid' ? 'doc-grid' : 'doc-list'">
+              <article v-for="item in visibleBaseDocs" :key="item.id" class="doc-card" :class="{ grid: baseView === 'grid' }" @click="openDoc(item.id)">
+                <span class="doc-card-ico" :class="{ pin: item.pinned }"><Icon :name="item.pinned ? 'pin' : 'file'" :size="16" /></span>
+                <div class="doc-card-body">
+                  <div class="doc-card-title">
+                    <b>{{ item.title }}</b>
+                    <span v-if="item.starred" class="star-on"><Icon name="star" :size="12" /></span>
+                  </div>
+                  <p class="doc-card-desc">{{ item.summary || '—' }}</p>
+                  <div class="doc-card-meta">
+                    <span v-for="tag in item.tags.slice(0, 3)" :key="tag" class="tag">#{{ tag }}</span>
+                    <span class="meta-item"><Icon name="clock" :size="11" /> {{ timeAgo(item.updated_at) }}</span>
+                    <span class="meta-item"><Icon name="eye" :size="11" /> {{ item.views || 0 }}</span>
+                  </div>
+                </div>
+                <div class="doc-card-actions" @click.stop>
+                  <button class="icon-btn" :title="item.starred ? '取消收藏' : '收藏'" @click="toggleStarDoc(item.id)">
+                    <Icon name="star" :size="14" :class="{ 'star-on-icon': item.starred }" />
+                  </button>
+                  <button class="icon-btn" title="编辑" @click="openEditDoc(item)"><Icon name="edit" :size="14" /></button>
+                  <button class="icon-btn danger" title="删除" @click="askDeleteDoc(item)"><Icon name="trash" :size="14" /></button>
+                </div>
+              </article>
+            </div>
+
+            <div v-else class="empty-inline large">
+              <Icon name="file" :size="30" />
+              <b>{{ docQuery ? '没有匹配的文档' : '这个知识库还是空的' }}</b>
+              <p>{{ docQuery ? '换个关键词试试。' : '新建文档或导入文件，开始积累知识。' }}</p>
+              <button class="btn primary sm" @click="openCreateDoc(currentBase.id)"><Icon name="plus" :size="14" /> 新建文档</button>
+            </div>
+          </template>
+          <div v-else class="empty-inline large">
+            <Icon name="database" :size="30" />
+            <b>先创建一个知识库</b>
+            <p>知识库用于按主题组织文档，便于检索与分享。</p>
+            <button class="btn primary sm" @click="openBaseModal()">新建知识库</button>
+          </div>
+        </div>
+
+        <!-- ============ DOC READER ============ -->
+        <div v-else-if="nav === 'doc'" class="reader">
+          <div v-if="docLoading" class="loading-block"><span class="spin"><Icon name="refresh" :size="20" /></span> 正在打开文档…</div>
+          <template v-else-if="doc">
+            <div class="reader-bar">
+              <button class="back-btn" @click="doc.base_id ? openBase(doc.base_id, doc.folder_id || null) : goHome()">
+                <Icon name="chevron-left" :size="16" /> 返回
+              </button>
+              <div class="reader-bar-actions">
+                <button class="icon-btn" :class="{ 'active-star': doc.starred }" :title="doc.starred ? '取消收藏' : '收藏'" @click="toggleStarDoc(doc.id)">
+                  <Icon name="star" :size="17" />
+                </button>
+                <button class="icon-btn" title="导出 Markdown" @click="downloadDoc(doc)"><Icon name="download" :size="17" /></button>
+                <button class="icon-btn" title="复制链接" @click="copyLink(doc.id)"><Icon name="link" :size="17" /></button>
+                <button class="icon-btn" title="复制文档" @click="copyDoc(doc.id)"><Icon name="copy" :size="17" /></button>
+                <button class="icon-btn" title="历史版本" @click="openVersions"><Icon name="rotate-ccw" :size="17" /></button>
+                <span class="bar-divider"></span>
+                <button class="btn primary sm" @click="openEditDoc(doc)"><Icon name="edit" :size="14" /> 编辑</button>
+                <button class="icon-btn danger" title="删除" @click="askDeleteDoc(doc)"><Icon name="trash" :size="16" /></button>
+              </div>
+            </div>
+
+            <div class="reader-grid" :class="{ 'no-toc': !hasToc }">
+              <article class="reader-card">
+                <div class="reader-head">
+                  <div class="reader-head-tags">
+                    <button class="base-pill" @click="openBase(doc.base_id)">
+                      <span class="cdot" :style="{ background: baseColorBy(doc.base_id, doc.base_name) }"></span>
+                      {{ doc.base_name || '未分组' }}
+                    </button>
+                    <span v-if="doc.folder_name" class="folder-pill"><Icon name="folder" :size="12" /> {{ doc.folder_name }}</span>
+                  </div>
+                  <h1 class="reader-title">{{ doc.title }}</h1>
+                  <div class="reader-meta">
+                    <span><Icon name="clock" :size="13" /> 更新于 {{ timeAgo(doc.updated_at) }}</span>
+                    <span><Icon name="eye" :size="13" /> {{ doc.views || 0 }} 次阅读</span>
+                    <span><Icon name="file" :size="13" /> {{ fmtNum(wordCount(doc.content)) }} 字</span>
+                    <span><Icon name="clock" :size="13" /> 约 {{ readingMinutes(doc.content) }} 分钟</span>
+                  </div>
+                  <div v-if="doc.tags && doc.tags.length" class="reader-tags">
+                    <button v-for="tag in doc.tags" :key="tag" class="tag" @click="openTag(tag)">#{{ tag }}</button>
+                  </div>
+                </div>
+
+                <div class="reader-body markdown-body" v-html="docHtml"></div>
+
+                <div class="reader-foot">
+                  <span class="muted">创建于 {{ fmtDate(doc.created_at) }}</span>
+                  <span class="sp"></span>
+                  <button class="pill-btn danger" @click="askDeleteDoc(doc)"><Icon name="trash" :size="14" /> 删除文档</button>
+                </div>
+
+                <section v-if="related.length" class="related">
+                  <div class="section-head"><h2><Icon name="compass" :size="16" /> 相关文档</h2></div>
+                  <div class="related-grid">
+                    <button v-for="item in related" :key="item.id" class="related-card" @click="openDoc(item.id)">
+                      <span class="related-ico"><Icon name="file" :size="15" /></span>
+                      <span class="related-main">
+                        <b>{{ item.title }}</b>
+                        <small>{{ item.base_name || '未分组' }} · {{ timeAgo(item.updated_at) }}</small>
+                      </span>
+                      <Icon name="arrow-right" :size="14" />
+                    </button>
+                  </div>
+                </section>
+              </article>
+
+              <aside v-if="hasToc" class="toc">
+                <div class="toc-title"><Icon name="list" :size="14" /> 目录</div>
+                <nav class="toc-list">
+                  <button
+                    v-for="item in docToc"
+                    :key="item.id"
+                    class="toc-item"
+                    :class="{ active: activeTocId === item.id, sub: item.level >= 3 }"
+                    @click="scrollToHeading(item.id)"
+                  >{{ item.text }}</button>
+                </nav>
+              </aside>
+            </div>
+          </template>
+        </div>
+
+        <!-- ============ SEARCH ============ -->
+        <div v-else-if="nav === 'search'" class="list-view">
+          <div class="section-head">
+            <h2><Icon name="search" :size="16" /> “{{ lastQuery }}” 的搜索结果</h2>
+            <span class="result-count">{{ resultTotal }} 条 · {{ resultTook }}ms</span>
+          </div>
+          <div v-if="searching && !results.length" class="loading-block"><span class="spin"><Icon name="refresh" :size="20" /></span> 正在检索…</div>
+          <div v-else-if="!results.length" class="empty-inline large">
+            <Icon name="search" :size="30" />
+            <b>没有找到相关内容</b>
+            <p>换个关键词，或到知识库中补充资料。</p>
+            <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建文档</button>
+          </div>
+          <div v-else class="result-list">
+            <article v-for="hit in results" :key="hit.id" class="result" @click="openDoc(hit.id)">
+              <div class="result-top">
+                <span class="doc-ico" :class="{ pin: hit.pinned }"><Icon :name="hit.pinned ? 'pin' : 'file'" :size="15" /></span>
+                <button class="result-title" @click.stop="openDoc(hit.id)">{{ hit.title }}</button>
+                <span class="score">{{ hit.score }}</span>
+              </div>
+              <p class="result-snippet" v-html="highlight(hit.snippet, resultTerms)"></p>
+              <div class="result-foot">
+                <span class="base-pill"><span class="cdot" :style="{ background: baseColorBy(hit.base_id, hit.base_name) }"></span>{{ hit.base_name || '未分组' }}</span>
+                <span class="meta-item"><Icon name="clock" :size="12" /> {{ timeAgo(hit.updated_at) }}</span>
+                <span v-for="tag in (hit.tags || []).slice(0, 3)" :key="tag" class="tag">#{{ tag }}</span>
               </div>
             </article>
           </div>
-          <div v-else class="empty big">
-            <Icon name="file" :size="28" />
-            <b>{{ docsQuery ? '没有匹配的文档' : '这个知识库还是空的' }}</b>
-            <p>{{ docsQuery ? '换个关键词试试。' : '新建文档或导入文件，开始积累知识。' }}</p>
-            <button class="btn primary sm" @click="openCreateDoc(currentManage.id)"><Icon name="plus" :size="14" /> 新建文档</button>
-          </div>
-        </template>
-        <div v-else class="empty big">
-          <Icon name="database" :size="28" />
-          <b>先创建一个知识库</b>
-          <p>知识库用于按主题组织文档，便于检索与分享。</p>
-          <button class="btn primary sm" @click="openBaseModal()">新建知识库</button>
         </div>
-      </section>
+
+        <!-- ============ STARRED / TAGS LISTS ============ -->
+        <div v-else-if="nav === 'starred' || nav === 'tags' || nav === 'library'" class="list-view">
+          <div class="section-head">
+            <h2 v-if="nav === 'library'"><Icon name="layers" :size="16" /> 全部文档</h2>
+            <h2 v-else-if="nav === 'starred'"><Icon name="star" :size="16" /> 我的收藏</h2>
+            <h2 v-else><Icon name="tag" :size="16" /> {{ activeTag ? `#${activeTag}` : '全部标签' }}</h2>
+            <span v-if="nav === 'starred' || nav === 'library'" class="result-count">{{ globalTotal }} 篇</span>
+          </div>
+
+          <div v-if="nav === 'tags' && !activeTag" class="tag-cloud panel-cloud">
+            <button v-for="tg in stats.tags" :key="tg.name" @click="openTag(tg.name)">#{{ tg.name }}<em>{{ tg.count }}</em></button>
+          </div>
+
+          <template v-if="nav === 'starred' || nav === 'library' || activeTag">
+            <div v-if="globalLoading" class="loading-block"><span class="spin"><Icon name="refresh" :size="20" /></span> 正在加载…</div>
+            <div v-else-if="!globalDocs.length" class="empty-inline large">
+              <Icon :name="nav === 'starred' ? 'star' : nav === 'library' ? 'file' : 'tag'" :size="30" />
+              <b>{{ nav === 'starred' ? '还没有收藏' : nav === 'library' ? '还没有文档' : '该标签下暂无文档' }}</b>
+              <p>{{ nav === 'starred' ? '在文档中点击收藏，方便随时取用。' : nav === 'library' ? '新建文档或导入文件，开始积累知识。' : '给文档添加标签后会自动汇总到这里。' }}</p>
+            </div>
+            <div v-else class="doc-grid">
+              <article v-for="item in globalDocs" :key="item.id" class="doc-card grid" @click="openDoc(item.id)">
+                <span class="doc-card-ico" :class="{ pin: item.pinned }"><Icon :name="item.pinned ? 'pin' : 'file'" :size="16" /></span>
+                <div class="doc-card-body">
+                  <div class="doc-card-title">
+                    <b>{{ item.title }}</b>
+                    <span v-if="item.starred" class="star-on"><Icon name="star" :size="12" /></span>
+                  </div>
+                  <p class="doc-card-desc">{{ item.summary || '—' }}</p>
+                  <div class="doc-card-meta">
+                    <span class="meta-item"><Icon name="database" :size="11" /> {{ item.base_name || '未分组' }}</span>
+                    <span class="meta-item"><Icon name="clock" :size="11" /> {{ timeAgo(item.updated_at) }}</span>
+                  </div>
+                </div>
+                <div class="doc-card-actions" @click.stop>
+                  <button v-if="nav === 'starred'" class="icon-btn" title="取消收藏" @click="toggleStarDoc(item.id)"><Icon name="star" :size="14" class="star-on-icon" /></button>
+                  <button class="icon-btn" title="编辑" @click="openEditDoc(item)"><Icon name="edit" :size="14" /></button>
+                </div>
+              </article>
+            </div>
+          </template>
+        </div>
+      </div>
     </section>
 
-    <!-- 文档编辑器 -->
+    <!-- ============ EDITOR ============ -->
     <div v-if="editorOpen" class="overlay" @click.self="editorOpen = false">
       <div class="modal editor-modal">
         <div class="modal-head">
           <h3><Icon :name="editorMode === 'edit' ? 'edit' : 'plus'" :size="16" /> {{ editorMode === 'edit' ? '编辑文档' : '新建文档' }}</h3>
           <div class="modal-head-actions">
             <div class="segmented mini">
-              <button :class="{ active: !preview }" @click="preview = false"><Icon name="edit" :size="13" /> 编辑</button>
-              <button :class="{ active: preview }" @click="preview = true"><Icon name="eye" :size="13" /> 预览</button>
+              <button :class="{ active: editorView === 'write' }" @click="editorView = 'write'"><Icon name="edit" :size="13" /> 编写</button>
+              <button :class="{ active: editorView === 'split' }" @click="editorView = 'split'"><Icon name="panel" :size="13" /> 分栏</button>
+              <button :class="{ active: editorView === 'preview' }" @click="editorView = 'preview'"><Icon name="eye" :size="13" /> 预览</button>
             </div>
             <button class="icon-x" @click="editorOpen = false"><Icon name="close" :size="16" /></button>
           </div>
         </div>
-        <div class="modal-body editor-body">
-          <div class="editor-meta">
-            <input v-model="form.title" class="title-input" placeholder="文档标题" />
-            <div class="editor-meta-row">
-              <select v-model="form.base_id" class="select">
+
+        <div class="editor-top">
+          <input v-model="form.title" class="title-input" placeholder="无标题文档" />
+          <div class="editor-meta-row">
+            <label class="mini-field">
+              <span>知识库</span>
+              <select v-model="form.base_id" @change="onEditorBaseChange">
                 <option v-for="b in bases" :key="b.id" :value="b.id">{{ b.name }}</option>
               </select>
-              <input v-model="form.tags" class="tags-input" placeholder="标签，用逗号分隔" />
-              <label class="checkbox"><input v-model="form.pinned" type="checkbox" /> 置顶</label>
-            </div>
+            </label>
+            <label class="mini-field">
+              <span>文件夹</span>
+              <select v-model="form.folder_id">
+                <option value="">/ 根目录</option>
+                <option v-for="f in editorFolderOptions" :key="f.id" :value="f.id">{{ '　'.repeat(f.depth) }}{{ f.name }}</option>
+              </select>
+            </label>
+            <label class="mini-field grow">
+              <span>标签</span>
+              <input v-model="form.tags" placeholder="用逗号分隔，如：指南, 新手指引" />
+            </label>
+            <label class="checkbox"><input v-model="form.pinned" type="checkbox" /> 置顶</label>
+            <label class="checkbox"><input v-model="form.starred" type="checkbox" /> 收藏</label>
           </div>
-          <div class="editor-area">
-            <textarea v-if="!preview" v-model="form.content" class="content-input" placeholder="在这里撰写内容，支持 Markdown；也可以直接粘贴，或从文件导入。"></textarea>
-            <div v-else class="preview markdown-body" v-html="previewHtml || '<p class=\'muted\'>暂无内容</p>'"></div>
+          <div v-if="editorMode === 'create'" class="template-row">
+            <span class="template-label">模板：</span>
+            <button v-for="tpl in templates" :key="tpl.id" class="template-chip" @click="applyTemplate(tpl)">
+              <Icon :name="tpl.icon" :size="13" /> {{ tpl.label }}
+            </button>
           </div>
-          <div class="editor-note muted">{{ fmtNum(form.content.length) }} 字符 · 保存在本机</div>
         </div>
+
+        <div class="editor-area" :class="editorView">
+          <div v-show="editorView !== 'preview'" class="editor-pane">
+            <div class="md-toolbar">
+              <button title="标题 1" @click="applyLine('# ')">H1</button>
+              <button title="标题 2" @click="applyLine('## ')">H2</button>
+              <button title="标题 3" @click="applyLine('### ')">H3</button>
+              <span class="tb-sep"></span>
+              <button title="加粗" @click="applyMd('**', '**')"><b>B</b></button>
+              <button title="斜体" @click="applyMd('*', '*')"><i>I</i></button>
+              <button title="删除线" @click="applyMd('~~', '~~')"><s>S</s></button>
+              <span class="tb-sep"></span>
+              <button title="引用" @click="applyLine('> ')"><Icon name="message" :size="14" /></button>
+              <button title="无序列表" @click="applyLine('- ')"><Icon name="list" :size="14" /></button>
+              <button title="有序列表" @click="applyLine('1. ')">1.</button>
+              <button title="任务清单" @click="applyLine('- [ ] ')"><Icon name="check" :size="14" /></button>
+              <span class="tb-sep"></span>
+              <button title="行内代码" @click="applyMd('`', '`')"><Icon name="code" :size="14" /></button>
+              <button title="代码块" @click="applyMd('\n```\n', '\n```\n', '代码')">```</button>
+              <button title="链接" @click="applyMd('[', '](https://)', '链接文字')"><Icon name="link" :size="14" /></button>
+              <button title="表格" @click="applyMd('\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n', '')"><Icon name="grid" :size="14" /></button>
+              <button title="分割线" @click="applyMd('\n---\n', '')">—</button>
+              <span class="sp"></span>
+              <span class="tb-count">{{ fmtNum(form.content.length) }} 字符</span>
+            </div>
+            <textarea
+              ref="contentRef"
+              v-model="form.content"
+              class="content-input"
+              placeholder="开始撰写…支持 Markdown 语法。可插入标题、列表、代码块与表格。"
+            ></textarea>
+          </div>
+          <div v-show="editorView !== 'write'" class="preview-pane">
+            <div class="preview markdown-body" v-html="previewHtml || '<p class=&quot;preview-empty&quot;>预览区 — 开始输入后在此实时查看效果</p>'"></div>
+          </div>
+        </div>
+
         <div class="modal-foot">
           <button v-if="editorMode === 'edit'" class="btn danger ghost" @click="askDeleteDoc({ id: form.id, title: form.title })"><Icon name="trash" :size="14" /> 删除</button>
           <span class="sp"></span>
+          <span class="save-hint">{{ saving ? '保存中…' : '内容保存在本机 SQLite' }}</span>
           <button class="btn ghost" @click="editorOpen = false">取消</button>
           <button class="btn primary" :disabled="saving" @click="saveDoc"><Icon name="save" :size="14" /> {{ saving ? '保存中…' : '保存' }}</button>
         </div>
       </div>
     </div>
 
-    <!-- 知识库编辑 -->
+    <!-- ============ BASE MODAL ============ -->
     <div v-if="baseModal" class="overlay" @click.self="baseModal = false">
       <div class="modal sm">
         <div class="modal-head">
@@ -759,7 +1558,62 @@ onMounted(async () => {
       </div>
     </div>
 
-    <!-- 删除确认 -->
+    <!-- ============ FOLDER MODAL ============ -->
+    <div v-if="folderModal" class="overlay" @click.self="folderModal = false">
+      <div class="modal sm">
+        <div class="modal-head">
+          <h3><Icon name="folder" :size="16" /> {{ folderForm.id ? '编辑文件夹' : '新建文件夹' }}</h3>
+          <button class="icon-x" @click="folderModal = false"><Icon name="close" :size="16" /></button>
+        </div>
+        <div class="modal-body">
+          <label class="field"><span>文件夹名称</span><input v-model="folderForm.name" placeholder="例如：产品文档" @keydown.enter="saveFolder" /></label>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" @click="folderModal = false">取消</button>
+          <button class="btn primary" :disabled="saving" @click="saveFolder"><Icon name="save" :size="14" /> 保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ VERSION HISTORY ============ -->
+    <div v-if="versionOpen" class="overlay" @click.self="versionOpen = false; previewVersion = null">
+      <div class="modal version-modal">
+        <div class="modal-head">
+          <h3><Icon name="rotate-ccw" :size="16" /> 历史版本</h3>
+          <button class="icon-x" @click="versionOpen = false; previewVersion = null"><Icon name="close" :size="16" /></button>
+        </div>
+        <div class="version-body">
+          <div class="version-list">
+            <button
+              v-for="version in versions"
+              :key="version.id"
+              class="version-item"
+              :class="{ active: previewVersion && previewVersion.id === version.id }"
+              @click="viewVersion(version)"
+            >
+              <span class="version-dot"></span>
+              <span class="version-main">
+                <b>{{ version.title || '未命名' }}</b>
+                <small>{{ fmtDate(version.created_at) }} · {{ fmtNum(version.size) }} 字</small>
+              </span>
+            </button>
+            <div v-if="!versions.length" class="empty-inline"><Icon name="rotate-ccw" :size="22" /><b>暂无历史版本</b><p>编辑并保存后会自动生成版本快照。</p></div>
+          </div>
+          <div class="version-preview">
+            <template v-if="previewVersion">
+              <div class="version-preview-head">
+                <b>{{ previewVersion.title }}</b>
+                <button class="btn primary sm" @click="restoreVersion(previewVersion)"><Icon name="rotate-ccw" :size="13" /> 恢复此版本</button>
+              </div>
+              <div class="version-preview-body markdown-body" v-html="renderMarkdown(previewVersion.content)"></div>
+            </template>
+            <div v-else class="version-placeholder"><Icon name="eye" :size="26" /><p>选择左侧版本查看内容</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ CONFIRM ============ -->
     <div v-if="confirm.open" class="overlay" @click.self="confirm.open = false">
       <div class="modal sm">
         <div class="modal-head">
@@ -768,6 +1622,7 @@ onMounted(async () => {
         </div>
         <div class="modal-body">
           <p v-if="confirm.kind === 'base'" class="confirm-text">删除知识库「{{ confirm.title }}」及其全部 {{ baseDocCount(confirm.id) }} 篇文档？此操作不可撤销。</p>
+          <p v-else-if="confirm.kind === 'folder'" class="confirm-text">删除文件夹「{{ confirm.title }}」？其中的文档会移到根目录。</p>
           <p v-else class="confirm-text">删除文档「{{ confirm.title }}」？此操作不可撤销。</p>
         </div>
         <div class="modal-foot">
@@ -788,298 +1643,499 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.kb { padding-bottom: 80px; }
+.kb {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 286px minmax(0, 1fr);
+  height: 100%;
+  background: radial-gradient(1200px 600px at 82% -10%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 60%);
+}
 
-/* Hero */
-.hero { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl, 22px); background: linear-gradient(135deg, var(--brand-soft), transparent 58%), var(--surface); padding: 26px; }
-.hero-glow { position: absolute; inset: -45% -6% auto auto; width: 420px; height: 420px; background: var(--brand-gradient-vivid, var(--brand)); filter: blur(90px); opacity: .16; pointer-events: none; }
-.hero-top { position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
-.hero-main { min-width: 0; }
-.kicker { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; font-weight: 680; color: var(--brand); margin-bottom: 10px; }
-.hero h1 { margin: 0 0 6px; font-size: clamp(26px, 2.8vw, 36px); letter-spacing: -.035em; background: var(--brand-gradient, none); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
-.hero p { margin: 0; color: var(--muted); font-size: 13px; max-width: 560px; }
-.hero-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 11px; border-radius: var(--radius-pill, 999px); border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 70%, transparent); color: var(--ink-2); }
-.chip.ai { cursor: pointer; font-family: inherit; }
-.chip.ai:hover { border-color: var(--brand-line); color: var(--ink); }
-.chip.ai .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-.chip.ai.on { color: var(--ink); border-color: var(--brand-line); }
-.chip.ai.on .dot { background: var(--good); box-shadow: 0 0 8px var(--good); }
-.hero-actions { position: relative; display: flex; gap: 8px; flex-shrink: 0; }
+/* ---------- Sidebar ---------- */
+.kb-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 74%, transparent);
+  backdrop-filter: blur(18px);
+}
+.side-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 16px 12px; }
+.side-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.side-logo { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; color: #fff; background: var(--brand-gradient-vivid); box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 34%, transparent); flex-shrink: 0; }
+.side-brand-text { min-width: 0; line-height: 1.25; }
+.side-brand-text b { display: block; font-size: 14.5px; letter-spacing: .01em; }
+.side-brand-text span { display: block; font-size: 10.5px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+.side-close { display: none; }
+.side-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 16px; }
 
-/* Search */
-.search-zone { position: relative; margin-top: 22px; }
-.search-box { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill, 999px); background: var(--surface); box-shadow: var(--shadow-card, none); transition: border-color .16s, box-shadow .16s; }
-.search-box:focus-within { border-color: var(--brand); box-shadow: 0 0 0 4px var(--brand-soft), var(--shadow-card, none); }
-.s-ico { color: var(--muted); flex-shrink: 0; }
-.search-box input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 15px; padding: 10px 0; }
-.search-box input:focus { outline: none; }
-.clear { border: none; background: transparent; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; }
-.clear:hover { background: var(--surface-2); color: var(--ink); }
-.go { display: inline-flex; align-items: center; gap: 7px; border: none; background: var(--brand-gradient, var(--brand)); color: #fff; padding: 11px 22px; border-radius: var(--radius-pill, 999px); font-size: 13.5px; font-weight: 600; cursor: pointer; flex-shrink: 0; transition: filter .15s; }
-.go:hover:not(:disabled) { filter: brightness(1.07); }
-.go:disabled { opacity: .7; cursor: default; }
-.filters { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
-.filter-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 60%, transparent); color: var(--muted); padding: 5px 12px; border-radius: var(--radius-pill, 999px); font-size: 12px; cursor: pointer; transition: .15s; }
-.filter-chip:hover { color: var(--ink); border-color: var(--brand-line); }
-.filter-chip.active { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); font-weight: 600; }
-.filters-hint { font-size: 12px; color: var(--muted); align-self: center; }
-.cdot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.cdot.big { width: 10px; height: 10px; }
+.side-search { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--muted); margin-bottom: 10px; }
+.side-search:focus-within { border-color: var(--brand-line); box-shadow: 0 0 0 3px var(--brand-soft); }
+.side-search input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 12.5px; }
+.side-search input:focus { outline: none; }
+.clear-mini { border: none; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; }
+.clear-mini:hover { background: var(--surface-3); color: var(--ink); }
 
-/* View switch */
-.viewbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 6px; }
-.segmented { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-pill, 999px); background: var(--surface-2); }
-.segmented button { display: inline-flex; align-items: center; gap: 7px; border: none; background: transparent; color: var(--muted); padding: 8px 20px; border-radius: var(--radius-pill, 999px); cursor: pointer; font-size: 13.5px; font-weight: 550; transition: .18s; }
-.segmented button.active { background: var(--brand-gradient, var(--brand)); color: #fff; box-shadow: var(--shadow-card, none); }
-.segmented.mini { padding: 3px; }
-.segmented.mini button { padding: 5px 12px; font-size: 12px; }
-.viewbar-hint { color: var(--muted); font-size: 12px; }
+.side-cta { width: 100%; display: flex; align-items: center; gap: 8px; border: 1px dashed var(--brand-line); background: var(--brand-soft); color: var(--brand); padding: 9px 12px; border-radius: 10px; font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit; transition: .15s; }
+.side-cta:hover { background: color-mix(in srgb, var(--brand) 18%, transparent); border-style: solid; }
 
-/* Panels */
-.panel { border: 1px solid var(--line); border-radius: var(--radius-lg, 16px); background: var(--surface); padding: 16px; }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
-.panel-title { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 650; }
-.panel-title svg { color: var(--brand); }
-.link-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: var(--brand); font-size: 12.5px; font-weight: 550; cursor: pointer; padding: 4px 6px; border-radius: 7px; }
+.side-nav { display: flex; flex-direction: column; gap: 2px; margin: 12px 0; }
+.side-nav button { display: flex; align-items: center; gap: 10px; width: 100%; border: none; background: transparent; color: var(--ink-2); padding: 9px 10px; border-radius: 9px; font-size: 13px; cursor: pointer; font-family: inherit; text-align: left; transition: .14s; }
+.side-nav button:hover { background: var(--surface-2); color: var(--ink); }
+.side-nav button.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.nav-count { margin-left: auto; font-size: 10.5px; padding: 1px 7px; border-radius: 99px; background: var(--surface-3); color: var(--muted); }
+
+.side-group { margin-top: 6px; }
+.side-group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px; margin: 12px 0 6px; font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); font-weight: 650; }
+.mini-add { border: none; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; }
+.mini-add:hover { background: var(--surface-3); color: var(--brand); }
+.base-list { display: flex; flex-direction: column; gap: 2px; }
+.base-entry { min-width: 0; }
+.base-row { display: flex; align-items: center; border-radius: 9px; transition: .14s; }
+.base-row:hover { background: var(--surface-2); }
+.base-row.active { background: var(--brand-soft); }
+.base-main { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink-2); padding: 8px 6px 8px 10px; font-size: 13px; cursor: pointer; text-align: left; font-family: inherit; }
+.base-row.active .base-main { color: var(--brand); font-weight: 600; }
+.base-dot { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+.base-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.base-count { font-size: 10.5px; color: var(--muted); background: var(--surface-3); padding: 1px 7px; border-radius: 99px; }
+.base-caret { border: none; background: transparent; color: var(--faint); cursor: pointer; width: 26px; height: 30px; display: grid; place-items: center; border-radius: 7px; }
+.base-caret svg { transition: transform .18s; }
+.base-caret.open svg { transform: rotate(180deg); }
+.base-caret:hover { background: var(--surface-3); color: var(--ink); }
+.folder-tree { padding: 2px 0 6px; display: flex; flex-direction: column; gap: 1px; }
+.folder-row { display: flex; align-items: center; gap: 8px; border: none; background: transparent; color: var(--muted); padding: 6px 10px; border-radius: 7px; font-size: 12.5px; cursor: pointer; text-align: left; font-family: inherit; width: 100%; transition: .12s; }
+.folder-row:hover { background: var(--surface-2); color: var(--ink); }
+.folder-row.active { background: var(--surface-3); color: var(--brand); }
+.folder-row svg { flex-shrink: 0; }
+.folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-count { font-size: 10px; color: var(--faint); }
+.folder-empty { font-size: 11.5px; color: var(--faint); padding: 4px 10px 4px 30px; }
+.side-empty { font-size: 12px; color: var(--faint); padding: 12px; text-align: center; }
+
+.side-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px; }
+.side-tags button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); padding: 3px 9px; border-radius: 999px; font-size: 11.5px; cursor: pointer; font-family: inherit; }
+.side-tags button:hover { border-color: var(--brand-line); color: var(--brand); }
+.side-tags em { font-style: normal; font-size: 10px; color: var(--faint); }
+
+.side-foot { border-top: 1px solid var(--line); padding: 11px 16px; display: flex; align-items: center; gap: 9px; font-size: 11.5px; color: var(--muted); }
+.foot-label { flex: 1; }
+.foot-toggle { width: 34px; height: 19px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface-3); cursor: pointer; position: relative; transition: .18s; flex-shrink: 0; }
+.foot-toggle::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--muted); transition: .18s; }
+.foot-toggle.on { background: var(--brand-soft); border-color: var(--brand-line); }
+.foot-toggle.on::after { left: 17px; background: var(--brand); }
+
+.kb-scrim { display: none; }
+
+/* ---------- Body / toolbar ---------- */
+.kb-body { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.kb-toolbar { display: flex; align-items: center; gap: 12px; padding: 11px 20px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 72%, transparent); backdrop-filter: blur(14px); flex-shrink: 0; }
+.menu-btn { display: none; }
+.crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 1; }
+.crumb { font-size: 13px; color: var(--muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumb.last { color: var(--ink); font-weight: 600; max-width: 320px; }
+.crumb-sep { color: var(--faint); font-size: 12px; }
+.tool-search { flex: 1; max-width: 460px; margin: 0 auto; display: flex; align-items: center; gap: 9px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.tool-search:focus-within { border-color: var(--brand-line); box-shadow: 0 0 0 3px var(--brand-soft); }
+.tool-search input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 13px; }
+.tool-search input:focus { outline: none; }
+.tool-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+.kb-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 26px 80px; }
+
+/* ---------- Buttons ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); padding: 8px 14px; border-radius: 9px; cursor: pointer; font-size: 13px; font-weight: 550; transition: .16s; white-space: nowrap; font-family: inherit; }
+.btn:hover:not(:disabled) { border-color: var(--brand-line); color: var(--brand); }
+.btn.sm { padding: 6px 12px; font-size: 12.5px; }
+.btn.primary { background: var(--brand-gradient, var(--brand)); border-color: transparent; color: #fff; box-shadow: 0 6px 16px color-mix(in srgb, var(--brand) 24%, transparent); }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.06); color: #fff; }
+.btn.ghost { background: transparent; }
+.btn.danger { color: var(--bad); }
+.btn.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+.btn.danger.solid { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn:disabled { opacity: .5; cursor: default; }
+.icon-btn { border: none; background: transparent; color: var(--muted); cursor: pointer; width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; transition: .14s; flex-shrink: 0; }
+.icon-btn:hover { background: var(--surface-3); color: var(--ink); }
+.icon-btn.danger:hover { background: var(--bad-soft); color: var(--bad); }
+.icon-btn.active-star { color: var(--warn); }
+.link-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: var(--brand); font-size: 12.5px; font-weight: 550; cursor: pointer; padding: 4px 6px; border-radius: 7px; font-family: inherit; }
 .link-btn:hover { background: var(--brand-soft); }
-.muted { color: var(--muted); font-size: 12px; }
-.sp { flex: 1; }
-.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.clamp1 { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
-.clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.link-btn.danger-link { color: var(--bad); }
+.link-btn.danger-link:hover { background: var(--bad-soft); }
+.pill-btn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); cursor: pointer; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 550; font-family: inherit; transition: .14s; }
+.pill-btn.danger:hover { border-color: var(--bad); color: var(--bad); background: var(--bad-soft); }
+.prop-btn { border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); cursor: pointer; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-family: inherit; }
 
-/* Dashboard */
-.dashboard { display: flex; flex-direction: column; gap: 16px; margin-top: 14px; }
+/* ---------- Home ---------- */
+.home { display: flex; flex-direction: column; gap: 20px; max-width: 1200px; margin: 0 auto; }
+.hero { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 24px; padding: 34px 36px; background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 12%, var(--surface)), var(--surface) 62%); }
+.hero-bg { position: absolute; inset: -40% -8% auto auto; width: 520px; height: 520px; background: var(--brand-gradient-vivid); filter: blur(110px); opacity: .18; pointer-events: none; }
+.hero-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(280px, .8fr); gap: 32px; align-items: center; }
+.hero-kicker { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; font-weight: 700; color: var(--brand); margin-bottom: 14px; }
+.hero h1 { margin: 0 0 12px; font-size: clamp(28px, 3vw, 40px); line-height: 1.14; letter-spacing: -.04em; background: var(--brand-gradient, none); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+.hero p { margin: 0 0 22px; color: var(--muted); font-size: 13.5px; line-height: 1.7; max-width: 520px; }
+.hero-search { display: flex; align-items: center; gap: 10px; padding: 7px 7px 7px 16px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-card); max-width: 560px; }
+.hero-search:focus-within { border-color: var(--brand); box-shadow: 0 0 0 4px var(--brand-soft); }
+.hero-search > svg { color: var(--muted); flex-shrink: 0; }
+.hero-search input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 14.5px; padding: 8px 0; }
+.hero-search input:focus { outline: none; }
+.hero-search-btn { display: inline-flex; align-items: center; gap: 6px; border: none; background: var(--brand-gradient, var(--brand)); color: #fff; padding: 9px 18px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; flex-shrink: 0; }
+.hero-search-btn:hover { filter: brightness(1.07); }
+.hero-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 14px; font-size: 12px; color: var(--muted); }
+.hero-quick button { border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 62%, transparent); color: var(--ink-2); padding: 4px 11px; border-radius: 999px; font-size: 12px; cursor: pointer; font-family: inherit; }
+.hero-quick button:hover { border-color: var(--brand-line); color: var(--brand); }
+
+.hero-side { display: flex; flex-direction: column; gap: 10px; }
+.hero-cta { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 78%, transparent); padding: 13px 15px; border-radius: 14px; cursor: pointer; font-family: inherit; color: var(--ink); transition: .16s; }
+.hero-cta:hover { border-color: var(--brand-line); transform: translateY(-1px); box-shadow: var(--shadow-card); }
+.cta-ico { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); flex-shrink: 0; }
+.hero-cta.alt .cta-ico { background: color-mix(in srgb, var(--brand-2) 16%, transparent); color: var(--brand-2); }
+.cta-text { display: flex; flex-direction: column; line-height: 1.35; flex: 1; }
+.cta-text b { font-size: 13.5px; }
+.cta-text small { font-size: 11.5px; color: var(--muted); }
+.cta-arrow { color: var(--muted); transition: .16s; }
+.hero-cta:hover .cta-arrow { color: var(--brand); transform: translateX(2px); }
+.hero-ai { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); background: transparent; color: var(--muted); padding: 10px 15px; border-radius: 12px; font-size: 12.5px; cursor: pointer; font-family: inherit; }
+.hero-ai.on { color: var(--ink); border-color: var(--brand-line); background: var(--brand-soft); }
+.hero-ai span:not(.ai-switch) { flex: 1; text-align: left; }
+.ai-switch { width: 30px; height: 17px; border-radius: 999px; background: var(--surface-3); position: relative; flex-shrink: 0; transition: .18s; }
+.ai-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--muted); transition: .18s; }
+.ai-switch.on { background: var(--brand-soft); }
+.ai-switch.on::after { left: 15px; background: var(--brand); }
+
 .stat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-.stat { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-lg, 16px); background: var(--surface); box-shadow: var(--shadow-card, none); }
-.stat-ico { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); flex-shrink: 0; }
+.stat { display: flex; align-items: center; gap: 12px; padding: 15px 17px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.stat-ico { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); flex-shrink: 0; }
 .stat-ico.c2 { background: color-mix(in srgb, var(--brand-2) 16%, transparent); color: var(--brand-2); }
 .stat-ico.c3 { background: var(--good-soft); color: var(--good); }
 .stat-ico.c4 { background: var(--warn-soft); color: var(--warn); }
-.stat-body { display: flex; flex-direction: column; line-height: 1.25; }
-.stat-body b { font-size: 19px; letter-spacing: -.02em; }
-.stat-body span { color: var(--muted); font-size: 12px; }
+.stat > div { display: flex; flex-direction: column; line-height: 1.25; }
+.stat b { font-size: 20px; letter-spacing: -.02em; }
+.stat span { color: var(--muted); font-size: 12px; }
 
-.dash-grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: 16px; align-items: start; }
-.base-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
-.base-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md, 12px); background: var(--surface-2); cursor: pointer; text-align: left; color: var(--ink); transition: transform .16s, border-color .16s, box-shadow .16s; }
-.base-card:hover { transform: translateY(-2px); border-color: var(--brand-line); box-shadow: var(--shadow-card, none); }
-.base-card-top { display: flex; align-items: center; gap: 10px; }
-.base-avatar { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 16px; flex-shrink: 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
-.base-avatar.sm { width: 40px; height: 40px; font-size: 16px; }
+.panel-block { border: 1px solid var(--line); border-radius: 18px; background: var(--surface); padding: 18px 20px; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+.section-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14.5px; letter-spacing: -.01em; }
+.section-head h2 svg { color: var(--brand); }
+.result-count { font-size: 12px; color: var(--muted); }
+
+.base-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.base-card { position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); cursor: pointer; text-align: left; color: var(--ink); transition: transform .16s, border-color .16s, box-shadow .16s; }
+.base-card:hover { transform: translateY(-2px); border-color: var(--brand-line); box-shadow: var(--shadow-card); }
+.base-card-glow { position: absolute; top: -40px; right: -30px; width: 120px; height: 120px; border-radius: 50%; filter: blur(38px); opacity: .22; pointer-events: none; }
+.base-card-top { display: flex; align-items: center; gap: 11px; position: relative; }
+.base-avatar { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 16px; flex-shrink: 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,.2); }
+.base-avatar.lg { width: 56px; height: 56px; font-size: 22px; border-radius: 16px; }
 .base-avatar.ghost { background: var(--surface-3); color: var(--muted); box-shadow: none; }
 .base-card-id { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
-.base-card-id b { font-size: 13.5px; }
-.base-desc { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; min-height: 18px; }
-.base-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
-.base-card.create { flex-direction: row; align-items: center; border-style: dashed; background: transparent; }
+.base-card-id b { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.base-card-id span { font-size: 11.5px; color: var(--muted); }
+.base-desc { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 18px; }
+.base-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; position: relative; }
+.base-card.create { flex-direction: row; align-items: center; border-style: dashed; background: transparent; min-height: 96px; }
 .base-card.create:hover { background: var(--surface-2); }
-.row-actions { display: flex; gap: 2px; }
-.icon-btn { border: none; background: transparent; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; transition: .14s; flex-shrink: 0; }
-.icon-btn:hover { background: var(--surface-3); color: var(--ink); }
-.icon-btn.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.pill-btn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); cursor: pointer; padding: 5px 11px; border-radius: var(--radius-pill, 999px); font-size: 12px; font-weight: 550; font-family: inherit; transition: .14s; }
-.pill-btn:hover { border-color: var(--brand-line); color: var(--brand); background: var(--brand-soft); }
-.pill-btn.danger { color: var(--muted); }
-.pill-btn.danger:hover { border-color: var(--bad, #e5534b); color: var(--bad, #e5534b); background: var(--bad-soft); }
 
-.recent-list { display: flex; flex-direction: column; gap: 4px; }
-.recent-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; transition: background .14s; }
-.recent-row:hover { background: var(--surface-2); }
-.recent-ico { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: var(--surface-3); color: var(--muted); flex-shrink: 0; }
-.recent-ico.pin { background: var(--brand-soft); color: var(--brand); }
-.recent-main { flex: 1; min-width: 0; display: flex; flex-direction: column; cursor: pointer; line-height: 1.35; }
-.recent-main b { font-size: 13px; }
-.recent-main .muted { font-size: 11.5px; }
+.home-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
 
-.quick .quick-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.quick-chips button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); padding: 7px 13px; border-radius: var(--radius-pill, 999px); font-size: 12.5px; cursor: pointer; transition: .15s; }
-.quick-chips button:hover { border-color: var(--brand-line); color: var(--brand); background: var(--brand-soft); }
+.doc-rows { display: flex; flex-direction: column; gap: 3px; }
+.doc-row { display: flex; align-items: center; gap: 11px; padding: 9px; border: none; background: transparent; border-radius: 10px; cursor: pointer; text-align: left; font-family: inherit; color: var(--ink); transition: background .14s; width: 100%; }
+.doc-row:hover { background: var(--surface-2); }
+.doc-ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--surface-3); color: var(--muted); flex-shrink: 0; }
+.doc-ico.pin { background: var(--brand-soft); color: var(--brand); }
+.doc-ico.star { background: var(--warn-soft); color: var(--warn); }
+.doc-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.doc-row-main b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-row-main small { font-size: 11.5px; color: var(--muted); }
+.doc-row-arrow { color: var(--faint); flex-shrink: 0; }
+.star-on { color: var(--warn); display: inline-grid; place-items: center; }
+.star-on-icon { color: var(--warn); }
 
-/* Search results */
-.results { margin-top: 14px; }
-.results-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
-.results-title { display: flex; align-items: center; gap: 9px; font-size: 13.5px; flex-wrap: wrap; }
-.results-title svg { color: var(--brand); }
-.results-title b { font-size: 15px; }
-.scope { font-size: 12px; color: var(--brand); background: var(--brand-soft); padding: 2px 9px; border-radius: var(--radius-pill, 999px); }
+.tag-cloud { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag-cloud button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); padding: 6px 12px; border-radius: 999px; font-size: 12px; cursor: pointer; font-family: inherit; transition: .14s; }
+.tag-cloud button:hover { border-color: var(--brand-line); color: var(--brand); background: var(--brand-soft); }
+.tag-cloud em { font-style: normal; font-size: 10.5px; color: var(--faint); }
+.panel-cloud { padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+
+/* ---------- Base view ---------- */
+.base-view { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.base-banner { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 20px; padding: 24px 26px; background: linear-gradient(135deg, color-mix(in srgb, var(--tint) 14%, var(--surface)), var(--surface) 60%); display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.base-banner-glow { position: absolute; top: -80px; right: -40px; width: 260px; height: 260px; border-radius: 50%; filter: blur(80px); opacity: .25; pointer-events: none; }
+.base-banner-main { display: flex; align-items: center; gap: 16px; min-width: 0; position: relative; }
+.base-banner-id { min-width: 0; }
+.base-banner-id h1 { margin: 0 0 5px; font-size: 23px; letter-spacing: -.03em; }
+.base-banner-id p { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; max-width: 560px; }
+.base-banner-meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11.5px; color: var(--muted); }
+.base-banner-meta span { display: inline-flex; align-items: center; gap: 5px; }
+.base-banner-actions { display: flex; flex-wrap: wrap; gap: 8px; position: relative; }
+
+.base-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.filter-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; flex: 1; min-width: 0; }
+.filter-tabs button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); padding: 6px 12px; border-radius: 999px; font-size: 12px; cursor: pointer; white-space: nowrap; font-family: inherit; transition: .14s; }
+.filter-tabs button:hover { color: var(--ink); border-color: var(--brand-line); }
+.filter-tabs button.active { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); font-weight: 600; }
+.base-toolbar-right { display: flex; align-items: center; gap: 10px; }
+.search-sm { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--muted); width: 240px; }
+.search-sm:focus-within { border-color: var(--brand-line); box-shadow: 0 0 0 3px var(--brand-soft); }
+.search-sm input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 12.5px; }
+.search-sm input:focus { outline: none; }
+.view-toggle { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); }
+.view-toggle button { border: none; background: transparent; color: var(--muted); width: 30px; height: 28px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; }
+.view-toggle button.active { background: var(--surface); color: var(--brand); box-shadow: var(--shadow-card); }
+.folder-note { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-2); padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.folder-note svg { color: var(--brand); }
+.folder-note .sp { flex: 1; }
+
+.doc-list { display: flex; flex-direction: column; gap: 8px; }
+.doc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.doc-card { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); cursor: pointer; transition: .16s; }
+.doc-card:hover { border-color: var(--brand-line); box-shadow: var(--shadow-card); transform: translateY(-1px); }
+.doc-card.grid { flex-direction: column; align-items: stretch; gap: 10px; min-height: 150px; position: relative; }
+.doc-card.grid .doc-card-actions { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity .14s; }
+.doc-card.grid:hover .doc-card-actions { opacity: 1; }
+.doc-card-ico { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--surface-3); color: var(--muted); flex-shrink: 0; }
+.doc-card-ico.pin { background: var(--brand-soft); color: var(--brand); }
+.doc-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.doc-card-title { display: flex; align-items: center; gap: 7px; }
+.doc-card-title b { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-card-desc { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.doc-card.grid .doc-card-desc { -webkit-line-clamp: 3; min-height: 36px; }
+.doc-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.doc-card-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.meta-item { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.tag { font-size: 11px; color: var(--brand); background: var(--brand-soft); padding: 1px 8px; border-radius: 999px; }
+button.tag { border: none; cursor: pointer; font-family: inherit; }
+
+/* ---------- Reader ---------- */
+.reader { max-width: 1140px; margin: 0 auto; }
+.reader-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0 16px; flex-wrap: wrap; }
+.back-btn { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); padding: 6px 12px 6px 8px; border-radius: 999px; font-size: 12.5px; cursor: pointer; font-family: inherit; }
+.back-btn:hover { border-color: var(--brand-line); color: var(--brand); }
+.reader-bar-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.bar-divider { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+.reader-grid { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 26px; align-items: start; }
+.reader-grid.no-toc { grid-template-columns: minmax(0, 1fr); max-width: 860px; margin: 0 auto; }
+.reader-card { border: 1px solid var(--line); border-radius: 20px; background: var(--surface); padding: 34px 42px; min-width: 0; }
+.reader-head { padding-bottom: 20px; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
+.reader-head-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.base-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); padding: 3px 10px; border-radius: 999px; cursor: pointer; font-family: inherit; }
+.base-pill:hover { border-color: var(--brand-line); color: var(--brand); }
+.cdot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.folder-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); }
+.reader-title { margin: 0 0 14px; font-size: clamp(26px, 3vw, 34px); line-height: 1.22; letter-spacing: -.035em; }
+.reader-meta { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--muted); }
+.reader-meta span { display: inline-flex; align-items: center; gap: 5px; }
+.reader-tags { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+.reader-body { min-height: 120px; }
+.reader-foot { display: flex; align-items: center; gap: 10px; margin-top: 34px; padding-top: 18px; border-top: 1px solid var(--line); }
+.reader-foot .sp { flex: 1; }
+.related { margin-top: 30px; }
+.related-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.related-card { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); cursor: pointer; font-family: inherit; text-align: left; color: var(--ink); transition: .14s; }
+.related-card:hover { border-color: var(--brand-line); }
+.related-ico { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--surface-3); color: var(--muted); flex-shrink: 0; }
+.related-main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.related-main b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.related-main small { font-size: 11px; color: var(--muted); }
+
+.toc { position: sticky; top: 8px; }
+.toc-title { display: flex; align-items: center; gap: 6px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); font-weight: 650; margin-bottom: 10px; }
+.toc-list { display: flex; flex-direction: column; gap: 1px; border-left: 1px solid var(--line); }
+.toc-item { border: none; background: transparent; color: var(--muted); text-align: left; padding: 6px 10px; font-size: 12.5px; cursor: pointer; border-left: 2px solid transparent; margin-left: -1px; font-family: inherit; line-height: 1.4; border-radius: 0 7px 7px 0; transition: .12s; }
+.toc-item:hover { color: var(--ink); background: var(--surface-2); }
+.toc-item.active { color: var(--brand); border-left-color: var(--brand); background: var(--brand-soft); font-weight: 600; }
+.toc-item.sub { padding-left: 22px; font-size: 12px; }
+
+/* ---------- Search / lists ---------- */
+.list-view { max-width: 940px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .result-list { display: flex; flex-direction: column; gap: 12px; }
-.result { border: 1px solid var(--line); border-radius: var(--radius-lg, 16px); background: var(--surface); padding: 16px 18px; transition: border-color .16s, box-shadow .16s; }
-.result:hover { border-color: var(--brand-line); box-shadow: var(--shadow-card, none); }
+.result { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 16px 18px; cursor: pointer; transition: border-color .16s, box-shadow .16s; }
+.result:hover { border-color: var(--brand-line); box-shadow: var(--shadow-card); }
 .result-top { display: flex; align-items: center; gap: 10px; }
-.result-title { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 15.5px; font-weight: 650; text-align: left; cursor: pointer; padding: 0; letter-spacing: -.01em; }
+.result-title { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 15.5px; font-weight: 650; text-align: left; cursor: pointer; padding: 0; letter-spacing: -.01em; font-family: inherit; }
 .result-title:hover { color: var(--brand); }
-.pin-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--brand); border: 1px solid var(--brand-line); background: var(--brand-soft); padding: 2px 8px; border-radius: var(--radius-pill, 999px); flex-shrink: 0; }
-.score { font-size: 11px; font-variant-numeric: tabular-nums; }
-.result-snippet { margin: 8px 0 12px; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
+.score { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.result-snippet { margin: 10px 0 12px; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
 .result-snippet :deep(mark) { background: color-mix(in srgb, var(--warn) 34%, transparent); color: var(--ink); border-radius: 3px; padding: 0 2px; }
 .result-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.base-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); padding: 3px 9px; border-radius: var(--radius-pill, 999px); }
-.meta { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11.5px; }
-.tags { display: flex; flex-wrap: wrap; gap: 5px; }
-.tag { font-size: 11px; color: var(--brand); background: var(--brand-soft); padding: 2px 8px; border-radius: var(--radius-pill, 999px); }
 
-/* Empty / spin */
-.empty { display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 32px 18px; border: 1px dashed var(--line); border-radius: var(--radius-lg, 16px); color: var(--muted); font-size: 13px; text-align: center; }
-.empty.big { padding: 54px 18px; margin-top: 4px; }
-.empty b { color: var(--ink); font-size: 14px; }
-.empty p { margin: 0; max-width: 380px; }
-.empty svg { color: var(--faint); }
-.empty-sm { padding: 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
-.spin { display: inline-grid; place-items: center; animation: spin 1s linear infinite; color: var(--brand); }
-@keyframes spin { to { transform: rotate(360deg); } }
+/* ---------- Misc ---------- */
+.empty-inline { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 36px 16px; text-align: center; color: var(--muted); }
+.empty-inline.large { padding: 64px 18px; border: 1px dashed var(--line); border-radius: 18px; background: color-mix(in srgb, var(--surface) 50%, transparent); }
+.empty-inline svg { color: var(--faint); }
+.empty-inline b { color: var(--ink); font-size: 14px; }
+.empty-inline p { margin: 0 0 6px; font-size: 12.5px; max-width: 360px; }
+.loading-block { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 50px; color: var(--muted); font-size: 13px; }
+.spin { display: inline-grid; place-items: center; animation: kb-spin 1s linear infinite; color: var(--brand); }
+@keyframes kb-spin { to { transform: rotate(360deg); } }
+.sp { flex: 1; }
+.muted { color: var(--muted); font-size: 12px; }
 
-/* Manage */
-.manage { display: grid; grid-template-columns: 268px 1fr; gap: 16px; margin-top: 14px; align-items: start; }
-.manage-side { position: sticky; top: 8px; }
-.side-list { display: flex; flex-direction: column; gap: 4px; max-height: 62vh; overflow: auto; }
-.side-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--ink); cursor: pointer; text-align: left; transition: .14s; }
-.side-item:hover { background: var(--surface-2); }
-.side-item.active { background: var(--brand-soft); border-color: var(--brand-line); }
-.side-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
-.side-meta b { font-size: 13px; }
-.side-acts { display: flex; gap: 0; opacity: 0; transition: opacity .14s; }
-.side-item:hover .side-acts, .side-item.active .side-acts { opacity: 1; }
-.manage-main { min-height: 440px; }
-.manage-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-.manage-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.manage-title b { font-size: 15px; }
-.manage-title p { margin: 2px 0 0; font-size: 12px; max-width: 520px; }
-.manage-actions { display: flex; gap: 8px; flex-shrink: 0; }
-.manage-toolbar { display: flex; align-items: center; gap: 12px; margin: 14px 0 10px; }
-.search-sm { flex: 1; display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--line); border-radius: var(--radius-pill, 999px); background: var(--surface-2); color: var(--muted); }
-.search-sm:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
-.search-sm input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 13px; }
-.search-sm input:focus { outline: none; }
-.search-sm .clear { width: 24px; height: 24px; }
-.doc-table { display: flex; flex-direction: column; gap: 2px; }
-.doc-item { display: flex; align-items: center; gap: 12px; padding: 11px 10px; border-radius: 10px; transition: background .14s; }
-.doc-item:hover { background: var(--surface-2); }
-.doc-ico { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: var(--surface-3); color: var(--muted); flex-shrink: 0; }
-.doc-ico.pin { background: var(--brand-soft); color: var(--brand); }
-.doc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
-.doc-title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.doc-title-row b { font-size: 13.5px; }
-.doc-main .muted { font-size: 11.5px; }
-.doc-size, .doc-date { flex-shrink: 0; font-size: 11.5px; white-space: nowrap; }
-.doc-date { width: 96px; text-align: right; }
-
-/* Buttons */
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); padding: 8px 14px; border-radius: var(--radius-sm, 8px); cursor: pointer; font-size: 13px; font-weight: 550; transition: .16s; white-space: nowrap; }
-.btn:hover:not(:disabled) { border-color: var(--brand-line); color: var(--brand); }
-.btn.sm { padding: 6px 11px; font-size: 12.5px; }
-.btn.primary { background: var(--brand-gradient, var(--brand)); border-color: transparent; color: #fff; }
-.btn.primary:hover:not(:disabled) { filter: brightness(1.06); color: #fff; }
-.btn.ghost { background: transparent; }
-.btn.danger { color: var(--bad, #e5534b); }
-.btn.danger:hover:not(:disabled) { border-color: var(--bad, #e5534b); color: var(--bad, #e5534b); }
-.btn.danger.solid { background: var(--bad, #e5534b); border-color: var(--bad, #e5534b); color: #fff; }
-.btn:disabled { opacity: .5; cursor: default; }
-
-/* Modal */
-.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 90; padding: 16px; }
-.modal { width: min(600px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-xl, 22px); box-shadow: var(--shadow-soft); overflow: hidden; }
+/* ---------- Modals ---------- */
+.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 90; padding: 16px; }
+.modal { width: min(600px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-soft); overflow: hidden; }
 .modal.sm { width: min(460px, 100%); }
-.editor-modal { width: min(920px, 100%); height: min(86vh, 820px); }
-.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.editor-modal { width: min(1120px, 100%); height: min(90vh, 860px); }
+.version-modal { width: min(940px, 100%); height: min(84vh, 700px); }
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 15px 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .modal-head h3 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .modal-head-actions { display: flex; align-items: center; gap: 10px; }
 .icon-x { border: none; background: transparent; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; }
 .icon-x:hover { background: var(--surface-2); color: var(--ink); }
-.warn-dot { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--bad-soft); color: var(--bad, #e5534b); }
+.warn-dot { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--bad-soft); color: var(--bad); }
 .modal-body { padding: 18px 20px; overflow: auto; }
 .confirm-text { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--ink); }
-.modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--line); background: var(--surface-2); flex-shrink: 0; }
+.modal-foot { display: flex; align-items: center; gap: 10px; padding: 13px 20px; border-top: 1px solid var(--line); background: var(--surface-2); flex-shrink: 0; }
 .modal-foot .sp { flex: 1; }
+.save-hint { font-size: 11.5px; color: var(--muted); }
+
+.segmented { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); }
+.segmented.mini button { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: var(--muted); padding: 5px 11px; border-radius: 999px; cursor: pointer; font-size: 12px; font-weight: 550; font-family: inherit; transition: .16s; }
+.segmented.mini button.active { background: var(--brand-gradient, var(--brand)); color: #fff; }
 
 /* Editor */
-.editor-body { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; overflow: hidden; padding: 16px 20px; }
-.editor-meta { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; }
-.title-input { width: 100%; border: none; background: transparent; color: var(--ink); font-size: 20px; font-weight: 650; letter-spacing: -.02em; padding: 2px 0; }
+.editor-top { padding: 16px 20px 0; flex-shrink: 0; }
+.title-input { width: 100%; border: none; background: transparent; color: var(--ink); font-size: 22px; font-weight: 680; letter-spacing: -.02em; padding: 2px 0 10px; }
 .title-input:focus { outline: none; }
-.editor-meta-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.select, .tags-input { background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); padding: 8px 11px; border-radius: var(--radius-sm, 8px); font-size: 13px; font-family: inherit; }
-.select { cursor: pointer; }
-.tags-input { flex: 1; min-width: 160px; }
-.select:focus, .tags-input:focus, .field input:focus, .field textarea:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
-.checkbox { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.editor-meta-row { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.mini-field { display: flex; flex-direction: column; gap: 4px; }
+.mini-field > span { font-size: 10.5px; color: var(--muted); letter-spacing: .04em; }
+.mini-field.grow { flex: 1; min-width: 180px; }
+.mini-field select, .mini-field input { background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); padding: 7px 10px; border-radius: 8px; font-size: 12.5px; font-family: inherit; }
+.mini-field select:focus, .mini-field input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+.checkbox { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; white-space: nowrap; padding-bottom: 7px; }
 .checkbox input { accent-color: var(--brand); }
-.editor-area { flex: 1; min-height: 0; display: flex; }
-.content-input { flex: 1; width: 100%; min-height: 240px; resize: none; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); border-radius: var(--radius-md, 12px); padding: 14px 16px; font-size: 14px; line-height: 1.75; font-family: var(--font-sans); }
-.content-input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
-.preview { flex: 1; width: 100%; min-height: 240px; overflow: auto; border: 1px solid var(--line); background: var(--surface-2); border-radius: var(--radius-md, 12px); padding: 8px 20px; }
-.editor-note { flex-shrink: 0; font-size: 11.5px; }
+.template-row { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 12px 0 2px; }
+.template-label { font-size: 11.5px; color: var(--muted); }
+.template-chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); padding: 4px 10px; border-radius: 999px; font-size: 11.5px; cursor: pointer; font-family: inherit; }
+.template-chip:hover { border-color: var(--brand-line); color: var(--brand); background: var(--brand-soft); }
+
+.editor-area { flex: 1; min-height: 0; display: flex; gap: 0; margin-top: 12px; border-top: 1px solid var(--line); }
+.editor-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.preview-pane { flex: 1; min-width: 0; overflow: auto; border-left: 1px solid var(--line); }
+.editor-area.write .preview-pane { display: none; }
+.editor-area.preview .editor-pane { display: none; }
+.editor-area .preview-pane { display: flex; }
+.md-toolbar { display: flex; align-items: center; gap: 2px; padding: 8px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.md-toolbar button { min-width: 30px; height: 28px; border: none; background: transparent; color: var(--ink-2); border-radius: 6px; cursor: pointer; font-size: 12px; font-family: inherit; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; }
+.md-toolbar button:hover { background: var(--surface-3); color: var(--brand); }
+.tb-sep { width: 1px; height: 16px; background: var(--line); margin: 0 4px; }
+.tb-count { font-size: 11px; color: var(--faint); }
+.content-input { flex: 1; width: 100%; min-height: 0; resize: none; border: none; background: transparent; color: var(--ink); padding: 16px 20px; font-size: 14px; line-height: 1.75; font-family: var(--font-mono); }
+.content-input:focus { outline: none; }
+.preview { padding: 8px 26px 40px; }
+.preview-empty { color: var(--muted); }
 
 /* Markdown */
-.markdown-body { color: var(--ink); font-size: 14px; line-height: 1.75; }
-.markdown-body :deep(h1), .markdown-body :deep(h2), .markdown-body :deep(h3) { margin: 1.1em 0 .5em; line-height: 1.3; letter-spacing: -.01em; }
-.markdown-body :deep(h1) { font-size: 24px; }
-.markdown-body :deep(h2) { font-size: 20px; }
-.markdown-body :deep(h3) { font-size: 17px; }
-.markdown-body :deep(p) { margin: .6em 0; }
-.markdown-body :deep(ul), .markdown-body :deep(ol) { padding-left: 1.4em; margin: .6em 0; }
+.markdown-body { color: var(--ink); font-size: 14.5px; line-height: 1.78; word-break: break-word; }
+.markdown-body :deep(h1), .markdown-body :deep(h2), .markdown-body :deep(h3), .markdown-body :deep(h4) { margin: 1.3em 0 .55em; line-height: 1.3; letter-spacing: -.015em; scroll-margin-top: 20px; }
+.markdown-body :deep(h1) { font-size: 26px; }
+.markdown-body :deep(h2) { font-size: 21px; padding-bottom: .3em; border-bottom: 1px solid var(--line); }
+.markdown-body :deep(h3) { font-size: 17.5px; }
+.markdown-body :deep(h4) { font-size: 15px; }
+.markdown-body :deep(p) { margin: .7em 0; }
+.markdown-body :deep(ul), .markdown-body :deep(ol) { padding-left: 1.5em; margin: .6em 0; }
+.markdown-body :deep(li) { margin: .3em 0; }
 .markdown-body :deep(a) { color: var(--brand); }
 .markdown-body :deep(code) { font-family: var(--font-mono); font-size: .88em; background: var(--surface-3); padding: 1px 6px; border-radius: 5px; }
-.markdown-body :deep(pre) { background: var(--code-bg); color: #e6edf7; padding: 14px 16px; border-radius: 10px; overflow: auto; }
+.markdown-body :deep(pre) { background: var(--code-bg); color: #e6edf7; padding: 15px 17px; border-radius: 11px; overflow: auto; margin: 1em 0; }
 .markdown-body :deep(pre code) { background: transparent; padding: 0; color: inherit; }
-.markdown-body :deep(blockquote) { margin: .8em 0; padding: 4px 14px; border-left: 3px solid var(--brand-line); color: var(--muted); }
-.markdown-body :deep(table) { border-collapse: collapse; width: 100%; margin: .8em 0; }
-.markdown-body :deep(th), .markdown-body :deep(td) { border: 1px solid var(--line); padding: 7px 10px; text-align: left; }
-.markdown-body :deep(th) { background: var(--surface-2); }
-.markdown-body :deep(img) { max-width: 100%; border-radius: 8px; }
-.markdown-body :deep(hr) { border: none; border-top: 1px solid var(--line); margin: 1.4em 0; }
+.markdown-body :deep(blockquote) { margin: .9em 0; padding: 6px 16px; border-left: 3px solid var(--brand-line); color: var(--muted); background: var(--surface-2); border-radius: 0 8px 8px 0; }
+.markdown-body :deep(table) { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 13px; }
+.markdown-body :deep(th), .markdown-body :deep(td) { border: 1px solid var(--line); padding: 8px 12px; text-align: left; }
+.markdown-body :deep(th) { background: var(--surface-2); font-weight: 650; }
+.markdown-body :deep(img) { max-width: 100%; border-radius: 10px; }
+.markdown-body :deep(hr) { border: none; border-top: 1px solid var(--line); margin: 1.6em 0; }
+.markdown-body :deep(task-list) { list-style: none; }
+
+/* Version modal */
+.version-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr); }
+.version-list { border-right: 1px solid var(--line); overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 4px; }
+.version-item { display: flex; align-items: center; gap: 10px; border: 1px solid transparent; background: transparent; padding: 10px 12px; border-radius: 10px; cursor: pointer; text-align: left; font-family: inherit; color: var(--ink); }
+.version-item:hover { background: var(--surface-2); }
+.version-item.active { background: var(--brand-soft); border-color: var(--brand-line); }
+.version-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); flex-shrink: 0; }
+.version-main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.version-main b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.version-main small { font-size: 11px; color: var(--muted); }
+.version-preview { overflow-y: auto; padding: 20px 24px; }
+.version-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+.version-preview-head b { font-size: 15px; }
+.version-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; color: var(--muted); font-size: 13px; }
 
 /* Form fields */
 .field { display: block; margin-bottom: 14px; }
 .field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-.field input, .field textarea { width: 100%; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); padding: 10px 12px; border-radius: var(--radius-sm, 8px); font-size: 13.5px; font-family: inherit; }
+.field input, .field textarea { width: 100%; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); padding: 10px 12px; border-radius: 8px; font-size: 13.5px; font-family: inherit; }
+.field input:focus, .field textarea:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; }
 .swatch { width: 30px; height: 30px; border-radius: 9px; border: 2px solid transparent; cursor: pointer; transition: transform .12s; }
 .swatch:hover { transform: scale(1.08); }
 .swatch.active { border-color: var(--ink); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--brand-line); }
 
-/* Responsive */
-@media (max-width: 1080px) {
-  .dash-grid { grid-template-columns: 1fr; }
+/* ---------- Responsive ---------- */
+@media (max-width: 1120px) {
+  .hero-grid { grid-template-columns: 1fr; }
+  .hero-side { flex-direction: row; flex-wrap: wrap; }
+  .hero-cta { flex: 1; min-width: 220px; }
+  .reader-grid { grid-template-columns: minmax(0, 1fr) 190px; gap: 18px; }
+  .reader-card { padding: 28px 30px; }
 }
-@media (max-width: 900px) {
-  .stat-row { grid-template-columns: repeat(2, 1fr); }
-  .manage { grid-template-columns: 1fr; }
-  .manage-side { position: static; }
-  .side-list { flex-direction: row; overflow-x: auto; max-height: none; padding-bottom: 4px; }
-  .side-item { flex: 0 0 auto; min-width: 160px; }
-  .side-acts { opacity: 1; }
+@media (max-width: 960px) {
+  .kb { grid-template-columns: minmax(0, 1fr); }
+  .kb-side { position: fixed; inset: 0 auto 0 0; width: 290px; z-index: 80; transform: translateX(-100%); transition: transform .24s ease; box-shadow: var(--shadow-soft); }
+  .kb-side.open { transform: translateX(0); }
+  .side-close { display: grid; }
+  .kb-scrim { display: block; position: fixed; inset: 0; z-index: 79; background: rgba(0,0,0,.4); backdrop-filter: blur(2px); }
+  .menu-btn { display: grid; }
+  .home-cols { grid-template-columns: 1fr; }
+  .reader-grid { grid-template-columns: minmax(0, 1fr); }
+  .toc { display: none; }
+  .reader-card { padding: 24px 22px; }
 }
 @media (max-width: 720px) {
-  .kb { padding: 16px 14px 64px; }
-  .hero { padding: 20px; }
-  .hero-top { flex-direction: column; }
-  .hero-actions { width: 100%; }
-  .hero-actions .btn { flex: 1; }
-  .search-box { flex-wrap: wrap; border-radius: var(--radius-lg, 16px); padding: 10px 12px; }
-  .search-box input { flex-basis: calc(100% - 90px); font-size: 14px; }
-  .go { flex: 1; justify-content: center; }
-  .viewbar { flex-wrap: wrap; }
-  .viewbar-hint { display: none; }
-  .segmented { width: 100%; }
-  .segmented button { flex: 1; justify-content: center; }
-  .stat-row { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .kb-toolbar { padding: 10px 14px; gap: 8px; flex-wrap: wrap; }
+  .crumbs { order: 3; width: 100%; }
+  .tool-search { order: 2; max-width: none; }
+  .crumb { max-width: 40vw; }
+  .crumb.last { max-width: 60vw; }
+  .kb-scroll { padding: 16px 14px 72px; }
+  .hero { padding: 24px 20px; border-radius: 18px; }
+  .hero h1 { font-size: 27px; }
+  .hero-search { flex-wrap: wrap; border-radius: 16px; padding: 8px 10px; }
+  .hero-search input { flex-basis: calc(100% - 22px); }
+  .hero-search-btn { flex: 1; justify-content: center; }
+  .hero-side { flex-direction: column; }
+  .stat-row { grid-template-columns: repeat(2, 1fr); }
   .base-grid { grid-template-columns: 1fr; }
-  .doc-date, .doc-size { display: none; }
-  .manage-head { flex-direction: column; }
-  .manage-actions { width: 100%; }
-  .manage-actions .btn { flex: 1; }
-  .editor-modal { height: 92vh; }
-  .editor-meta-row { gap: 8px; }
-  .tags-input { flex-basis: 100%; }
+  .base-banner { padding: 20px; }
+  .base-banner-id h1 { font-size: 20px; }
+  .base-banner-actions { width: 100%; }
+  .base-banner-actions .btn { flex: 1; }
+  .base-toolbar { gap: 10px; }
+  .base-toolbar-right { width: 100%; }
+  .search-sm { flex: 1; width: auto; }
+  .doc-grid { grid-template-columns: 1fr; }
+  .doc-card.grid .doc-card-actions { opacity: 1; }
+  .reader-bar-actions { width: 100%; justify-content: flex-start; }
+  .reader-title { font-size: 25px; }
+  .reader-meta { gap: 10px; }
+  .editor-modal { height: 94vh; width: 100%; }
+  .editor-area.split { flex-direction: column; }
+  .editor-area.split .preview-pane { border-left: none; border-top: 1px solid var(--line); }
+  .version-body { grid-template-columns: 1fr; }
+  .version-list { border-right: none; border-bottom: 1px solid var(--line); max-height: 40%; }
   .modal-foot { flex-wrap: wrap; }
   .modal-foot .btn { flex: 1; }
+  .modal-foot .sp { display: none; }
+  .hide-sm { display: none; }
 }
-@media (max-width: 420px) {
-  .hero-chips { gap: 6px; }
-  .chip { font-size: 11px; }
-  .result { padding: 14px; }
-  .result-foot .tags { display: none; }
+@media (max-width: 460px) {
+  .stat { padding: 12px; }
+  .stat-ico { width: 36px; height: 36px; }
+  .stat b { font-size: 17px; }
+  .hero-quick span { display: none; }
+  .home-cols { gap: 14px; }
+  .panel-block { padding: 15px; }
 }
 </style>

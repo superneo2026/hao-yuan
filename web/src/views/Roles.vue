@@ -21,8 +21,12 @@ function nameOf(pool, name) {
   return found ? found.display_name || name : name
 }
 const defaultRoleLabel = computed(() => nameOf([...(data.value.builtin || []), ...(data.value.installed.roles || [])], data.value.default || ''))
-const defaultTeamLabel = computed(() => (data.value.default_team ? nameOf([...(data.value.builtin_teams || []), ...(data.value.installed.teams || [])], data.value.default_team) : t('roles.none', {}, '未设置')))
-const hasDefault = computed(() => Boolean(data.value.default_team) || Boolean(data.value.default && data.value.default !== 'coding'))
+const selectedTeams = computed(() => (Array.isArray(data.value.selected_teams) ? data.value.selected_teams : []))
+const selectedTeamSet = computed(() => new Set(selectedTeams.value))
+const selectedTeamsLabel = computed(() => (selectedTeams.value.length ? `${selectedTeams.value.length} ${t('roles.items', {}, '项')}` : t('roles.selectedAll', {}, '全部')))
+function isTeamSelected(name) {
+  return selectedTeamSet.value.has(name)
+}
 function isDefault(kind, name) {
   return kind === 'team' ? data.value.default_team === name : data.value.default === name
 }
@@ -121,8 +125,34 @@ async function makeDefault(item, kind) {
 async function resetDefault() {
   try {
     await api.setDefaultExecutor('')
-    toast(t('roles.defaultAuto', {}, '已清除默认，回到智能选择'), 'good')
+    toast(t('roles.defaultReset', {}, '已恢复系统默认角色'), 'good')
     await load()
+  } catch (error) {
+    toast(error.message, 'bad', 6000)
+  }
+}
+
+async function toggleTeam(name) {
+  busy.value = name
+  try {
+    const next = new Set(selectedTeams.value)
+    if (next.has(name)) next.delete(name)
+    else next.add(name)
+    const res = await api.setSelectedTeams([...next])
+    data.value.selected_teams = Array.isArray(res?.teams) ? res.teams : [...next]
+    toast(t('roles.selectedSaved', {}, '已更新选用专家团'), 'good', 2400)
+  } catch (error) {
+    toast(error.message, 'bad', 6000)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function clearSelectedTeams() {
+  try {
+    const res = await api.setSelectedTeams([])
+    data.value.selected_teams = Array.isArray(res?.teams) ? res.teams : []
+    toast(t('roles.selectedCleared', {}, '已清空选用专家团'), 'good', 2400)
   } catch (error) {
     toast(error.message, 'bad', 6000)
   }
@@ -216,12 +246,13 @@ onMounted(load)
             <Icon name="user" :size="13" class="def-ico" />
             <span class="def-k">{{ t('roles.defaultRole', {}, '默认角色') }}</span>
             <b class="def-v">{{ defaultRoleLabel }}</b>
+            <button type="button" class="def-reset" @click="resetDefault">{{ t('roles.resetAuto', {}, '恢复默认') }}</button>
           </div>
           <div class="def-row">
             <Icon name="layers" :size="13" class="def-ico" />
-            <span class="def-k">{{ t('roles.defaultTeam', {}, '默认团队') }}</span>
-            <b class="def-v">{{ defaultTeamLabel }}</b>
-            <button type="button" class="def-reset" @click="resetDefault">{{ t('roles.resetAuto', {}, '清除默认') }}</button>
+            <span class="def-k">{{ t('roles.selectedTeams', {}, '已选专家团') }}</span>
+            <b class="def-v">{{ selectedTeamsLabel }}</b>
+            <button v-if="selectedTeams.length" type="button" class="def-reset" @click="clearSelectedTeams">{{ t('roles.clearSelected', {}, '清空') }}</button>
           </div>
         </div>
       </div>
@@ -234,7 +265,7 @@ onMounted(load)
     <!-- Tabs -->
     <div class="segmented" role="tablist">
       <button :class="{ active: tab === 'roles' }" @click="tab = 'roles'"><Icon name="user" :size="15" /> {{ t('roles.tabRoles', {}, '角色') }}</button>
-      <button :class="{ active: tab === 'teams' }" @click="tab = 'teams'"><Icon name="layers" :size="15" /> {{ t('roles.tabTeams', {}, '团队') }}</button>
+      <button :class="{ active: tab === 'teams' }" @click="tab = 'teams'"><Icon name="layers" :size="15" /> {{ t('roles.tabTeams', {}, '专家团') }}</button>
     </div>
 
     <!-- 系统内置 -->
@@ -271,8 +302,8 @@ onMounted(load)
     <!-- 系统内置团队 -->
     <section v-if="builtinTeams.length">
       <div class="section-head">
-        <div class="section-title"><span class="dot"></span>{{ t('roles.builtinTeams', {}, '系统内置团队') }}</div>
-        <span class="section-hint">{{ t('roles.builtinTeamsHint', {}, '开箱即用，在对话“执行者”中选择即可发起团队协作') }}</span>
+        <div class="section-title"><span class="dot"></span>{{ t('roles.builtinTeams', {}, '系统内置专家团') }}</div>
+        <span class="section-hint">{{ t('roles.builtinTeamsHint', {}, '可多选；已选专家团会出现在对话“执行者”的专家团二级菜单里') }}</span>
       </div>
       <div class="grid">
         <article v-for="item in builtinTeams" :key="item.name" class="card builtin">
@@ -282,6 +313,7 @@ onMounted(load)
               <div class="name-row">
                 <b>{{ item.display_name }}</b>
                 <span class="tag tag-builtin">{{ t('roles.builtinTag', {}, '内置') }}</span>
+                <span v-if="isTeamSelected(item.name)" class="tag tag-default">{{ t('roles.selectedTag', {}, '已选') }}</span>
               </div>
               <span class="id">{{ item.name }}</span>
             </div>
@@ -290,8 +322,10 @@ onMounted(load)
           <div class="card-foot">
             <span class="muted">{{ t('roles.leadShort', {}, '团长') }} {{ item.team?.leadRoleId || '' }} · {{ (item.team?.memberRoleIds || []).length }} {{ t('roles.membersShort', {}, '成员') }}</span>
             <div class="mini">
-              <span v-if="isDefault('team', item.name)" class="tag tag-default">{{ t('roles.default', {}, '默认') }}</span>
-              <button v-else class="btn sm" :disabled="busy === item.name" @click="makeDefault(item, 'team')">{{ t('roles.setDefault', {}, '设为默认') }}</button>
+              <button class="btn sm" :class="{ primary: isTeamSelected(item.name) }" :disabled="busy === item.name" @click="toggleTeam(item.name)">
+                <Icon :name="isTeamSelected(item.name) ? 'check' : 'plus'" :size="13" />
+                {{ isTeamSelected(item.name) ? t('roles.selectedTag', {}, '已选') : t('roles.selectTeam', {}, '选用') }}
+              </button>
             </div>
           </div>
         </article>
@@ -301,12 +335,12 @@ onMounted(load)
     <!-- 我的角色 / 团队 -->
     <section>
       <div class="section-head">
-        <div class="section-title"><span class="dot"></span>{{ isRoles ? t('roles.mine', {}, '我的角色') : t('roles.myTeams', {}, '我的团队') }}</div>
+        <div class="section-title"><span class="dot"></span>{{ isRoles ? t('roles.mine', {}, '我的角色') : t('roles.myTeams', {}, '我的专家团') }}</div>
         <span class="section-hint">{{ installed.length }} {{ t('roles.items', {}, '项') }}</span>
       </div>
       <div v-if="!installed.length" class="empty">
         <span class="avatar empty-avatar"><Icon name="plus" :size="20" /></span>
-        <p>{{ isRoles ? t('roles.emptyInstalled', {}, '还没有自建角色，点“新建”或从下方安装') : t('roles.emptyTeams', {}, '还没有自建团队') }}</p>
+        <p>{{ isRoles ? t('roles.emptyInstalled', {}, '还没有自建角色，点“新建”或从下方安装') : t('roles.emptyTeams', {}, '还没有自建专家团') }}</p>
         <button class="btn sm primary" @click="openCreate">{{ t('roles.create', {}, '新建') }}</button>
       </div>
       <div v-else class="grid">
@@ -316,7 +350,8 @@ onMounted(load)
             <div class="card-id">
               <div class="name-row">
                 <b>{{ item.display_name || item.name }}</b>
-                <span v-if="isDefault(type, item.name)" class="tag tag-default">{{ t('roles.default', {}, '默认') }}</span>
+                <span v-if="isRoles && isDefault('role', item.name)" class="tag tag-default">{{ t('roles.default', {}, '默认') }}</span>
+                <span v-if="!isRoles && isTeamSelected(item.name)" class="tag tag-default">{{ t('roles.selectedTag', {}, '已选') }}</span>
               </div>
               <span class="id">v{{ item.version }} · {{ item.name }}</span>
             </div>
@@ -324,7 +359,11 @@ onMounted(load)
           <p class="desc clamp2">{{ item.description || t('roles.noDesc', {}, '暂无描述') }}</p>
           <div class="card-foot">
             <div class="mini">
-              <button v-if="!isDefault(type, item.name)" class="btn sm" :disabled="busy === item.name" @click="makeDefault(item, type)">{{ t('roles.setDefault', {}, '设为默认') }}</button>
+              <button v-if="isRoles && !isDefault('role', item.name)" class="btn sm" :disabled="busy === item.name" @click="makeDefault(item, 'role')">{{ t('roles.setDefault', {}, '设为默认') }}</button>
+              <button v-if="!isRoles" class="btn sm" :class="{ primary: isTeamSelected(item.name) }" :disabled="busy === item.name" @click="toggleTeam(item.name)">
+                <Icon :name="isTeamSelected(item.name) ? 'check' : 'plus'" :size="13" />
+                {{ isTeamSelected(item.name) ? t('roles.selectedTag', {}, '已选') : t('roles.selectTeam', {}, '选用') }}
+              </button>
               <button class="btn sm ghost" @click="openEdit(item)"><Icon name="edit" :size="13" /> {{ t('roles.edit', {}, '编辑') }}</button>
               <button class="btn sm ghost" :disabled="busy === item.name" @click="publish(item)"><Icon name="upload" :size="13" /> {{ t('roles.publish', {}, '发布') }}</button>
               <button class="btn sm danger" :disabled="busy === item.name" @click="askDelete(item)"><Icon name="trash" :size="13" /> {{ t('roles.delete', {}, '删除') }}</button>
@@ -385,7 +424,7 @@ onMounted(load)
     <div v-if="formOpen" class="overlay" @click.self="formOpen = false">
       <div class="modal">
         <div class="modal-head">
-          <h3>{{ formMode === 'create' ? t('roles.create', {}, '新建') : t('roles.edit', {}, '编辑') }}{{ isRoles ? t('roles.tabRoles', {}, '角色') : t('roles.tabTeams', {}, '团队') }}</h3>
+          <h3>{{ formMode === 'create' ? t('roles.create', {}, '新建') : t('roles.edit', {}, '编辑') }}{{ isRoles ? t('roles.tabRoles', {}, '角色') : t('roles.tabTeams', {}, '专家团') }}</h3>
           <button class="icon-x" @click="formOpen = false"><Icon name="close" :size="16" /></button>
         </div>
         <div class="modal-body">

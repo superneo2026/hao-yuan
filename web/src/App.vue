@@ -71,13 +71,13 @@ watch(
 
 const baseNavItems = [
   { path: '/', labelKey: 'nav.workbench', icon: 'terminal' },
+  { path: '/knowledge', labelKey: 'nav.knowledge', label: '知识库', icon: 'database' },
   {
     key: 'capability',
     labelKey: 'nav.capability',
     icon: 'layers',
     children: [
       { path: '/roles', labelKey: 'nav.roles', label: '角色', icon: 'user' },
-      { path: '/knowledge', labelKey: 'nav.knowledge', label: '知识库', icon: 'database' },
       { path: '/skills', labelKey: 'nav.skills', icon: 'sparkles' },
       { path: '/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
       { path: '/connectors', labelKey: 'connectors.title', icon: 'key' },
@@ -115,7 +115,7 @@ const navItems = computed(() => {
 })
 
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
-const capabilityGroupActive = computed(() => ['ide', 'skills', 'roles', 'knowledge', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/'))
+const capabilityGroupActive = computed(() => ['ide', 'skills', 'roles', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/'))
 const opsGroupActive = computed(() => ['console', 'usage'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus)
 

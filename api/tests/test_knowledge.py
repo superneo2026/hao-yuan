@@ -101,3 +101,66 @@ def test_knowledge_crud_search_and_files(client):
 
     remaining = _ok(client.get("/api/knowledge/bases"))["bases"]
     assert all(item["id"] != base_id for item in remaining)
+
+
+def test_knowledge_folders_star_versions_and_related(client):
+    base = _ok(client.post("/api/knowledge/bases", json={"name": "测试-进阶功能"}))
+    base_id = base["id"]
+    try:
+        folder = _ok(client.post(f"/api/knowledge/bases/{base_id}/folders", json={"name": "子目录"}))
+        folder_id = folder["id"]
+
+        doc = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "进阶文档", "content": "# 进阶\n\n第一版内容，包含关键词 检索。", "tags": "进阶, 测试", "folder_id": folder_id},
+            )
+        )
+        doc_id = doc["id"]
+
+        tree = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        assert any(f["id"] == folder_id for f in tree["folders"])
+        assert any(d["id"] == doc_id and d["folder_id"] == folder_id for d in tree["docs"])
+
+        starred = _ok(client.post(f"/api/knowledge/docs/{doc_id}/star"))
+        assert starred["starred"] is True
+        assert _ok(client.post(f"/api/knowledge/docs/{doc_id}/star"))["starred"] is False
+        _ok(client.post(f"/api/knowledge/docs/{doc_id}/star"))
+
+        viewed = _ok(client.post(f"/api/knowledge/docs/{doc_id}/view"))
+        assert viewed["viewed_at"]
+        detail = _ok(client.get(f"/api/knowledge/docs/{doc_id}"))
+        assert detail["views"] >= 1
+        assert detail["folder_name"] == "子目录"
+
+        _ok(client.put(f"/api/knowledge/docs/{doc_id}", json={"content": "# 进阶\n\n第二版内容，已经更新。", "title": "进阶文档 v2"}))
+        versions = _ok(client.get(f"/api/knowledge/docs/{doc_id}/versions"))["versions"]
+        assert versions, "expected a snapshot after update"
+        version_id = versions[0]["id"]
+        preview = _ok(client.get(f"/api/knowledge/docs/{doc_id}/versions/{version_id}"))
+        assert "第一版内容" in preview["content"]
+        _ok(client.post(f"/api/knowledge/docs/{doc_id}/versions/{version_id}/restore"))
+        restored = _ok(client.get(f"/api/knowledge/docs/{doc_id}"))
+        assert "第一版内容" in restored["content"]
+
+        related = _ok(client.get(f"/api/knowledge/docs/{doc_id}/related"))["docs"]
+        assert isinstance(related, list)
+
+        by_star = _ok(client.get("/api/knowledge/docs", params={"starred": "true"}))
+        assert any(item["id"] == doc_id for item in by_star["docs"])
+        by_tag = _ok(client.get("/api/knowledge/docs", params={"tag": "进阶"}))
+        assert any(item["id"] == doc_id for item in by_tag["docs"])
+
+        stats = _ok(client.get("/api/knowledge/stats"))
+        assert stats["folders"] >= 1
+        assert isinstance(stats["tags"], list)
+
+        _ok(client.put(f"/api/knowledge/folders/{folder_id}", json={"name": "改名目录"}))
+        renamed_tree = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        assert any(f["id"] == folder_id and f["name"] == "改名目录" for f in renamed_tree["folders"])
+
+        _ok(client.delete(f"/api/knowledge/folders/{folder_id}"))
+        moved = _ok(client.get(f"/api/knowledge/docs/{doc_id}"))
+        assert moved["folder_id"] == ""
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_id}")

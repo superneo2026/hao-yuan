@@ -128,6 +128,7 @@ const connectorMessages = {
 
 // 角色/知识库等新增能力的补充翻译（不在主 messages 大表内，避免逐块改动）
 const EXTRA_I18N = {
+  'nav.knowledge': { 'zh-CN': '知识库', 'zh-TW': '知識庫', en: 'Knowledge', ja: 'ナレッジ', de: 'Wissen', ko: '지식 베이스', fr: 'Connaissances', es: 'Conocimiento', 'pt-BR': 'Conhecimento', it: 'Conoscenza', pl: 'Wiedza' },
   'chat.kbLabel': { 'zh-CN': '知识库', 'zh-TW': '知識庫', en: 'Knowledge', ja: 'ナレッジ', de: 'Wissen', ko: '지식 베이스', fr: 'Connaissances', es: 'Conocimiento', 'pt-BR': 'Conhecimento', it: 'Conoscenza', pl: 'Wiedza' },
   'chat.exec': { 'zh-CN': '执行者', 'zh-TW': '執行者', en: 'Executor', ja: '実行者', de: 'Ausführender', ko: '실행자', fr: 'Exécutant', es: 'Ejecutor', 'pt-BR': 'Executor', it: 'Esecutore', pl: 'Wykonawca' },
   'chat.execAuto': { 'zh-CN': '智能选择', 'zh-TW': '智慧選擇', en: 'Smart', ja: 'スマート選択', de: 'Intelligent', ko: '스마트 선택', fr: 'Intelligent', es: 'Inteligente', 'pt-BR': 'Inteligente', it: 'Intelligente', pl: 'Inteligentny' },
@@ -135,7 +136,20 @@ const EXTRA_I18N = {
   'chat.execRecommend': { 'zh-CN': '帮我选团队', 'zh-TW': '幫我選團隊', en: 'Pick a team' },
   'chat.execRecommendSub': { 'zh-CN': 'AI 按任务推荐', 'zh-TW': 'AI 依任務推薦', en: 'AI picks by task' },
   'chat.execRole': { 'zh-CN': '角色', 'zh-TW': '角色', en: 'Role', ja: 'ロール', de: 'Rolle', ko: '역할', fr: 'Rôle', es: 'Rol', 'pt-BR': 'Papel', it: 'Ruolo', pl: 'Rola' },
-  'chat.execTeam': { 'zh-CN': '团队', 'zh-TW': '團隊', en: 'Team', ja: 'チーム', de: 'Team', ko: '팀', fr: 'Équipe', es: 'Equipo', 'pt-BR': 'Equipe', it: 'Squadra', pl: 'Zespół' }
+  'chat.execTeam': { 'zh-CN': '专家团', 'zh-TW': '專家團', en: 'Expert team', ja: 'エキスパートチーム', de: 'Expertenteam', ko: '전문가 팀', fr: "Équipe d'experts", es: 'Equipo de expertos', 'pt-BR': 'Equipe de especialistas', it: 'Squadra di esperti', pl: 'Zespół ekspertów' },
+  'chat.execDefaultRole': { 'zh-CN': '默认角色', 'zh-TW': '預設角色', en: 'Default role', ja: '既定ロール', de: 'Standardrolle', ko: '기본 역할', fr: 'Rôle par défaut', es: 'Rol por defecto', 'pt-BR': 'Papel padrão', it: 'Ruolo predefinito', pl: 'Domyślna rola' },
+  'chat.execTeamPick': { 'zh-CN': '选择专家团', 'zh-TW': '選擇專家團', en: 'Choose expert team', ja: 'エキスパートチームを選択', de: 'Expertenteam wählen', ko: '전문가 팀 선택', fr: "Choisir une équipe d'experts", es: 'Elegir equipo de expertos', 'pt-BR': 'Escolher equipe de especialistas', it: 'Scegli squadra di esperti', pl: 'Wybierz zespół ekspertów' },
+  'chat.execSmart': { 'zh-CN': '智能调度', 'zh-TW': '智慧調度', en: 'Smart dispatch', ja: 'スマートディスパッチ', de: 'Intelligente Steuerung', ko: '스마트 디스패치', fr: 'Répartition intelligente', es: 'Despacho inteligente', 'pt-BR': 'Despacho inteligente', it: 'Assegnazione smart', pl: 'Inteligentna koordynacja' },
+  'chat.execSmartSub': { 'zh-CN': '按复杂度自动调度', 'zh-TW': '依複雜度自動調度', en: 'Auto by complexity', ja: '複雑度で自動選択', de: 'Automatisch nach Komplexität', ko: '복잡도에 따라 자동 선택', fr: 'Selon la complexité', es: 'Según complejidad', 'pt-BR': 'Conforme a complexidade', it: 'In base alla complessità', pl: 'Według złożoności' },
+  'chat.teamStartedNamed': { 'zh-CN': '智能调度「{name}」已开始执行（{n} 位成员）', 'zh-TW': '智慧調度「{name}」已開始執行（{n} 位成員）', en: 'Smart dispatch "{name}" started ({n} members)', ja: 'スマートディスパッチ「{name}」を開始しました（{n} 名）', de: 'Intelligente Steuerung „{name}“ gestartet ({n} Mitglieder)', ko: '스마트 디스패치 "{name}" 실행 시작 ({n}명)', fr: "Répartition intelligente « {name} » démarrée ({n} membres)", es: 'Despacho inteligente «{name}» iniciado ({n} miembros)', 'pt-BR': 'Despacho inteligente "{name}" iniciado ({n} membros)', it: 'Assegnazione smart "{name}" avviata ({n} membri)', pl: 'Inteligentna koordynacja „{name}” uruchomiona ({n} członków)' },
+  'chat.teamFallbackRole': { 'zh-CN': '模型判断：{reason}，已改用默认角色执行', 'zh-TW': '模型判斷：{reason}，已改用預設角色執行', en: 'Model decided: {reason}. Running with the default role.', ja: 'モデル判断：{reason}。既定ロールで実行します。', de: 'Modellentscheidung: {reason}. Ausführung mit der Standardrolle.', ko: '모델 판단: {reason}. 기본 역할로 실행합니다.', fr: "Décision du modèle : {reason}. Exécution avec le rôle par défaut.", es: 'Decisión del modelo: {reason}. Se ejecuta con el rol por defecto.', 'pt-BR': 'Decisão do modelo: {reason}. Executando com o papel padrão.', it: 'Decisione del modello: {reason}. Esecuzione con il ruolo predefinito.', pl: 'Decyzja modelu: {reason}. Uruchamiam z domyślną rolą.' },
+  'roles.selectedTeams': { 'zh-CN': '已选专家团', 'zh-TW': '已選專家團', en: 'Selected expert teams', ja: '選択したエキスパートチーム', de: 'Ausgewählte Expertenteams', ko: '선택한 전문가 팀', fr: "Équipes d'experts sélectionnées", es: 'Equipos de expertos seleccionados', 'pt-BR': 'Equipes de especialistas selecionadas', it: 'Squadre di esperti selezionate', pl: 'Wybrane zespoły ekspertów' },
+  'roles.selectTeam': { 'zh-CN': '选用', 'zh-TW': '選用', en: 'Select', ja: '選択', de: 'Auswählen', ko: '선택', fr: 'Sélectionner', es: 'Seleccionar', 'pt-BR': 'Selecionar', it: 'Seleziona', pl: 'Wybierz' },
+  'roles.selectedTag': { 'zh-CN': '已选', 'zh-TW': '已選', en: 'Selected', ja: '選択済み', de: 'Ausgewählt', ko: '선택됨', fr: 'Sélectionné', es: 'Seleccionado', 'pt-BR': 'Selecionado', it: 'Selezionato', pl: 'Wybrano' },
+  'roles.clearSelected': { 'zh-CN': '清空', 'zh-TW': '清空', en: 'Clear', ja: 'クリア', de: 'Leeren', ko: '비우기', fr: 'Vider', es: 'Vaciar', 'pt-BR': 'Limpar', it: 'Svuota', pl: 'Wyczyść' },
+  'roles.selectedAll': { 'zh-CN': '全部', 'zh-TW': '全部', en: 'All', ja: 'すべて', de: 'Alle', ko: '전체', fr: 'Toutes', es: 'Todos', 'pt-BR': 'Todos', it: 'Tutte', pl: 'Wszystkie' },
+  'roles.selectedSaved': { 'zh-CN': '已更新选用专家团', 'zh-TW': '已更新選用專家團', en: 'Selected expert teams updated', ja: '選択したエキスパートチームを更新しました', de: 'Auswahl der Expertenteams aktualisiert', ko: '선택한 전문가 팀을 업데이트했습니다', fr: "Équipes d'experts mises à jour", es: 'Equipos de expertos actualizados', 'pt-BR': 'Equipes de especialistas atualizadas', it: 'Squadre di esperti aggiornate', pl: 'Zaktualizowano zespoły ekspertów' },
+  'roles.selectedCleared': { 'zh-CN': '已清空选用专家团', 'zh-TW': '已清空選用專家團', en: 'Selected expert teams cleared', ja: '選択したエキスパートチームをクリアしました', de: 'Auswahl der Expertenteams geleert', ko: '선택한 전문가 팀을 비웠습니다', fr: "Équipes d'experts effacées", es: 'Equipos de expertos vaciados', 'pt-BR': 'Equipes de especialistas limpas', it: 'Squadre di esperti svuotate', pl: 'Wyczyszczono zespoły ekspertów' }
 }
 
 export function t(key, params = {}, fallback = null) {
@@ -500,7 +514,7 @@ const messages = {
     'session.filePreview': '文件预览',
     'session.diff': '差异',
     'session.togglePanel': '显示/隐藏洞察面板',
-    'session.commandTeamTitle': '指挥你的 AI 工程团队。',
+    'session.commandTeamTitle': '指挥你的 AI 工程专家团。',
     'session.commandTeamDesc': '开始一个任务、撰写方案，或编排并行智能体。每个会话都在后台持续运行。',
     'session.openConsole': '打开控制台',
     'session.lite': '轻装',
@@ -1185,7 +1199,7 @@ const messages = {
     'usage.noUsage': '还没有用量记录。运行一个任务即可生成统计。',
 
     'orch.kicker': '编排器',
-    'orch.title': '并行智能体团队',
+    'orch.title': '并行专家团',
     'orch.subtitle': '把目标拆解为任务 DAG，为每位员工分配隔离的 git worktree，再基于共享契约合并。',
     'orch.runs': '{n} 次编排',
     'orch.goal': '目标',
@@ -1257,7 +1271,7 @@ const messages = {
     'command.plugins': '前往插件',
     'command.pluginsHint': '插件架构',
     'command.orchestrator': '前往编排器',
-    'command.orchestratorHint': '并行智能体团队',
+    'command.orchestratorHint': '并行专家团',
     'command.usage': '前往用量',
     'command.usageHint': 'Token 使用量分析',
     'command.settings': '前往设置',

@@ -204,6 +204,26 @@ async def _default_team(harness) -> str:
     return executor.split(":", 1)[1] if executor.startswith("team:") else ""
 
 
+async def _selected_teams(harness) -> list[str]:
+    """读取“已选用团队”（在角色中心多选，用于对话执行者二级菜单）。"""
+    raw = await harness.storage.get_setting("selected_teams", "")
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    if not isinstance(data, list):
+        return []
+    valid = _team_names()
+    teams: list[str] = []
+    for name in data:
+        name = str(name or "").strip()
+        if name and name in valid and name not in teams:
+            teams.append(name)
+    return teams
+
+
 def _write_package(rtype: str, name: str, manifest: dict[str, Any], instructions: str | None) -> Path:
     directory = _type_dir(rtype) / name
     (directory / "agents").mkdir(parents=True, exist_ok=True)
@@ -277,6 +297,7 @@ async def list_all():
             "center_url": center,
             "default": default,
             "default_team": await _default_team(harness),
+            "selected_teams": await _selected_teams(harness),
             "builtin": _builtin_agents(harness),
             "builtin_teams": _system_teams(),
             "installed": installed,
@@ -451,24 +472,45 @@ async def set_default_executor(body: ExecutorBody):
     return ok({"value": value}, "已设为默认")
 
 
-class RecommendBody(BaseModel):
+class SelectedTeamsBody(BaseModel):
+    teams: list[str] = []
+
+
+@router.post("/roles/selected-teams")
+async def set_selected_teams(body: SelectedTeamsBody):
+    """保存“已选用团队”（角色中心多选，用于对话执行者二级菜单）。"""
+    harness = await get_harness()
+    valid = _team_names()
+    teams: list[str] = []
+    for name in body.teams:
+        name = str(name or "").strip()
+        if name in valid and name not in teams:
+            teams.append(name)
+    await harness.storage.set_setting("selected_teams", json.dumps(teams, ensure_ascii=False))
+    return ok({"teams": teams}, "已保存选用团队")
+
+
+class PickTeamBody(BaseModel):
     goal: str = ""
     provider: str = ""
     model: str = ""
+    teams: list[str] = []
 
 
-@router.post("/roles/recommend-team")
-async def recommend_team(body: RecommendBody):
-    """AI 帮我选团队：模型从"已有团队"里为当前任务推荐一个最合适的（不自由造成员）。"""
+@router.post("/roles/pick-team")
+async def pick_team(body: PickTeamBody):
+    """智能选队：先判断任务复杂度，简单任务返回 single；需要协作时从给定团队里挑最合适的。"""
     harness = await get_harness()
-    teams = _system_teams() + _installed("team")
-    if not teams:
-        return fail("暂无可选团队", 404)
     goal = (body.goal or "").strip()
     if not goal:
-        return fail("请先输入任务内容，再让 AI 选团队", 400)
+        return fail("请先输入任务内容", 400)
+    pool = _system_teams() + _installed("team")
+    wanted = {str(name or "").strip() for name in body.teams if str(name or "").strip()}
+    candidates = [team for team in pool if team["name"] in wanted] if wanted else pool
+    if not candidates:
+        return fail("暂无可选团队", 404)
     lines = []
-    for team in teams:
+    for team in candidates:
         info = team.get("team") or {}
         members = info.get("memberRoleIds") or []
         lead = info.get("leadRoleId") or ""
@@ -477,9 +519,11 @@ async def recommend_team(body: RecommendBody):
             f"｜团长:{lead} 成员:{','.join(members)}"
         )
     prompt = (
-        "你是团队调度助手。根据用户任务，从下列【已有团队】中选择最合适的一个；必须从列表中选择，不得编造。\n"
-        '只输出 JSON，格式：{"team":"团队名","reason":"一句话理由"}。\n\n'
-        "可选团队：\n" + "\n".join(lines) + "\n\n用户任务：\n" + goal
+        "你是团队调度助手。请先判断用户任务是否简单：问候、闲聊、简单问答、单文件小改动等简单任务不需要团队协作。\n"
+        "如果任务简单，只输出：{\"mode\":\"single\",\"reason\":\"一句话理由\"}。\n"
+        "如果任务复杂、需要多人并行协作，从下列【可选团队】中选择最合适的一个，"
+        "只输出：{\"mode\":\"team\",\"team\":\"团队名\",\"reason\":\"一句话理由\"}。\n"
+        "团队必须从列表中选择，不得编造。\n\n可选团队：\n" + "\n".join(lines) + "\n\n用户任务：\n" + goal
     )
     provider, model = resolve(body.provider, body.model)
     try:
@@ -487,28 +531,31 @@ async def recommend_team(body: RecommendBody):
             provider,
             model,
             [
-                {"role": "system", "content": "You pick the single best team from the given list for the user's task."},
+                {"role": "system", "content": "You decide task complexity, then optionally pick the best team from the candidates."},
                 {"role": "user", "content": prompt},
             ],
             thinking="off",
         )
     except Exception as exc:
-        return fail(f"AI 推荐暂不可用：{type(exc).__name__}", 502)
-    name, reason = "", ""
+        return fail(f"AI 判断暂不可用：{type(exc).__name__}", 502)
+    mode, name, reason = "single", "", ""
     try:
         data = json.loads(text[text.find("{") : text.rfind("}") + 1])
+        mode = str(data.get("mode") or "").strip().lower()
         name = str(data.get("team") or "").strip()
-        reason = str(data.get("reason") or "").strip()[:160]
+        reason = str(data.get("reason") or "").strip()[:200]
     except ValueError:
-        name = ""
-    names = {team["name"] for team in teams}
-    by_display = {team.get("display_name"): team["name"] for team in teams}
+        mode, name = "single", ""
+    if mode != "team":
+        return ok({"mode": "single", "reason": reason or "该任务单 Agent 即可完成"})
+    names = {team["name"] for team in candidates}
+    by_display = {team.get("display_name"): team["name"] for team in candidates}
     if name not in names and name in by_display:
         name = by_display[name]
     if name not in names:
-        return fail("AI 未给出有效团队，请重试", 502)
-    display = next((team.get("display_name") or team["name"] for team in teams if team["name"] == name), name)
-    return ok({"team": name, "display_name": display, "reason": reason})
+        return ok({"mode": "single", "reason": "模型未给出有效团队，按单 Agent 执行"})
+    display = next((team.get("display_name") or team["name"] for team in candidates if team["name"] == name), name)
+    return ok({"mode": "team", "team": name, "display_name": display, "reason": reason})
 
 
 class SessionAgentBody(BaseModel):

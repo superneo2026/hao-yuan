@@ -58,7 +58,7 @@ const stopping = ref(false)
 
 async function stopTeam() {
   if (!primaryTeam.value || stopping.value) return
-  if (!window.confirm(t('orch.stopConfirm', {}, '停止正在执行的多 Agent 团队？'))) return
+  if (!window.confirm(t('orch.stopConfirm', {}, '停止正在执行的专家团？'))) return
   stopping.value = true
   try {
     await stopOrchestration(primaryTeam.value.id)
