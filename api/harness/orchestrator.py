@@ -277,13 +277,30 @@ def _normalize_plan_tasks(raw: Any, limit: int = PLAN_TASK_LIMIT) -> list[dict[s
     return tasks
 
 
-async def plan_agents(harness, goal: str, provider: str = "", model: str = "") -> dict[str, Any]:
-    """Let the model decide between a single agent and a model-authored multi-agent plan."""
+async def plan_agents(
+    harness, goal: str, provider: str = "", model: str = "",
+    members: list[str] | None = None, lead: str = "",
+) -> dict[str, Any]:
+    """Let the model decide between a single agent and a model-authored multi-agent plan.
+
+    传入 ``members`` 时表示"团队名册约束"：任务的执行角色必须取自该名册，团长 ``lead`` 负责整合。
+    """
     goal = (goal or "").strip()
     provider, model = resolve(provider, model)
+    members = [str(m).strip() for m in (members or []) if str(m).strip()]
     if not goal:
         return {"mode": "single", "reason": "empty_request", "source": "fallback", "provider": provider, "model": model}
     prompt = PLAN_PROMPT.replace("{max_tasks}", str(PLAN_TASK_LIMIT)).replace("{goal}", goal)
+    if members:
+        note = (
+            "\n\n团队名册约束（重要）：本次必须由以下成员角色分工完成，每个任务的 role 必须严格取自："
+            + ", ".join(members)
+            + "。"
+        )
+        if lead:
+            note += f"团长为 {lead}，负责整合与最终交付。"
+        note += " 不要使用名册之外的角色。"
+        prompt += note
     try:
         text = await harness.gateway.complete_text(
             provider,
@@ -300,6 +317,10 @@ async def plan_agents(harness, goal: str, provider: str = "", model: str = "") -
         mode = str(data.get("mode") or "").strip().lower()
         reason = str(data.get("reason") or "").strip()[:240]
         tasks = _normalize_plan_tasks(data.get("tasks"))
+        if members:
+            for index, task in enumerate(tasks):
+                if task["role"] not in members:
+                    task["role"] = members[index % len(members)]
         if mode == "multi" and len(tasks) >= 2:
             return {
                 "mode": "multi",
@@ -583,6 +604,15 @@ async def create_orchestration(
             if created:
                 worktree_path, branch = path, branch_name
         worker_workspace = worktree_path or workspace
+        role_name = str(task.get("role") or "")
+        worker_meta = {
+            "orchestration_id": oid,
+            "orchestration_task": task_id,
+            "orchestration_role": role_name,
+        }
+        # 团队名册约束：若该职责是已注册角色，则把 worker 会话绑定到该角色人设运行。
+        if role_name and role_name in set(harness.agents.names()):
+            worker_meta["agent"] = role_name
         session = await harness.manager.create_session(
             kind="dev",
             title=f"[{task.get('role', 'worker')}] {task.get('title', raw_id)}",
@@ -591,11 +621,7 @@ async def create_orchestration(
             workspace=worker_workspace,
             gate_mode=worker_gate,
             gate_allow=worker_allow,
-            meta={
-                "orchestration_id": oid,
-                "orchestration_task": task_id,
-                "orchestration_role": str(task.get("role") or ""),
-            },
+            meta=worker_meta,
         )
         await harness.storage.update_session(session["id"], orch_id=oid, orch_role=str(task.get("role") or ""))
         await harness.storage.add_orch_task(

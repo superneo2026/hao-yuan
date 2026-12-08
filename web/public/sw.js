@@ -1,4 +1,4 @@
-const CACHE_NAME = 'haoyuan-pwa-v7'
+const CACHE_NAME = 'haoyuan-pwa-v14'
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg']
 
 self.addEventListener('install', (event) => {

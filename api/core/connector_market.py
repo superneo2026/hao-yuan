@@ -68,7 +68,7 @@ def _tree_sha256(directory: Path) -> str:
 
 
 def _center(value: str = "") -> str:
-    return _validated_url(value or PLUGIN_CENTER_URL, "插件中心地址")
+    return _validated_url(value or PLUGIN_CENTER_URL, "扩展中心地址")
 
 
 async def fetch_catalog(center: str = "") -> tuple[str, list[dict[str, Any]]]:
@@ -248,7 +248,7 @@ async def install_update(name: str, center: str = "", sha256: str = "", version:
     download_url = str(entry.get("download_url") or f"/api/plugin-center/connectors/{name}/download")
     download_url = urljoin(f"{url}/", download_url)
     if not _same_origin(url, download_url):
-        raise ConnectorError("连接器下载地址必须与插件中心同源")
+        raise ConnectorError("连接器下载地址必须与扩展中心同源")
     download_url = _validated_url(download_url, "连接器下载地址")
     expected = str(sha256 or entry.get("sha256") or "").strip().lower()
     data = await _fetch_limited(download_url, PLUGIN_PACKAGE_MAX_BYTES, 30.0, "连接器包")

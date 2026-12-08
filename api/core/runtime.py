@@ -1256,7 +1256,7 @@ class AgentRuntime:
             return self.agents.get("robot")
         if kind == "general":
             return self.agents.get("general")
-        return self.agents.get(DEFAULT_AGENT)
+        return self.agents.get(getattr(self.harness, "default_agent", None) or DEFAULT_AGENT)
 
     def _should_lite(self, session: dict[str, Any], level: str, text: str) -> bool:
         if not LITE_MODE:
@@ -1466,6 +1466,17 @@ class AgentRuntime:
         if summary:
             system += "\n\n--- Compressed history memory ---\n" + summary
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}] + recent
+        try:
+            if (await self.harness.storage.get_setting("kb_enabled", "0")) == "1":
+                from extensions import knowledge
+
+                raw = await self.harness.storage.get_setting("kb_base_ids", "")
+                base_ids = [b for b in raw.split(",") if b]
+                hits = await knowledge.retrieve(user_text, base_ids or None, top_k=4)
+                if hits:
+                    messages.insert(1, {"role": "system", "content": knowledge.format_context(hits)})
+        except Exception:
+            pass
         if self.manager and self.manager.consume_interrupt(session_id):
             messages.append({"role": "user", "content": interrupt_notice()})
             await self.emit(session_id, "instruction.interrupted", {"status": "cancelled"}, run_id)

@@ -32,6 +32,8 @@ class PlanBody(BaseModel):
     goal: str
     provider: str = ""
     model: str = ""
+    members: list[str] | None = None
+    lead: str = ""
 
 
 class AppendBody(BaseModel):
@@ -43,7 +45,7 @@ class AppendBody(BaseModel):
 async def plan(body: PlanBody):
     harness = harness_instance()
     try:
-        data = await orchestrator.plan_agents(harness, body.goal, body.provider, body.model)
+        data = await orchestrator.plan_agents(harness, body.goal, body.provider, body.model, body.members, body.lead)
         return {"code": 200, "data": data}
     except Exception as exc:
         return {"code": 500, "data": None, "message": f"{type(exc).__name__}: {exc}"}

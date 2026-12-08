@@ -78,4 +78,6 @@ async def write_setting(key: str, body: ValueBody):
         return fail(f"setting key must be one of {sorted(allowed)}", 400)
     harness = await get_harness()
     await harness.storage.set_setting(key, body.value)
+    if key == "default_agent":
+        harness.default_agent = body.value or harness.default_agent
     return ok({"key": key, "value": body.value})

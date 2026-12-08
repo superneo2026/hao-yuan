@@ -11,13 +11,13 @@
 - Frontend dev: `cd web && npm run dev` (base port 8130, env `HAOYUAN_WEB_PORT`; auto +1 when busy, proxies `/api`, `/docs` and `/ws` to `HAOYUAN_API_PORT` or `runtime.json` `api_port`)
 - Frontend build: `cd web && npm run build`
 - Production: build the frontend, then run the API; the API serves `web/dist` at `/`.
-- Plugin center (separate repo `../hao-yuan-plugin-center`): `cd ../hao-yuan-plugin-center && python main.py` (base port 8180, env `PLUGIN_CENTER_PORT`). The API connects to it via `HAOYUAN_PLUGIN_CENTER_URL` (default `https://hao-yuan.conductorer.com`).
+- Extension center (separate repo `../haoyuan-extension`, service `haoyuan-extension` on port 8182): `cd ../haoyuan-extension && python main.py` (env `PLUGIN_CENTER_PORT`). The API connects to it via `HAOYUAN_PLUGIN_CENTER_URL` (default `https://extension.hao-yuan.net`).
 
 ## Architecture invariants
 
 - Desktop and editor-extension client shells are maintained in a separate internal repository. They consume this repo's `api/`, `web/dist` and `package.json` at build time; never copy engine source into the clients repo. Build the engine here first, then build the clients through the internal release process (or point `HAOYUAN_ENGINE_DIR` at this engine).
 - Client ownership: this repo owns exactly two clients — web (`web/`) and terminal (`bin/`). Desktop and editor-extension clients are maintained externally; never add their code here.
-- Unified heartbeat: `api/core/telemetry.py` is the single heartbeat implementation for web, terminal, desktop and VS Code. It reports to `HAOYUAN_PLUGIN_CENTER_URL` (default `https://hao-yuan.conductorer.com`) and tags the source with `client=web|terminal|desktop|vscode`. Launchers set `HAOYUAN_CLIENT` (`bin/haoyuan.js` sets terminal/web; packaged shells set desktop/vscode). Do not add separate per-client heartbeat code. Set `HAOYUAN_TELEMETRY=0` to disable.
+- Unified heartbeat: `api/core/telemetry.py` is the single heartbeat implementation for web, terminal, desktop and VS Code. It reports to `HAOYUAN_PLUGIN_CENTER_URL` (default `https://extension.hao-yuan.net`) and tags the source with `client=web|terminal|desktop|vscode`. Launchers set `HAOYUAN_CLIENT` (`bin/haoyuan.js` sets terminal/web; packaged shells set desktop/vscode). Do not add separate per-client heartbeat code. Set `HAOYUAN_TELEMETRY=0` to disable.
 - `core/` is the kernel. It must not import from `plugins/`.
 - `api/haoyuan_engine.py` is the only runtime/launcher implementation. npm CLI, `start.*`, `dev.bat`, desktop and VS Code are thin shells; they must delegate venv/pip/npm/port/health/lifecycle to it instead of re-implementing. The stable shell contract is the `HAOYUAN_READY {json}` line plus `runtime.json`.
 - Packaged shells set `HAOYUAN_INSTALL_MODE=desktop|vscode` (or pass `--data-dir`) so data, config and user plugins live in user-writable directories; bundled plugins/skills stay read-only.

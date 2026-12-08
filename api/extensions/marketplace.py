@@ -29,7 +29,6 @@ from configs.configs import (
 )
 from core.harness import get_harness
 from core.plugin_contract import validate_manifest
-from core.telemetry import remember_center_url
 from extensions.common import fail, ok
 
 router = APIRouter(prefix=prefix, tags=["marketplace"])
@@ -58,7 +57,7 @@ class SourceBody(BaseModel):
     source: str = ""
 
 
-def _validated_url(value: str, label: str = "插件中心地址") -> str:
+def _validated_url(value: str, label: str = "扩展中心地址") -> str:
     text = str(value or "").strip()
     parsed = urlsplit(text)
     try:
@@ -113,12 +112,12 @@ async def _fetch_catalog(center: str) -> list[dict]:
         f"{center}/api/plugin-center/plugins",
         PLUGIN_CATALOG_MAX_BYTES,
         6.0,
-        "插件中心响应",
+        "扩展中心响应",
     )
     try:
         payload = json.loads(body)
     except ValueError as exc:
-        raise ValueError("插件中心返回了无效的 JSON") from exc
+        raise ValueError("扩展中心返回了无效的 JSON") from exc
     if isinstance(payload, dict) and payload.get("code") not in (None, 200):
         raise ValueError(payload.get("message") or "plugin center returned an error")
     data = payload.get("data") if isinstance(payload, dict) else payload
@@ -271,7 +270,7 @@ def _extract_package(data: bytes, target_dir: Path | None = None, expected_sha25
         if not NAME_RE.match(name):
             raise ValueError("plugin.json 中的 name 不合法")
         if name in CORE_PLUGINS:
-            # 核心插件随应用内置；允许在插件缺失时从插件中心重新安装（例如
+            # 核心插件随应用内置；允许在插件缺失时从扩展中心重新安装（例如
             # 用户误删 AI Builder 后恢复），但绝不覆盖已存在的核心插件。
             if any((directory / name).is_dir() for directory in _plugin_dirs()):
                 raise FileExistsError(f"核心插件 {name} 已安装，不可覆盖")
@@ -350,15 +349,13 @@ async def marketplace_plugins(center: str = ""):
     try:
         url = _center_url(center)
         url, catalog = await _resolve_catalog(url)
-        if center:
-            remember_center_url(url)
     except Exception as exc:
         return ok(
             {
                 "center_url": target,
                 "online": False,
                 "error": f"{type(exc).__name__}: {exc}",
-                "hint": "请确认插件中心已启动（默认 https://hao-yuan.conductorer.com），并重启豪源后端以加载最新 API。",
+                "hint": "请确认扩展中心已启动（默认 https://extension.hao-yuan.net），并重启豪源后端以加载最新 API。",
                 "plugins": [],
             }
         )
@@ -392,15 +389,13 @@ async def install_plugin(body: InstallBody):
     expected_sha256 = (body.sha256 or "").strip().lower()
     try:
         url = _center_url(body.center_url)
-        if body.center_url:
-            remember_center_url(url)
         if not download_url:
             if not NAME_RE.match(body.name or ""):
                 return fail("插件名称不合法", 400)
             url, catalog = await _resolve_catalog(url)
             match = next((item for item in catalog if item.get("name") == body.name), None)
             if match is None:
-                return fail("插件中心中未找到该插件", 404)
+                return fail("扩展中心中未找到该插件", 404)
             candidate = match.get("download_url")
             if not isinstance(candidate, str) or not candidate.strip():
                 candidate = f"/api/plugin-center/plugins/{body.name}/download"
@@ -410,7 +405,7 @@ async def install_plugin(body: InstallBody):
                 expected_sha256 = str(match.get("sha256") or "").strip().lower()
         download_url = urljoin(f"{url}/", download_url)
         if not _same_origin(url, download_url):
-            raise ValueError("插件下载地址必须与插件中心同源")
+            raise ValueError("插件下载地址必须与扩展中心同源")
         download_url = _validated_url(download_url, "插件下载地址")
         content = await _fetch_limited(
             download_url,

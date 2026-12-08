@@ -1,25 +1,56 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { appendToOrchestration, createOrchestration, createSession, currentSession, isActive, patchSession, planMultiAgent, resumeSession, sendMessage, state, stopSession, toast, tokenCount, usableModels, userPrompts } from '../stores/app'
+import { api } from '../api/client'
 import { skillTitle, t } from '../i18n'
 import DirPicker from './DirPicker.vue'
 import Icon from './Icon.vue'
-import TeamPicker from './TeamPicker.vue'
 
 const text = ref('')
 const textarea = ref(null)
 const showDir = ref(false)
 const teamId = ref('')
-const teamPickerOpen = ref(false)
 const planning = ref(false)
-const multiMode = computed(() => teamId.value === 'multi')
+const executorKind = ref('auto')
+const executorName = ref('')
+const execRoles = ref([])
+const execTeams = ref([])
+const execOpen = ref(false)
+const execBtn = ref(null)
+const execPos = ref({ left: 8, bottom: 120 })
+const multiMode = computed(() => executorKind.value === 'team')
 const activeTeam = computed(
   () => state.sessionTeams.find((team) => ['planning', 'running', 'merging'].includes(team.status)) || null
 )
 const appendToTeam = ref(true)
 const appendTarget = ref('')
+const kbOn = ref(false)
+const kbBases = ref([])
 let historyIndex = -1
 let historyDraft = ''
+
+async function loadKb() {
+  try {
+    const cfg = await api.knowledgeConfig()
+    kbOn.value = !!cfg.enabled
+    kbBases.value = cfg.base_ids || []
+  } catch {
+    /* knowledge is optional */
+  }
+}
+async function toggleKb() {
+  try {
+    const cfg = await api.setKnowledgeConfig({ enabled: !kbOn.value, base_ids: kbBases.value })
+    kbOn.value = !!cfg.enabled
+    toast(kbOn.value ? t('chat.kbOn', {}, '已开启知识库检索') : t('chat.kbOff', {}, '已关闭知识库检索'), 'good', 2600)
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+  }
+}
+onMounted(() => {
+  loadKb()
+  loadExecOptions()
+})
 
 function agentModeKey(id = state.currentId) {
   return `hy.agentMode.${id || 'new'}`
@@ -59,14 +90,92 @@ watch(
   { immediate: true }
 )
 
-function setAgentMode(id) {
-  teamId.value = id === 'multi' ? 'multi' : ''
-  saveAgentMode()
+function applyExecutorValue(value) {
+  if (!value || value === 'auto') {
+    executorKind.value = 'auto'
+    executorName.value = ''
+  } else {
+    const index = value.indexOf(':')
+    executorKind.value = (value.slice(0, index) || 'auto')
+    executorName.value = value.slice(index + 1)
+  }
+  teamId.value = executorKind.value === 'team' ? 'multi' : ''
 }
-
-function onTeamSelect(id) {
-  setAgentMode(id)
-  teamPickerOpen.value = false
+const executorLabel = computed(() => {
+  if (executorKind.value === 'auto') return t('chat.execAuto', {}, '智能选择')
+  const isTeam = executorKind.value === 'team'
+  const pool = isTeam ? execTeams.value : execRoles.value
+  const found = pool.find((item) => item.name === executorName.value)
+  const name = found ? found.display_name || found.name : executorName.value
+  return `${t(isTeam ? 'chat.execTeam' : 'chat.execRole', {}, isTeam ? '团队' : '角色')}：${name}`
+})
+function toggleExecutor() {
+  execOpen.value = !execOpen.value
+  if (execOpen.value) {
+    const el = execBtn.value
+    const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null
+    if (rect) {
+      const width = window.innerWidth || 360
+      const height = window.innerHeight || 600
+      execPos.value = {
+        left: Math.max(8, Math.min(rect.left, width - 312)),
+        bottom: Math.max(8, height - rect.top + 8)
+      }
+    }
+  }
+}
+function pickExecutor(value) {
+  applyExecutorValue(value)
+  execOpen.value = false
+}
+async function recommendTeam() {
+  const goal = text.value.trim()
+  if (!goal) {
+    toast(t('chat.needTask', {}, '请先输入任务，再让 AI 选团队'), 'warn')
+    return
+  }
+  try {
+    const res = await api.recommendTeam({
+      goal,
+      provider: currentSession.value?.provider || '',
+      model: currentSession.value?.model || ''
+    })
+    if (!res || !res.team) {
+      toast(t('chat.execRecommendNone', {}, 'AI 未能选出团队'), 'warn')
+      return
+    }
+    await api.setDefaultExecutor('team:' + res.team)
+    await loadExecOptions()
+    execOpen.value = false
+    const name = res.display_name || res.team
+    toast(t('chat.execRecommendDone', { name }, '已选择团队：{name}') + (res.reason ? ` · ${res.reason}` : ''), 'good', 5200)
+  } catch (error) {
+    toast(error.message, 'bad', 6000)
+  }
+}
+async function loadExecOptions() {
+  try {
+    const res = await api.roles()
+    const defRole = res.default || ''
+    const rolePool = [...(res.builtin || []), ...(res.installed?.roles || [])]
+    const role = rolePool.find((item) => item.name === defRole)
+    execRoles.value = defRole ? [{ name: defRole, display_name: role ? role.display_name || defRole : defRole }] : []
+    const defTeam = res.default_team || ''
+    const teamPool = [...(res.builtin_teams || []), ...(res.installed?.teams || [])]
+    const team = teamPool.find((item) => item.name === defTeam)
+    execTeams.value = team ? [team] : []
+    applyExecutorValue(team ? `team:${team.name}` : 'auto')
+  } catch {
+    /* roles are optional */
+  }
+}
+async function applyExecutor() {
+  if (executorKind.value === 'role' && executorName.value) {
+    if (!state.currentId) await createSession({ kind: 'auto' })
+    await api.setSessionAgent(state.currentId, executorName.value)
+  } else if (executorKind.value === 'auto' && state.currentId) {
+    await api.setSessionAgent(state.currentId, '')
+  }
 }
 
 watch(
@@ -207,6 +316,27 @@ function singleAgentReason(plan) {
   return plan.reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
 }
 
+function rosterTasks(content, lead, members) {
+  const roles = members.length ? members : lead ? [lead] : []
+  const tasks = roles.map((role, index) => ({
+    id: 't' + (index + 1),
+    role,
+    title: role,
+    instruction: `作为团队成员「${role}」，完成整体目标中与你职责相关的部分，交付可核验的成果。\n目标：\n${content}`,
+    depends_on: []
+  }))
+  if (lead) {
+    tasks.push({
+      id: 't' + (roles.length + 1),
+      role: lead,
+      title: '整合与交付',
+      instruction: `作为团长「${lead}」，整合各成员产出、补齐缺口并核对最终结果是否符合目标。\n目标：\n${content}`,
+      depends_on: roles.map((_, i) => 't' + (i + 1))
+    })
+  }
+  return tasks
+}
+
 async function send() {
   const content = text.value.trim()
   if (!content || state.busy.sending || planning.value) return
@@ -233,12 +363,21 @@ async function send() {
   if (multiMode.value) {
     planning.value = true
     try {
-      const plan = await planMultiAgent(content, {
-        provider: currentSession.value?.provider || '',
-        model: currentSession.value?.model || ''
-      })
-      const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
-      if (plan?.mode !== 'multi' || tasks.length < 2) {
+      const team = execTeams.value.find((item) => item.name === executorName.value) || null
+      const roster = team?.team || null
+      const lead = roster?.leadRoleId || ''
+      const members = Array.isArray(roster?.memberRoleIds) ? roster.memberRoleIds.filter(Boolean) : []
+      const plan = members.length
+        ? await planMultiAgent(content, {
+            provider: currentSession.value?.provider || '',
+            model: currentSession.value?.model || '',
+            members,
+            lead
+          })
+        : null
+      let tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+      const plannerOk = plan?.mode === 'multi' && tasks.length >= 2
+      if (!plannerOk && !members.length) {
         toast(t('chat.teamModelSingle', { reason: singleAgentReason(plan) }, '模型判断：{reason}'), 'info', 4600)
         clearInput()
         planning.value = false
@@ -249,9 +388,12 @@ async function send() {
         }
         return
       }
+      if (!plannerOk && members.length) {
+        tasks = rosterTasks(content, lead, members)
+      }
       const workspace = currentSession.value?.workspace || state.settings.default_workspace || ''
       if (!workspace) {
-        toast(t('chat.teamNeedsWorkspace', {}, '请先选择工作区，再启动多 Agent'), 'warn')
+        toast(t('chat.teamNeedsWorkspace', {}, '请先选择工作区，再启动团队'), 'warn')
         return
       }
       let originId = state.currentId
@@ -272,7 +414,7 @@ async function send() {
       teamId.value = 'multi'
       saveAgentMode(originId || state.currentId)
       clearInput()
-      toast(t('chat.teamStarted', { n: tasks.length }, '模型已规划 {n} 个 AI 员工并开始执行'), 'good', 3800)
+      toast(t('chat.teamStarted', { n: tasks.length }, '团队已按名册分工并开始执行（{n} 位成员）'), 'good', 3800)
     } catch (error) {
       toast(error.message, 'bad', 7000)
     } finally {
@@ -281,6 +423,7 @@ async function send() {
     return
   }
   clearInput()
+  await applyExecutor()
   await sendMessage(content)
 }
 
@@ -397,17 +540,41 @@ defineExpose({ fill })
         />
         <div class="composer-toolbar">
           <div class="row" style="gap: 6px; min-width: 0">
-            <button
-              class="tool-pill"
-              :class="{ 'team-selected': multiMode }"
-              :title="multiMode ? t('chat.multiHintShort', {}, '多 Agent：模型会判断是否需要多个员工、需要几个以及如何分工') : t('chat.singleHintShort', {}, '单 Agent：默认模式，更快更省')"
-              @click="teamPickerOpen = true"
-            >
-              <Icon :name="multiMode ? 'network' : 'terminal'" :size="13" />
-              <span class="truncate" style="max-width: 150px">{{ multiMode ? t('chat.multiAgent', {}, '多 Agent') : t('chat.singleAgent', {}, '单 Agent') }}</span>
-            </button>
-            <button v-if="multiMode" class="tool-pill" :title="t('chat.singleAgent', {}, '单 Agent')" @click="setAgentMode('')">
-              <Icon name="close" :size="12" />
+            <span class="exec-wrap">
+              <button ref="execBtn" type="button" class="tool-pill exec-chip" :title="t('chat.execHint', {}, '选择执行者：自动 / 角色 / 团队')" @click="toggleExecutor">
+                <Icon :name="executorKind === 'team' ? 'network' : executorKind === 'role' ? 'user' : 'sparkles'" :size="13" />
+                <span class="truncate" style="max-width: 170px">{{ executorLabel }}</span>
+                <Icon name="chevron-down" :size="11" />
+              </button>
+              <template v-if="execOpen">
+                <div class="exec-backdrop" @click="execOpen = false"></div>
+                <div class="exec-menu" :style="{ left: execPos.left + 'px', bottom: execPos.bottom + 'px' }" @click.stop>
+                  <button class="exec-opt" :class="{ active: executorKind === 'auto' }" @click="pickExecutor('auto')">
+                    <Icon name="sparkles" :size="13" />
+                    <span>{{ t('chat.execAuto', {}, '智能选择') }}</span>
+                    <span class="exec-opt-sub">{{ t('chat.execAutoSub', {}, '按任务自动匹配') }}</span>
+                  </button>
+                  <button v-if="execRoles.length" class="exec-opt" :class="{ active: executorKind === 'role' && executorName === execRoles[0].name }" @click="pickExecutor('role:' + execRoles[0].name)">
+                    <Icon name="user" :size="13" />
+                    <span>{{ t('chat.execRole', {}, '角色') }}：{{ execRoles[0].display_name || execRoles[0].name }}</span>
+                  </button>
+                  <button v-if="execTeams.length" class="exec-opt" :class="{ active: executorKind === 'team' && executorName === execTeams[0].name }" @click="pickExecutor('team:' + execTeams[0].name)">
+                    <Icon name="network" :size="13" />
+                    <span>{{ t('chat.execTeam', {}, '团队') }}：{{ execTeams[0].display_name || execTeams[0].name }}</span>
+                  </button>
+                  <div class="exec-div"></div>
+                  <button class="exec-opt exec-ai" @click="recommendTeam">
+                    <Icon name="sparkles" :size="13" />
+                    <span>{{ t('chat.execRecommend', {}, '帮我选团队') }}</span>
+                    <span class="exec-opt-sub">{{ t('chat.execRecommendSub', {}, 'AI 按任务推荐') }}</span>
+                  </button>
+                </div>
+              </template>
+            </span>
+            <button type="button" class="kb-switch" :class="{ on: kbOn }" role="switch" :aria-checked="kbOn" :aria-label="t('chat.kbLabel', {}, '知识库')" :title="kbOn ? t('chat.kbOnHint', {}, '知识库检索已开启，AI 会检索资料作答；点击关闭') : t('chat.kbOffHint', {}, '知识库检索已关闭，点击开启')" @click="toggleKb">
+              <Icon name="database" :size="13" class="kb-ico" />
+              <span class="kb-label">{{ t('chat.kbLabel', {}, '知识库') }}</span>
+              <span class="kb-track"><span class="kb-knob"></span></span>
             </button>
             <button class="tool-pill" :title="currentSession?.workspace || t('chat.noWorkspace')" @click="showDir = true">
               <Icon name="folder" :size="13" />
@@ -446,7 +613,6 @@ defineExpose({ fill })
       </div>
       <div class="composer-foot">
         <span>{{ t('chat.disclaimer') }}</span>
-        <span v-if="multiMode" class="badge warn">{{ t('chat.teamCost', {}, '多 Agent · 由模型决定是否并行') }}</span>
         <span v-if="autoSelected && autoModelName" class="badge brand" :title="autoPriorityText">
           {{ autoPriorityText }}
         </span>
@@ -458,7 +624,7 @@ defineExpose({ fill })
     </div>
   </div>
   <DirPicker v-if="showDir" :initial="currentSession?.workspace || ''" @close="showDir = false" @select="chooseDir" />
-  <TeamPicker v-if="teamPickerOpen" :current="teamId" @close="teamPickerOpen = false" @select="onTeamSelect" />
+
 </template>
 
 <style scoped>
@@ -553,6 +719,27 @@ defineExpose({ fill })
 .tool-pill, .mini-select { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11.5px; }
 .tool-pill:hover, .mini-select:hover { color: var(--ink); border-color: var(--line-strong); }
 .tool-pill.team-selected { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.exec-wrap { position: relative; display: inline-flex; }
+.exec-backdrop { position: fixed; inset: 0; z-index: 55; }
+.exec-menu { position: fixed; z-index: 60; width: 250px; max-width: 92vw; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-soft, 0 8px 28px rgba(0,0,0,.3)); padding: 6px; }
+.exec-opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 9px 11px; border: none; border-radius: 9px; background: transparent; color: var(--ink-2); font-size: 13px; cursor: pointer; transition: .15s; white-space: nowrap; overflow: hidden; }
+.exec-opt + .exec-opt { margin-top: 2px; }
+.exec-opt:hover { background: var(--surface-2); color: var(--ink); }
+.exec-opt.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.exec-opt-sub { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
+.exec-div { height: 1px; background: var(--line); margin: 4px 2px; }
+.exec-ai { color: var(--brand); }
+.exec-ai:hover { background: var(--brand-soft); color: var(--brand); }
+.kb-switch { display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); cursor: pointer; transition: .18s var(--ease); }
+.kb-switch:hover { border-color: var(--line-strong); color: var(--ink); }
+.kb-switch .kb-ico { color: var(--muted); transition: color .18s var(--ease); }
+.kb-switch .kb-label { font-weight: 550; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.kb-switch .kb-track { position: relative; width: 30px; height: 16px; border-radius: 999px; background: var(--surface-3); transition: background .2s var(--ease); flex: 0 0 auto; }
+.kb-switch .kb-knob { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); transition: transform .2s var(--ease); }
+.kb-switch.on { color: var(--ink); border-color: var(--brand-line); background: var(--brand-soft); }
+.kb-switch.on .kb-ico { color: var(--brand); }
+.kb-switch.on .kb-track { background: var(--brand-gradient-vivid, var(--brand)); }
+.kb-switch.on .kb-knob { transform: translateX(14px); }
 .mini-select { appearance: none; padding-right: 9px; max-width: 130px; }
 .send-btn { width: 34px; height: 34px; border-radius: 11px; border: none; background: var(--brand-gradient-vivid); color: #fff; display: grid; place-items: center; box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, .25); transition: filter .16s var(--ease), transform .16s var(--ease); }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }

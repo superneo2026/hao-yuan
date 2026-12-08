@@ -10,6 +10,7 @@ from configs.configs import (
     CONNECTOR_DIRS,
     DATA_DIR,
     DB_PATH,
+    DEFAULT_AGENT,
     GITIGNORE_PLUGINS_DIR,
     MAINTENANCE_INTERVAL,
     MAINTENANCE_VACUUM,
@@ -48,6 +49,9 @@ class Harness:
         self.skills.add_dir(AI_SKILLS_DIR, "ai")
         self.tools = ToolRegistry()
         self.agents = AgentRegistry()
+        # 默认角色：可经设置(/api/settings/default_agent 或角色中心的“设为默认”)配置，
+        # 未配置时回退内置常量 DEFAULT_AGENT；boot 时从存储加载。
+        self.default_agent = DEFAULT_AGENT
         self.gateway = ModelGateway()
         self.policy = PolicyEngine(self.storage)
         self.context = ContextManager(self.storage, self.gateway)
@@ -79,6 +83,10 @@ class Harness:
             return
         await self.storage.init()
         self.skills.load_all()
+        try:
+            self.default_agent = await self.storage.get_setting("default_agent", DEFAULT_AGENT) or DEFAULT_AGENT
+        except Exception:
+            self.default_agent = DEFAULT_AGENT
         self.events.start()
         self.jobs.bind_loop()
         await self.plugins.startup()

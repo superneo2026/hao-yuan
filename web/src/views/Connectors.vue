@@ -479,7 +479,7 @@ onMounted(() => {
     <div v-if="state.connectors.error" class="conn-error">{{ state.connectors.error }}</div>
     <div v-if="tab === 'official' && state.connectors.market.error" class="conn-warn">
       <Icon name="cloud" :size="14" />
-      {{ t('connectors.marketOfflineHint', {}, '连接器市场暂不可用，请稍后重试或检查插件中心地址。') }}
+      {{ t('connectors.marketOfflineHint', {}, '连接器市场暂不可用，请稍后重试或检查扩展中心地址。') }}
     </div>
 
     <div v-if="!visible.length" class="conn-empty">

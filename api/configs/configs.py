@@ -87,8 +87,12 @@ AI_SKILLS_DIR = Path(os.getenv("HAOYUAN_AI_SKILLS_DIR", DATA_DIR / "ai-skills"))
 BUILDER_REQUIREMENT_MAX_CHARS = int(os.getenv("HAOYUAN_BUILDER_REQUIREMENT_MAX_CHARS", "12000"))
 BUILDER_MAX_FILE_BYTES = int(os.getenv("HAOYUAN_BUILDER_MAX_FILE_BYTES", str(512 * 1024)))
 BUILDER_MAX_FILES = int(os.getenv("HAOYUAN_BUILDER_MAX_FILES", "80"))
-# 插件中心地址：默认指向豪源统计云端站点；自建部署可用 HAOYUAN_PLUGIN_CENTER_URL 覆盖
-PLUGIN_CENTER_URL = os.getenv("HAOYUAN_PLUGIN_CENTER_URL", "https://hao-yuan.conductorer.com").rstrip("/")
+# 扩展中心地址（角色/团队/插件/连接器/技能的目录与下载）；自建可用 HAOYUAN_EXTENSION_URL 覆盖
+EXTENSION_URL = os.getenv("HAOYUAN_EXTENSION_URL", "https://extension.hao-yuan.net").rstrip("/")
+# 统计服务地址（匿名心跳，独立服务）；自建可用 HAOYUAN_STATISTICS_URL 覆盖
+STATISTICS_URL = os.getenv("HAOYUAN_STATISTICS_URL", "https://statistics.hao-yuan.net").rstrip("/")
+# 向后兼容别名：历史代码仍以 PLUGIN_CENTER_URL 访问扩展目录
+PLUGIN_CENTER_URL = os.getenv("HAOYUAN_PLUGIN_CENTER_URL", EXTENSION_URL).rstrip("/")
 PLUGIN_PACKAGE_MAX_BYTES = int(os.getenv("HAOYUAN_PLUGIN_PACKAGE_MAX_BYTES", str(20 * 1024 * 1024)))
 PLUGIN_PACKAGE_MAX_UNCOMPRESSED_BYTES = int(
     os.getenv("HAOYUAN_PLUGIN_PACKAGE_MAX_UNCOMPRESSED_BYTES", str(64 * 1024 * 1024))

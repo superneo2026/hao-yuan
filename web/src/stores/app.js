@@ -1398,8 +1398,8 @@ export async function togglePlugin(name, enabled) {
   return result
 }
 
-const DEFAULT_CENTER_URL = 'https://hao-yuan.conductorer.com'
-const LEGACY_CENTER_URLS = ['http://129.226.222.76:8042', 'http://127.0.0.1:8180']
+const DEFAULT_CENTER_URL = 'https://extension.hao-yuan.net'
+const LEGACY_CENTER_URLS = ['http://129.226.222.76:8042', 'http://127.0.0.1:8180', 'https://hao-yuan.conductorer.com']
 
 function storedCenterUrl() {
   const stored = (localStorage.getItem('hy.pluginCenterUrl') || '').trim()

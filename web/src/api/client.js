@@ -189,6 +189,40 @@ export const api = {
   uninstallPlugin: (name, purgeData = false) =>
     request(`/api/plugins/${name}?purge_data=${purgeData ? 'true' : 'false'}`, { method: 'DELETE' }),
 
+  roles: () => request('/api/roles'),
+  installRole: (body) => request('/api/roles/install', { method: 'POST', body: JSON.stringify(body) }),
+  uninstallRole: (type, name) => request(`/api/roles/${type}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  publishRole: (type, name) => request(`/api/roles/${type}/${encodeURIComponent(name)}/publish`, { method: 'POST' }),
+  roleDetail: (type, name) => request(`/api/roles/${type}/${encodeURIComponent(name)}`),
+  createRole: (body) => request('/api/roles/create', { method: 'POST', body: JSON.stringify(body) }),
+  updateRole: (type, name, body) => request(`/api/roles/${type}/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  cloneRole: (source, to = '') => request('/api/roles/clone', { method: 'POST', body: JSON.stringify({ source, to }) }),
+  setDefaultRole: (name) => request('/api/roles/default', { method: 'POST', body: JSON.stringify({ name }) }),
+  setDefaultExecutor: (value) => request('/api/roles/default-executor', { method: 'POST', body: JSON.stringify({ value }) }),
+  recommendTeam: (body) => request('/api/roles/recommend-team', { method: 'POST', body: JSON.stringify(body) }),
+  setSessionAgent: (sessionId, agent) => request('/api/roles/session-agent', { method: 'POST', body: JSON.stringify({ session_id: sessionId, agent }) }),
+
+  knowledgeConfig: () => request('/api/knowledge/config'),
+  setKnowledgeConfig: (body) => request('/api/knowledge/config', { method: 'POST', body: JSON.stringify(body) }),
+  knowledgeStats: () => request('/api/knowledge/stats'),
+  knowledgeBases: () => request('/api/knowledge/bases'),
+  createKnowledgeBase: (body) => request('/api/knowledge/bases', { method: 'POST', body: JSON.stringify(body) }),
+  updateKnowledgeBase: (id, body) => request(`/api/knowledge/bases/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteKnowledgeBase: (id) => request(`/api/knowledge/bases/${id}`, { method: 'DELETE' }),
+  knowledgeDocs: (id, params = {}) => request(`/api/knowledge/bases/${id}/docs${qs(params)}`),
+  knowledgeDoc: (id) => request(`/api/knowledge/docs/${id}`),
+  addKnowledgeDocText: (id, body) => request(`/api/knowledge/bases/${id}/docs/text`, { method: 'POST', body: JSON.stringify(body) }),
+  addKnowledgeDocFile: (id, file, title = '') => {
+    const form = new FormData()
+    form.append('file', file)
+    if (title) form.append('title', title)
+    return request(`/api/knowledge/bases/${id}/docs`, { method: 'POST', body: form })
+  },
+  updateKnowledgeDoc: (id, body) => request(`/api/knowledge/docs/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  duplicateKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}/duplicate`, { method: 'POST' }),
+  deleteKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}`, { method: 'DELETE' }),
+  searchKnowledge: (body) => request('/api/knowledge/search', { method: 'POST', body: JSON.stringify(body) }),
+
   connectors: (params = {}) => request(`/api/connectors${qs(params)}`),
   connectorCategories: () => request('/api/connectors/categories'),
   connectorsAudit: (limit = 50) => request(`/api/connectors/audit${qs({ limit })}`),

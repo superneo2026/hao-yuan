@@ -33,7 +33,7 @@ const route = useRoute()
 const router = useRouter()
 const corePlugins = new Set(['coding', 'plans', 'supervisor', 'orchestrator'])
 const tab = computed(() => (['plugin-center', 'mobile-plugin-center'].includes(route.name) || route.query.tab === 'market' ? 'market' : 'installed'))
-const DEFAULT_CENTER_URL = 'https://hao-yuan.conductorer.com'
+const DEFAULT_CENTER_URL = 'https://extension.hao-yuan.net'
 
 const centerInput = ref(localStorage.getItem('hy.pluginCenterUrl') || state.market.centerUrl || DEFAULT_CENTER_URL)
 const query = ref('')
@@ -569,7 +569,7 @@ onMounted(() => {
         <div class="center-config">
           <label class="label" for="center-url" style="text-align: left">{{ t('plugins.centerUrlLabel') }}</label>
           <div class="center-url-row">
-            <input id="center-url" v-model="centerInput" class="field mono" placeholder="https://hao-yuan.conductorer.com" @keyup.enter="retryCenter" />
+            <input id="center-url" v-model="centerInput" class="field mono" placeholder="https://extension.hao-yuan.net" @keyup.enter="retryCenter" />
             <button class="btn primary" :disabled="state.market.loading" @click="retryCenter">
               <span v-if="state.market.loading" class="spinner" style="width: 12px; height: 12px" />
               <Icon v-else name="refresh" :size="15" /> {{ t('plugins.retry') }}

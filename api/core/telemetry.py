@@ -7,7 +7,7 @@
 - 不包含：用户名、邮箱、文件内容、路径、对话内容等任何个人数据
 - 服务端会记录来源 IP（用于区分设备/排查来源，保留 90 天）与 IP 单向哈希
 - 关闭方式：设置环境变量 HAOYUAN_TELEMETRY=0（或 off/false/no）
-- 声明与说明见插件中心 /api/plugin-center/privacy 与 README
+- 声明与说明见统计服务 /api/plugin-center/privacy 与 README
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-from configs.configs import APP_VERSION, DATA_DIR, PLUGIN_CENTER_APP_KEY, PLUGIN_CENTER_URL
+from configs.configs import APP_VERSION, DATA_DIR, PLUGIN_CENTER_APP_KEY, STATISTICS_URL
 
 HEARTBEAT_PATH = "/api/plugin-center/telemetry/heartbeat"
 OFFLINE_PATH = "/api/plugin-center/telemetry/offline"
@@ -32,7 +32,6 @@ INTERVAL_SEC = 60
 STARTUP_DELAY_SEC = 2
 TIMEOUT_SEC = 6.0
 STATE_PATH = DATA_DIR / "telemetry.json"
-CENTER_URL_PATH = DATA_DIR / "plugin_center_url.txt"
 
 _task: asyncio.Task | None = None
 
@@ -68,37 +67,15 @@ def enabled() -> bool:
     return os.getenv("HAOYUAN_TELEMETRY", "1").strip().lower() not in {"0", "off", "false", "no"}
 
 
-def remember_center_url(url: str) -> None:
-    """记住用户实际使用的插件中心地址（由插件市场调用方传入）。
+def statistics_url() -> str:
+    """统计服务地址（独立于扩展中心，固定指向 statistics.hao-yuan.net）。
 
-    默认 HAOYUAN_PLUGIN_CENTER_URL 是 127.0.0.1，很多用户只在网页里把插件中心
-    改成公网地址；心跳若仍打 127.0.0.1 会静默失败，导致该设备永远不在线。
+    统计不再跟随用户在 UI 里修改的扩展中心地址，避免心跳打到扩展目录域名。
     """
-    text = str(url or "").strip().rstrip("/")
-    if not text.startswith(("http://", "https://")):
-        return
-    try:
-        CENTER_URL_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp = CENTER_URL_PATH.with_suffix(".tmp")
-        temp.write_text(text, encoding="utf-8")
-        temp.replace(CENTER_URL_PATH)
-    except OSError:
-        pass
-
-
-def center_url() -> str:
     import os
 
-    explicit = os.getenv("HAOYUAN_PLUGIN_CENTER_URL", "").strip()
-    if explicit:
-        return explicit.rstrip("/")
-    try:
-        saved = CENTER_URL_PATH.read_text(encoding="utf-8").strip()
-        if saved:
-            return saved.rstrip("/")
-    except OSError:
-        pass
-    return PLUGIN_CENTER_URL.rstrip("/")
+    explicit = os.getenv("HAOYUAN_STATISTICS_URL", "").strip()
+    return explicit.rstrip("/") if explicit else STATISTICS_URL.rstrip("/")
 
 
 def _load_install_id() -> str:
@@ -182,7 +159,7 @@ def _payload() -> bytes:
 async def _send_once(client: httpx.AsyncClient) -> bool:
     body = _payload()
     sign = hmac.new(PLUGIN_CENTER_APP_KEY.encode("utf-8"), body, hashlib.sha256).hexdigest()
-    url = f"{center_url()}{HEARTBEAT_PATH}"
+    url = f"{statistics_url()}{HEARTBEAT_PATH}"
     response = await client.post(url, content=body, headers={"X-Haoyuan-Sign": sign})
     return response.status_code == 200
 
@@ -196,7 +173,7 @@ async def _loop() -> None:
                 if await _send_once(client):
                     pass  # 心跳成功，静默
             except Exception:
-                pass  # 统计不干扰主功能，失败静默（含网络不可达/插件中心未启动）
+                pass  # 统计不干扰主功能，失败静默（含网络不可达/统计服务未启动）
             await asyncio.sleep(interval)
 
 
@@ -208,8 +185,8 @@ def start() -> None:
     print(
         "[Telemetry] anonymous usage heartbeat enabled "
         f"(install_id={_load_install_id()[:8]}…, device_id={_device_id()[:8]}…, process_id={_PROCESS_ID}, pid={os.getpid()}, client={client_name()}) "
-        f"→ {center_url()}{HEARTBEAT_PATH}；"
-        "匿名统计说明见插件中心 /api/plugin-center/privacy",
+        f"→ {statistics_url()}{HEARTBEAT_PATH}；"
+        "匿名统计说明见统计服务 /api/plugin-center/privacy",
         flush=True,
     )
 
@@ -233,7 +210,7 @@ async def _send_offline() -> None:
         ).encode("utf-8")
         sign = hmac.new(PLUGIN_CENTER_APP_KEY.encode("utf-8"), body, hashlib.sha256).hexdigest()
         async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
-            await client.post(f"{center_url()}{OFFLINE_PATH}", content=body, headers={"X-Haoyuan-Sign": sign})
+            await client.post(f"{statistics_url()}{OFFLINE_PATH}", content=body, headers={"X-Haoyuan-Sign": sign})
     except Exception:
         pass  # 下线上报失败不影响退出
 

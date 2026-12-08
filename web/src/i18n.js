@@ -126,6 +126,18 @@ const connectorMessages = {
   }
 }
 
+// 角色/知识库等新增能力的补充翻译（不在主 messages 大表内，避免逐块改动）
+const EXTRA_I18N = {
+  'chat.kbLabel': { 'zh-CN': '知识库', 'zh-TW': '知識庫', en: 'Knowledge', ja: 'ナレッジ', de: 'Wissen', ko: '지식 베이스', fr: 'Connaissances', es: 'Conocimiento', 'pt-BR': 'Conhecimento', it: 'Conoscenza', pl: 'Wiedza' },
+  'chat.exec': { 'zh-CN': '执行者', 'zh-TW': '執行者', en: 'Executor', ja: '実行者', de: 'Ausführender', ko: '실행자', fr: 'Exécutant', es: 'Ejecutor', 'pt-BR': 'Executor', it: 'Esecutore', pl: 'Wykonawca' },
+  'chat.execAuto': { 'zh-CN': '智能选择', 'zh-TW': '智慧選擇', en: 'Smart', ja: 'スマート選択', de: 'Intelligent', ko: '스마트 선택', fr: 'Intelligent', es: 'Inteligente', 'pt-BR': 'Inteligente', it: 'Intelligente', pl: 'Inteligentny' },
+  'chat.execAutoSub': { 'zh-CN': '按任务自动匹配', 'zh-TW': '依任務自動匹配', en: 'Auto-match by task', ja: 'タスクに応じて自動選択', de: 'Automatisch nach Aufgabe', ko: '작업에 맞춰 자동 선택', fr: 'Selon la tâche', es: 'Según la tarea', 'pt-BR': 'Conforme a tarefa', it: 'In base al compito', pl: 'Dopasowane do zadania' },
+  'chat.execRecommend': { 'zh-CN': '帮我选团队', 'zh-TW': '幫我選團隊', en: 'Pick a team' },
+  'chat.execRecommendSub': { 'zh-CN': 'AI 按任务推荐', 'zh-TW': 'AI 依任務推薦', en: 'AI picks by task' },
+  'chat.execRole': { 'zh-CN': '角色', 'zh-TW': '角色', en: 'Role', ja: 'ロール', de: 'Rolle', ko: '역할', fr: 'Rôle', es: 'Rol', 'pt-BR': 'Papel', it: 'Ruolo', pl: 'Rola' },
+  'chat.execTeam': { 'zh-CN': '团队', 'zh-TW': '團隊', en: 'Team', ja: 'チーム', de: 'Team', ko: '팀', fr: 'Équipe', es: 'Equipo', 'pt-BR': 'Equipe', it: 'Squadra', pl: 'Zespół' }
+}
+
 export function t(key, params = {}, fallback = null) {
   const table = messages[i18n.locale] || messages.en
   let value = table[key]
@@ -133,6 +145,8 @@ export function t(key, params = {}, fallback = null) {
   if (value === undefined) value = messages[DEFAULT_LOCALE][key]
   if (value === undefined) value = connectorMessages[i18n.locale]?.[key]
   if (value === undefined) value = connectorMessages.en?.[key]
+  if (value === undefined) value = EXTRA_I18N[key]?.[i18n.locale]
+  if (value === undefined) value = EXTRA_I18N[key]?.en
   if (value === undefined) return fallback === null ? key : fallback
   return value.replace(/\{(\w+)\}/g, (_, name) => (params[name] !== undefined ? params[name] : `{${name}}`))
 }
@@ -793,14 +807,14 @@ const messages = {
     'plugin.title.user-account': '用户账号管理',
     'plugin.desc.user-account': '为站点添加账号密码保护，启用并设置账密后，所有页面必须登录才能访问。',
 
-    'plugins.centerTitle': '插件中心',
+    'plugins.centerTitle': '扩展中心',
     'plugins.centerSubtitle': '浏览官方插件、安装到本地，或上传你自己开发的插件。所有插件都可以随时启动与关闭。',
     'plugins.myPluginsTitle': '我的插件',
     'plugins.myPluginsSubtitle': '管理已安装的插件，随时启动、关闭或卸载。',
     'plugins.tabInstalled': '我的插件',
-    'plugins.tabMarket': '插件中心',
-    'plugins.centerOnline': '插件中心已连接',
-    'plugins.centerOffline': '插件中心未连接',
+    'plugins.tabMarket': '扩展中心',
+    'plugins.centerOnline': '扩展中心已连接',
+    'plugins.centerOffline': '扩展中心未连接',
     'plugins.running': '运行中',
     'plugins.stopped': '已关闭',
     'plugins.failed': '加载失败',
@@ -833,10 +847,10 @@ const messages = {
     'plugins.category.other': '其他',
     'plugins.noResults': '没有找到匹配的插件',
     'plugins.noResultsDesc': '换个关键词或分类试试。',
-    'plugins.offlineTitle': '无法连接插件中心',
-    'plugins.offlineDesc': '请先启动插件中心服务，然后点击重试。你也可以在「我的插件」上传 zip 插件包，或把插件目录手动放入后端插件目录。',
-    'plugins.centerUrlLabel': '插件中心地址',
-    'plugins.centerUrlHint': '请确认插件中心已启动，默认地址 https://hao-yuan.conductorer.com',
+    'plugins.offlineTitle': '无法连接扩展中心',
+    'plugins.offlineDesc': '请先启动扩展中心服务，然后点击重试。你也可以在「我的插件」上传 zip 插件包，或把插件目录手动放入后端插件目录。',
+    'plugins.centerUrlLabel': '扩展中心地址',
+    'plugins.centerUrlHint': '请确认扩展中心已启动，默认地址 https://extension.hao-yuan.net',
     'plugins.retry': '重新连接',
     'plugins.accountTitle': '账号保护',
     'plugins.accountDesc': '启用后，访问豪源任意页面都需要先登录账号密码。',
@@ -846,7 +860,7 @@ const messages = {
     'plugins.accountState.on': '保护中',
     'plugins.accountSetup': '设置账号',
     'plugins.accountManage': '账号与安全',
-    'plugins.centerUploadHint': '插件中心不支持上传插件，请到「我的插件」上传',
+    'plugins.centerUploadHint': '扩展中心不支持上传插件，请到「我的插件」上传',
     'plugins.upload': '上传插件',
     'plugins.uploadTitle': '上传本地插件',
     'plugins.uploadDesc': '上传 zip 包并选择保存目录',
@@ -883,9 +897,9 @@ const messages = {
     'plugins.uploadSuccess': '插件上传成功',
     'plugins.uninstalled': '插件已卸载',
     'plugins.threeWays': '三种安装插件的方式',
-    'plugins.threeWaysDesc': '支持从插件中心安装、上传本地 zip，或直接把插件目录放进后端插件目录。',
-    'plugins.way1': '插件中心安装',
-    'plugins.way1Desc': '在「插件中心」找到插件，点击安装，然后启动或关闭。',
+    'plugins.threeWaysDesc': '支持从扩展中心安装、上传本地 zip，或直接把插件目录放进后端插件目录。',
+    'plugins.way1': '扩展中心安装',
+    'plugins.way1Desc': '在「扩展中心」找到插件，点击安装，然后启动或关闭。',
     'plugins.way2': '上传插件包',
     'plugins.way2Desc': '在「我的插件」点击右上角「上传插件」，把 zip 包上传到本地后端。',
     'plugins.way3': '手动放置目录',
@@ -1896,7 +1910,7 @@ const messages = {
     'plugins.offlineTitle': '無法連線外掛中心',
     'plugins.offlineDesc': '請先啟動外掛中心服務，然後點擊重試。你也可以在「我的外掛」上傳 zip 外掛包，或把外掛目錄手動放入後端外掛目錄。',
     'plugins.centerUrlLabel': '外掛中心位址',
-    'plugins.centerUrlHint': '請確認外掛中心已啟動，預設位址 https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': '請確認外掛中心已啟動，預設位址 https://extension.hao-yuan.net',
     'plugins.retry': '重新連線',
     'plugins.accountTitle': '帳號保護',
     'plugins.accountDesc': '啟用後，存取豪源任意頁面都需要先登入帳號密碼。',
@@ -3024,7 +3038,7 @@ const messages = {
     'plugins.offlineTitle': 'Cannot reach Plugin Center',
     'plugins.offlineDesc': 'Start the plugin center service, then retry. You can also upload a zip package from My Plugins, or place a plugin folder into the backend plugins directory.',
     'plugins.centerUrlLabel': 'Plugin center URL',
-    'plugins.centerUrlHint': 'Make sure the plugin center is running. Default: https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': 'Make sure the plugin center is running. Default: https://extension.hao-yuan.net',
     'plugins.retry': 'Retry',
     'plugins.accountTitle': 'Account protection',
     'plugins.accountDesc': 'When enabled, every HaoYuan page requires signing in with your account.',
@@ -3971,7 +3985,7 @@ const messages = {
     'plugins.offlineTitle': 'プラグインセンターに接続できません',
     'plugins.offlineDesc': 'プラグインセンターサービスを起動してから再試行してください。マイプラグインからzipパッケージをアップロードするか、プラグインフォルダーをバックエンドのpluginsディレクトリに配置することもできます。',
     'plugins.centerUrlLabel': 'プラグインセンターのURL',
-    'plugins.centerUrlHint': 'プラグインセンターが起動していることを確認してください。デフォルト: https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': 'プラグインセンターが起動していることを確認してください。デフォルト: https://extension.hao-yuan.net',
     'plugins.retry': '再試行',
     'plugins.accountTitle': 'アカウント保護',
     'plugins.accountDesc': '有効にすると、すべてのHaoYuanページでアカウントによるサインインが必要になります。',
@@ -4817,7 +4831,7 @@ const messages = {
     'plugins.offlineTitle': 'Plugin-Center nicht erreichbar',
     'plugins.offlineDesc': 'Starten Sie den Plugin-Center-Dienst und versuchen Sie es erneut. Sie können auch ein ZIP-Paket unter „Meine Plugins“ hochladen oder einen Plugin-Ordner in das plugins-Verzeichnis des Backends legen.',
     'plugins.centerUrlLabel': 'Plugin-Center-URL',
-    'plugins.centerUrlHint': 'Stellen Sie sicher, dass das Plugin-Center läuft. Standard: https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': 'Stellen Sie sicher, dass das Plugin-Center läuft. Standard: https://extension.hao-yuan.net',
     'plugins.retry': 'Erneut versuchen',
     'plugins.accountTitle': 'Kontoschutz',
     'plugins.accountDesc': 'Wenn aktiviert, erfordert jede HaoYuan-Seite die Anmeldung mit Ihrem Konto.',
@@ -5663,7 +5677,7 @@ const messages = {
     'plugins.offlineTitle': '플러그인 센터에 연결할 수 없습니다',
     'plugins.offlineDesc': '플러그인 센터 서비스를 시작한 후 다시 시도하세요. 내 플러그인에서 zip 패키지를 업로드하거나, 백엔드 plugins 디렉터리에 플러그인 폴더를 넣을 수도 있습니다.',
     'plugins.centerUrlLabel': '플러그인 센터 URL',
-    'plugins.centerUrlHint': '플러그인 센터가 실행 중인지 확인하세요. 기본값: https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': '플러그인 센터가 실행 중인지 확인하세요. 기본값: https://extension.hao-yuan.net',
     'plugins.retry': '다시 시도',
     'plugins.accountTitle': '계정 보호',
     'plugins.accountDesc': '활성화하면 모든 HaoYuan 페이지에서 계정 로그인이 필요합니다.',
@@ -6509,7 +6523,7 @@ const messages = {
     'plugins.offlineTitle': 'Impossible de joindre le Centre de plugins',
     'plugins.offlineDesc': 'Démarrez le service du centre de plugins, puis réessayez. Vous pouvez aussi importer un paquet zip depuis Mes plugins, ou placer un dossier de plugin dans le répertoire plugins du backend.',
     'plugins.centerUrlLabel': 'URL du centre de plugins',
-    'plugins.centerUrlHint': 'Assurez-vous que le centre de plugins est démarré. Par défaut : https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': 'Assurez-vous que le centre de plugins est démarré. Par défaut : https://extension.hao-yuan.net',
     'plugins.retry': 'Réessayer',
     'plugins.accountTitle': 'Protection du compte',
     'plugins.accountDesc': 'Une fois activée, chaque page HaoYuan nécessite une connexion avec votre compte.',
@@ -7356,7 +7370,7 @@ const messages = {
     'plugins.offlineTitle': 'No se puede acceder al Centro de plugins',
     'plugins.offlineDesc': 'Inicia el servicio del centro de plugins y vuelve a intentarlo. También puedes subir un paquete zip desde Mis plugins o colocar una carpeta de plugin en el directorio de plugins del backend.',
     'plugins.centerUrlLabel': 'URL del centro de plugins',
-    'plugins.centerUrlHint': 'Asegúrate de que el centro de plugins esté en ejecución. Predeterminado: https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': 'Asegúrate de que el centro de plugins esté en ejecución. Predeterminado: https://extension.hao-yuan.net',
     'plugins.retry': 'Reintentar',
     'plugins.accountTitle': 'Protección de cuenta',
     'plugins.accountDesc': 'Cuando está activada, todas las páginas de HaoYuan requieren iniciar sesión con tu cuenta.',
@@ -8202,7 +8216,7 @@ const messages = {
     'plugins.offlineTitle': 'Não foi possível acessar a Central de Plugins',
     'plugins.offlineDesc': 'Inicie o serviço da central de plugins e tente novamente. Você também pode enviar um pacote zip em Meus Plugins ou colocar uma pasta de plugin no diretório de plugins do backend.',
     'plugins.centerUrlLabel': 'URL da central de plugins',
-    'plugins.centerUrlHint': 'Verifique se a central de plugins está em execução. Padrão: https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': 'Verifique se a central de plugins está em execução. Padrão: https://extension.hao-yuan.net',
     'plugins.retry': 'Tentar novamente',
     'plugins.accountTitle': 'Proteção da conta',
     'plugins.accountDesc': 'Quando ativado, todas as páginas do HaoYuan exigirão login com sua conta.',
@@ -9048,7 +9062,7 @@ const messages = {
     'plugins.offlineTitle': 'Impossibile raggiungere il Centro plugin',
     'plugins.offlineDesc': 'Avvia il servizio del centro plugin, poi riprova. Puoi anche caricare un pacchetto zip da I miei plugin oppure inserire una cartella plugin nella directory plugins del backend.',
     'plugins.centerUrlLabel': 'URL del centro plugin',
-    'plugins.centerUrlHint': 'Assicurati che il centro plugin sia in esecuzione. Predefinito: https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': 'Assicurati che il centro plugin sia in esecuzione. Predefinito: https://extension.hao-yuan.net',
     'plugins.retry': 'Riprova',
     'plugins.accountTitle': 'Protezione account',
     'plugins.accountDesc': 'Se abilitata, ogni pagina di HaoYuan richiede l\'accesso con il tuo account.',
@@ -9894,7 +9908,7 @@ const messages = {
     'plugins.offlineTitle': 'Nie można połączyć się z Centrum wtyczek',
     'plugins.offlineDesc': 'Uruchom usługę centrum wtyczek, a następnie spróbuj ponownie. Możesz też przesłać pakiet zip z poziomu Moich wtyczek lub umieścić folder wtyczki w katalogu plugins backendu.',
     'plugins.centerUrlLabel': 'URL centrum wtyczek',
-    'plugins.centerUrlHint': 'Upewnij się, że centrum wtyczek działa. Domyślnie: https://hao-yuan.conductorer.com',
+    'plugins.centerUrlHint': 'Upewnij się, że centrum wtyczek działa. Domyślnie: https://extension.hao-yuan.net',
     'plugins.retry': 'Ponów',
     'plugins.accountTitle': 'Ochrona konta',
     'plugins.accountDesc': 'Po włączeniu każda strona HaoYuan wymaga zalogowania na Twoje konto.',

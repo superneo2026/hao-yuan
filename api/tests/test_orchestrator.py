@@ -458,3 +458,22 @@ def test_session_auto_model_keeps_auto_request(client):
     meta = json.loads(updated.get("meta") or "{}")
     assert meta.get("requested_provider") == "auto"
     assert meta.get("requested_model") == "auto"
+
+
+def test_plan_agents_clamps_roles_to_team_members():
+    payload = {
+        "mode": "multi",
+        "reason": "split work",
+        "tasks": [
+            {"id": "a", "role": "backend", "title": "Backend", "instruction": "do backend", "depends_on": []},
+            {"id": "b", "role": "unknown-role", "title": "Other", "instruction": "do other", "depends_on": []},
+        ],
+    }
+    result = asyncio.run(
+        orchestrator.plan_agents(
+            _PlanHarness(json.dumps(payload)), "Build it", "mock", "mock-deterministic",
+            ["coding", "general"], "coding",
+        )
+    )
+    assert result["mode"] == "multi"
+    assert all(task["role"] in ("coding", "general") for task in result["tasks"])
