@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS kb_docs (
     id TEXT PRIMARY KEY,
     base_id TEXT NOT NULL,
     folder_id TEXT DEFAULT '',
+    parent_doc_id TEXT DEFAULT '',
     title TEXT NOT NULL,
     content TEXT NOT NULL,
     summary TEXT DEFAULT '',
@@ -69,6 +70,7 @@ CREATE TABLE IF NOT EXISTS kb_docs (
     starred INTEGER DEFAULT 0,
     views INTEGER DEFAULT 0,
     viewed_at TEXT DEFAULT '',
+    sort INTEGER DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -205,12 +207,14 @@ async def _ensure(storage) -> None:
             "kb_docs",
             {
                 "folder_id": "TEXT DEFAULT ''",
+                "parent_doc_id": "TEXT DEFAULT ''",
                 "summary": "TEXT DEFAULT ''",
                 "tags": "TEXT DEFAULT ''",
                 "pinned": "INTEGER DEFAULT 0",
                 "starred": "INTEGER DEFAULT 0",
                 "views": "INTEGER DEFAULT 0",
                 "viewed_at": "TEXT DEFAULT ''",
+                "sort": "INTEGER DEFAULT 0",
                 "updated_at": "TEXT DEFAULT ''",
             },
         )
@@ -481,10 +485,91 @@ async def _touch_base(storage, base_id: str) -> None:
         await db.commit()
 
 
+async def _folder_would_cycle(storage, folder_id: str, base_id: str, parent_id: str) -> bool:
+    """判断把 folder 挂到 parent 下是否会形成环。"""
+    if not parent_id:
+        return False
+    if parent_id == folder_id:
+        return True
+    async with storage.connect() as db:
+        async with db.execute(
+            "SELECT id, parent_id FROM kb_folders WHERE base_id=?", (base_id,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+    parents = {row["id"]: (row["parent_id"] or "") for row in rows}
+    seen: set[str] = set()
+    current = parent_id
+    while current and current not in seen:
+        if current == folder_id:
+            return True
+        seen.add(current)
+        current = parents.get(current, "")
+    return False
+
+
+async def _doc_would_cycle(storage, doc_id: str, base_id: str, parent_doc_id: str) -> bool:
+    """判断把文档挂到另一个文档下是否会形成环。"""
+    if not parent_doc_id:
+        return False
+    if parent_doc_id == doc_id:
+        return True
+    async with storage.connect() as db:
+        async with db.execute(
+            "SELECT id, parent_doc_id FROM kb_docs WHERE base_id=?", (base_id,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+    parents = {row["id"]: (row["parent_doc_id"] or "") for row in rows}
+    seen: set[str] = set()
+    current = parent_doc_id
+    while current and current not in seen:
+        if current == doc_id:
+            return True
+        seen.add(current)
+        current = parents.get(current, "")
+    return False
+
+
+async def _update_subtree_folder(storage, root_doc_id: str, base_id: str, folder_id: str) -> None:
+    """文档移动到新容器后，同步其全部子文档的 folder_id。"""
+    async with storage.connect() as db:
+        async with db.execute(
+            "SELECT id, parent_doc_id FROM kb_docs WHERE base_id=?", (base_id,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+    children: dict[str, list[str]] = {}
+    for row in rows:
+        children.setdefault(row["parent_doc_id"] or "", []).append(row["id"])
+    stack = [root_doc_id]
+    seen: set[str] = set()
+    descendants: list[str] = []
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, []):
+            if child in seen:
+                continue
+            seen.add(child)
+            descendants.append(child)
+            stack.append(child)
+    if not descendants:
+        return
+    async with storage.connect() as db:
+        for child_id in descendants:
+            await db.execute("UPDATE kb_docs SET folder_id=? WHERE id=?", (folder_id, child_id))
+        await db.commit()
+
+
 async def _snapshot(storage, doc: dict[str, Any], keep: int = 30) -> None:
     """保存文档当前内容为历史版本，并裁剪过旧记录。"""
     if not (doc.get("content") or "").strip():
         return
+    async with storage.connect() as db:
+        async with db.execute(
+            "SELECT content FROM kb_doc_versions WHERE doc_id=? ORDER BY created_at DESC LIMIT 1",
+            (doc["id"],),
+        ) as cursor:
+            latest = await cursor.fetchone()
+        if latest and (latest["content"] or "") == (doc.get("content") or ""):
+            return
     version_id = "ver_" + uuid.uuid4().hex[:12]
     async with storage.connect() as db:
         await db.execute(
@@ -568,6 +653,15 @@ class FolderBody(BaseModel):
 class FolderUpdateBody(BaseModel):
     name: str | None = None
     parent_id: str | None = None
+
+
+class MoveBody(BaseModel):
+    kind: str = "doc"  # doc | folder
+    id: str = ""
+    base_id: str = ""
+    parent_id: str = ""  # 目标文件夹（doc）或父文件夹（folder）
+    parent_doc_id: str = ""  # 目标父文档（doc 嵌套为子文档时使用）
+    position: int = -1
 
 
 @router.get("/knowledge/config")
@@ -720,10 +814,15 @@ async def create_folder(base_id: str, body: FolderBody):
     folder_id = "fld_" + uuid.uuid4().hex[:12]
     now = _now()
     async with harness.storage.connect() as db:
+        async with db.execute(
+            "SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM kb_folders WHERE base_id=? AND parent_id=?",
+            (base_id, parent_id),
+        ) as cursor:
+            next_sort = int((await cursor.fetchone())[0] or 0)
         await db.execute(
             "INSERT INTO kb_folders(id, base_id, parent_id, name, sort, created_at, updated_at)"
-            " VALUES (?,?,?,?,0,?,?)",
-            (folder_id, base_id, parent_id, name, now, now),
+            " VALUES (?,?,?,?,?,?,?)",
+            (folder_id, base_id, parent_id, name, next_sort, now, now),
         )
         await db.commit()
     return ok({"id": folder_id, "base_id": base_id, "parent_id": parent_id, "name": name, "doc_count": 0}, "已创建文件夹")
@@ -768,6 +867,133 @@ async def delete_folder(folder_id: str):
         await db.execute("DELETE FROM kb_folders WHERE id=?", (folder_id,))
         await db.commit()
     return ok({"id": folder_id}, "已删除文件夹（文档已移到根目录）")
+
+
+@router.post("/knowledge/move")
+async def move_node(body: MoveBody):
+    """拖拽移动 / 排序：文档或文件夹可在同一知识库内跨层级拖动。"""
+    kind = (body.kind or "").strip()
+    node_id = (body.id or "").strip()
+    if kind not in {"doc", "folder"} or not node_id:
+        return fail("参数不完整", 400)
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    storage = harness.storage
+
+    if kind == "doc":
+        async with storage.connect() as db:
+            async with db.execute(
+                "SELECT id, base_id, folder_id, parent_doc_id FROM kb_docs WHERE id=?", (node_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+        if not row:
+            return fail("文档不存在", 404)
+        base_id = row["base_id"]
+        folder_id = (body.parent_id or "").strip()
+        parent_doc_id = (body.parent_doc_id or "").strip()
+        if parent_doc_id:
+            async with storage.connect() as db:
+                async with db.execute(
+                    "SELECT id, base_id, folder_id FROM kb_docs WHERE id=?", (parent_doc_id,)
+                ) as cursor:
+                    target = await cursor.fetchone()
+            if not target or target["base_id"] != base_id:
+                return fail("目标文档不存在", 404)
+            if await _doc_would_cycle(storage, node_id, base_id, parent_doc_id):
+                return fail("不能把文档移动到自身或其子文档下", 400)
+            folder_id = target["folder_id"] or ""
+            async with storage.connect() as db:
+                async with db.execute(
+                    "SELECT id FROM kb_docs WHERE base_id=? AND parent_doc_id=? AND id<>?"
+                    " ORDER BY sort ASC, updated_at DESC",
+                    (base_id, parent_doc_id, node_id),
+                ) as cursor:
+                    siblings = [item["id"] for item in await cursor.fetchall()]
+                position = len(siblings) if body.position < 0 else max(0, min(int(body.position), len(siblings)))
+                siblings.insert(position, node_id)
+                now = _now()
+                for index, sibling_id in enumerate(siblings):
+                    await db.execute("UPDATE kb_docs SET sort=? WHERE id=?", (index, sibling_id))
+                await db.execute(
+                    "UPDATE kb_docs SET parent_doc_id=?, folder_id=?, updated_at=? WHERE id=?",
+                    (parent_doc_id, folder_id, now, node_id),
+                )
+                await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, base_id))
+                await db.commit()
+            await _update_subtree_folder(storage, node_id, base_id, folder_id)
+            return ok(
+                {
+                    "id": node_id,
+                    "kind": kind,
+                    "base_id": base_id,
+                    "parent_id": folder_id,
+                    "parent_doc_id": parent_doc_id,
+                    "position": position,
+                },
+                "已移动",
+            )
+
+        if folder_id and not await _get_folder(storage, folder_id, base_id):
+            folder_id = ""
+        async with storage.connect() as db:
+            async with db.execute(
+                "SELECT id FROM kb_docs WHERE base_id=? AND folder_id=?"
+                " AND (parent_doc_id IS NULL OR parent_doc_id='') AND id<>?"
+                " ORDER BY sort ASC, updated_at DESC",
+                (base_id, folder_id, node_id),
+            ) as cursor:
+                siblings = [item["id"] for item in await cursor.fetchall()]
+            position = len(siblings) if body.position < 0 else max(0, min(int(body.position), len(siblings)))
+            siblings.insert(position, node_id)
+            now = _now()
+            for index, sibling_id in enumerate(siblings):
+                await db.execute("UPDATE kb_docs SET sort=? WHERE id=?", (index, sibling_id))
+            await db.execute(
+                "UPDATE kb_docs SET parent_doc_id='', folder_id=?, updated_at=? WHERE id=?",
+                (folder_id, now, node_id),
+            )
+            await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, base_id))
+            await db.commit()
+        await _update_subtree_folder(storage, node_id, base_id, folder_id)
+        return ok(
+            {
+                "id": node_id,
+                "kind": kind,
+                "base_id": base_id,
+                "parent_id": folder_id,
+                "parent_doc_id": "",
+                "position": position,
+            },
+            "已移动",
+        )
+
+    folder = await _get_folder(storage, node_id)
+    if not folder:
+        return fail("文件夹不存在", 404)
+    base_id = folder["base_id"]
+    parent_id = (body.parent_id or "").strip()
+    if parent_id and not await _get_folder(storage, parent_id, base_id):
+        parent_id = ""
+    if parent_id and await _folder_would_cycle(storage, node_id, base_id, parent_id):
+        return fail("不能把文件夹移动到自身或其子目录", 400)
+    async with storage.connect() as db:
+        async with db.execute(
+            "SELECT id FROM kb_folders WHERE base_id=? AND parent_id=? AND id<>?"
+            " ORDER BY sort ASC, name ASC",
+            (base_id, parent_id, node_id),
+        ) as cursor:
+            siblings = [item["id"] for item in await cursor.fetchall()]
+        position = len(siblings) if body.position < 0 else max(0, min(int(body.position), len(siblings)))
+        siblings.insert(position, node_id)
+        now = _now()
+        for index, sibling_id in enumerate(siblings):
+            await db.execute("UPDATE kb_folders SET sort=? WHERE id=?", (index, sibling_id))
+        await db.execute(
+            "UPDATE kb_folders SET parent_id=?, updated_at=? WHERE id=?", (parent_id, now, node_id)
+        )
+        await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, base_id))
+        await db.commit()
+    return ok({"id": node_id, "kind": kind, "base_id": base_id, "parent_id": parent_id, "position": position}, "已移动")
 
 
 @router.post("/knowledge/bases")
@@ -865,9 +1091,9 @@ async def list_docs(
         async with db.execute(f"SELECT count(*) AS n FROM kb_docs{where}", params) as cursor:
             total = int((await cursor.fetchone())[0])
         async with db.execute(
-            "SELECT id, base_id, folder_id, title, summary, tags, pinned, starred, views,"
+            "SELECT id, base_id, folder_id, title, summary, tags, pinned, starred, views, sort,"
             " length(content) AS size, created_at, updated_at, viewed_at"
-            f" FROM kb_docs{where} ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?",
+            f" FROM kb_docs{where} ORDER BY pinned DESC, sort ASC, updated_at DESC LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ) as cursor:
             items = [dict(row) for row in await cursor.fetchall()]
@@ -892,8 +1118,8 @@ async def base_tree(base_id: str):
         ) as cursor:
             folders = [dict(row) for row in await cursor.fetchall()]
         async with db.execute(
-            "SELECT id, base_id, folder_id, title, pinned, starred, views, updated_at"
-            " FROM kb_docs WHERE base_id=? ORDER BY pinned DESC, updated_at DESC",
+            "SELECT id, base_id, folder_id, parent_doc_id, title, pinned, starred, views, sort, updated_at"
+            " FROM kb_docs WHERE base_id=? ORDER BY sort ASC, updated_at DESC",
             (base_id,),
         ) as cursor:
             docs = [dict(row) for row in await cursor.fetchall()]
@@ -958,11 +1184,12 @@ async def get_doc(doc_id: str):
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
         async with db.execute(
-            "SELECT d.id, d.base_id, d.folder_id, d.title, d.content, d.summary, d.tags, d.pinned,"
+            "SELECT d.id, d.base_id, d.folder_id, d.parent_doc_id, d.title, d.content, d.summary, d.tags, d.pinned,"
             " d.starred, d.views, d.viewed_at, d.created_at, d.updated_at, d.updated_at AS updated,"
-            " b.name AS base_name, f.name AS folder_name"
+            " b.name AS base_name, f.name AS folder_name, p.title AS parent_doc_title"
             " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
-            " LEFT JOIN kb_folders f ON f.id=d.folder_id WHERE d.id=?",
+            " LEFT JOIN kb_folders f ON f.id=d.folder_id"
+            " LEFT JOIN kb_docs p ON p.id=d.parent_doc_id WHERE d.id=?",
             (doc_id,),
         ) as cursor:
             row = await cursor.fetchone()
@@ -1155,10 +1382,16 @@ async def _create_doc(
     now = _now()
     clean_title = (title or "").strip()[:200] or _summary(content, 40) or "未命名文档"
     async with harness.storage.connect() as db:
+        async with db.execute(
+            "SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM kb_docs"
+            " WHERE base_id=? AND folder_id=? AND (parent_doc_id IS NULL OR parent_doc_id='')",
+            (base_id, folder_id),
+        ) as cursor:
+            next_sort = int((await cursor.fetchone())[0] or 0)
         await db.execute(
             "INSERT INTO kb_docs(id, base_id, folder_id, title, content, summary, tags, pinned, starred, views,"
-            " created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,0,?,?)",
+            " sort, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)",
             (
                 doc_id,
                 base_id,
@@ -1169,6 +1402,7 @@ async def _create_doc(
                 _clean_tags(tags),
                 1 if pinned else 0,
                 1 if starred else 0,
+                next_sort,
                 now,
                 now,
             ),
@@ -1262,21 +1496,38 @@ async def duplicate_doc(doc_id: str):
     doc = dict(row)
     new_id = "doc_" + uuid.uuid4().hex[:12]
     now = _now()
+    folder_id = doc.get("folder_id") or ""
+    parent_doc_id = doc.get("parent_doc_id") or ""
     async with harness.storage.connect() as db:
+        if parent_doc_id:
+            cursor_sql = (
+                "SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM kb_docs WHERE base_id=? AND parent_doc_id=?"
+            )
+            cursor_params = (doc["base_id"], parent_doc_id)
+        else:
+            cursor_sql = (
+                "SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM kb_docs"
+                " WHERE base_id=? AND folder_id=? AND (parent_doc_id IS NULL OR parent_doc_id='')"
+            )
+            cursor_params = (doc["base_id"], folder_id)
+        async with db.execute(cursor_sql, cursor_params) as cursor:
+            next_sort = int((await cursor.fetchone())[0] or 0)
         await db.execute(
-            "INSERT INTO kb_docs(id, base_id, folder_id, title, content, summary, tags, pinned, starred, views,"
-            " created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,0,?,?)",
+            "INSERT INTO kb_docs(id, base_id, folder_id, parent_doc_id, title, content, summary, tags, pinned, starred, views,"
+            " sort, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
             (
                 new_id,
                 doc["base_id"],
-                doc.get("folder_id") or "",
+                folder_id,
+                parent_doc_id,
                 f"{doc['title']}（副本）"[:200],
                 doc["content"],
                 doc.get("summary", ""),
                 doc.get("tags", ""),
                 0,
                 0,
+                next_sort,
                 now,
                 now,
             ),
@@ -1291,8 +1542,16 @@ async def delete_doc(doc_id: str):
     harness = await get_harness()
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
-        async with db.execute("SELECT base_id FROM kb_docs WHERE id=?", (doc_id,)) as cursor:
+        async with db.execute(
+            "SELECT base_id, folder_id, parent_doc_id FROM kb_docs WHERE id=?", (doc_id,)
+        ) as cursor:
             row = await cursor.fetchone()
+        if row:
+            # 子文档上移一层，避免成为孤立节点。
+            await db.execute(
+                "UPDATE kb_docs SET parent_doc_id=?, folder_id=? WHERE parent_doc_id=?",
+                (row["parent_doc_id"] or "", row["folder_id"] or "", doc_id),
+            )
         await db.execute("DELETE FROM kb_doc_versions WHERE doc_id=?", (doc_id,))
         await db.execute("DELETE FROM kb_docs WHERE id=?", (doc_id,))
         await db.commit()

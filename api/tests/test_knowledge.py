@@ -164,3 +164,134 @@ def test_knowledge_folders_star_versions_and_related(client):
         assert moved["folder_id"] == ""
     finally:
         client.delete(f"/api/knowledge/bases/{base_id}")
+
+
+def test_knowledge_drag_move_hierarchy(client):
+    base = _ok(client.post("/api/knowledge/bases", json={"name": "测试-拖动排序"}))
+    base_id = base["id"]
+    try:
+        folder_a = _ok(client.post(f"/api/knowledge/bases/{base_id}/folders", json={"name": "A 目录"}))
+        folder_b = _ok(client.post(f"/api/knowledge/bases/{base_id}/folders", json={"name": "B 目录"}))
+        folder_c = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/folders",
+                json={"name": "C 子目录", "parent_id": folder_a["id"]},
+            )
+        )
+        doc1 = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "文档一", "content": "内容一"},
+            )
+        )
+        doc2 = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "文档二", "content": "内容二"},
+            )
+        )
+
+        moved = _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "doc", "id": doc1["id"], "base_id": base_id, "parent_id": folder_a["id"], "position": 0},
+            )
+        )
+        assert moved["parent_id"] == folder_a["id"]
+
+        _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "doc", "id": doc2["id"], "base_id": base_id, "parent_id": folder_a["id"], "position": 1},
+            )
+        )
+        tree = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        siblings = [d["id"] for d in sorted((d for d in tree["docs"] if d["folder_id"] == folder_a["id"]), key=lambda d: d["sort"])]
+        assert siblings == [doc1["id"], doc2["id"]]
+
+        _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "folder", "id": folder_b["id"], "base_id": base_id, "parent_id": folder_a["id"], "position": 0},
+            )
+        )
+        tree = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        nested = next(f for f in tree["folders"] if f["id"] == folder_b["id"])
+        assert nested["parent_id"] == folder_a["id"]
+
+        cycle = client.post(
+            "/api/knowledge/move",
+            json={"kind": "folder", "id": folder_a["id"], "base_id": base_id, "parent_id": folder_c["id"], "position": 0},
+        ).json()
+        assert cycle["code"] == 400
+
+        _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "folder", "id": folder_b["id"], "base_id": base_id, "parent_id": "", "position": 0},
+            )
+        )
+        tree = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        root_b = next(f for f in tree["folders"] if f["id"] == folder_b["id"])
+        assert root_b["parent_id"] == ""
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_id}")
+
+
+def test_knowledge_nest_documents_hierarchy(client):
+    base = _ok(client.post("/api/knowledge/bases", json={"name": "测试-文档层级"}))
+    base_id = base["id"]
+    try:
+        folder = _ok(client.post(f"/api/knowledge/bases/{base_id}/folders", json={"name": "父文件夹"}))
+        doc_a = _ok(client.post(f"/api/knowledge/bases/{base_id}/docs/text", json={"title": "文档A", "content": "A"}))
+        doc_b = _ok(client.post(f"/api/knowledge/bases/{base_id}/docs/text", json={"title": "文档B", "content": "B"}))
+        doc_c = _ok(client.post(f"/api/knowledge/bases/{base_id}/docs/text", json={"title": "文档C", "content": "C"}))
+
+        # B 作为 A 的子文档
+        _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "doc", "id": doc_b["id"], "base_id": base_id, "parent_doc_id": doc_a["id"], "position": 0},
+            )
+        )
+        # C 作为 B 的子文档
+        _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "doc", "id": doc_c["id"], "base_id": base_id, "parent_doc_id": doc_b["id"], "position": 0},
+            )
+        )
+        tree = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        by_id = {d["id"]: d for d in tree["docs"]}
+        assert by_id[doc_b["id"]]["parent_doc_id"] == doc_a["id"]
+        assert by_id[doc_c["id"]]["parent_doc_id"] == doc_b["id"]
+
+        # 不能把 A 拖进其子文档 C
+        cycle = client.post(
+            "/api/knowledge/move",
+            json={"kind": "doc", "id": doc_a["id"], "base_id": base_id, "parent_doc_id": doc_c["id"], "position": 0},
+        ).json()
+        assert cycle["code"] == 400
+
+        # A 移入文件夹，子文档 B/C 一起继承 folder_id
+        _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "doc", "id": doc_a["id"], "base_id": base_id, "parent_id": folder["id"], "position": 0},
+            )
+        )
+        tree = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        by_id = {d["id"]: d for d in tree["docs"]}
+        assert by_id[doc_a["id"]]["parent_doc_id"] == ""
+        assert by_id[doc_a["id"]]["folder_id"] == folder["id"]
+        assert by_id[doc_b["id"]]["folder_id"] == folder["id"]
+        assert by_id[doc_c["id"]]["folder_id"] == folder["id"]
+
+        # 删除中间文档 B，C 上移为 A 的子文档
+        _ok(client.delete(f"/api/knowledge/docs/{doc_b['id']}"))
+        tree = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        by_id = {d["id"]: d for d in tree["docs"]}
+        assert doc_b["id"] not in by_id
+        assert by_id[doc_c["id"]]["parent_doc_id"] == doc_a["id"]
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_id}")

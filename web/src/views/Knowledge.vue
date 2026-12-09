@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -53,9 +53,13 @@ const loading = ref(false)
 
 const nav = ref('home')
 const sidebarOpen = ref(false)
+const sideCollapsed = ref(readSideCollapsed())
 const baseQuery = ref('')
 const openBases = reactive(new Set())
+const expandedNodes = reactive(new Set())
 const trees = reactive({})
+const dragState = reactive({ active: false, kind: '', id: '', baseId: '' })
+const dropState = reactive({ id: '', zone: '', root: '' })
 
 const activeBaseId = ref('')
 const activeFolderId = ref(null)
@@ -92,10 +96,40 @@ const previewVersion = ref(null)
 const editorOpen = ref(false)
 const editorMode = ref('create')
 const editorView = ref('split')
+const editorOutline = ref(true)
 const editorFolders = ref([])
 const saving = ref(false)
+const autosaveAt = ref('')
+const lastSaved = reactive({ content: '', title: '' })
+const slashOpen = ref(false)
+const slashQuery = ref('')
+const slashIndex = ref(0)
 const contentRef = ref(null)
 const form = reactive({ id: '', base_id: '', folder_id: '', title: '', content: '', tags: '', pinned: false, starred: false })
+let autosaveTimer = null
+
+const slashCommands = [
+  { id: 'h1', label: '标题 1', desc: '章节大标题', icon: 'document' },
+  { id: 'h2', label: '标题 2', desc: '小节标题', icon: 'document' },
+  { id: 'h3', label: '标题 3', desc: '更小的标题', icon: 'document' },
+  { id: 'bullet', label: '无序列表', desc: '项目符号列表', icon: 'list' },
+  { id: 'number', label: '有序列表', desc: '数字编号列表', icon: 'list' },
+  { id: 'todo', label: '任务清单', desc: '可勾选待办', icon: 'check' },
+  { id: 'quote', label: '引用', desc: '引用一段话', icon: 'message' },
+  { id: 'code', label: '代码块', desc: '插入代码片段', icon: 'code' },
+  { id: 'table', label: '表格', desc: '插入 2 列表格', icon: 'grid' },
+  { id: 'divider', label: '分割线', desc: '分隔内容区块', icon: 'minimize' },
+  { id: 'link', label: '链接', desc: '插入超链接', icon: 'link' }
+]
+const filteredSlash = computed(() => {
+  const q = slashQuery.value.trim().toLowerCase()
+  if (!q) return slashCommands
+  return slashCommands.filter(
+    (cmd) => cmd.label.toLowerCase().includes(q) || cmd.id.includes(q) || cmd.desc.toLowerCase().includes(q)
+  )
+})
+const editorToc = computed(() => buildToc(form.content || ''))
+const editorBaseName = computed(() => bases.value.find((b) => b.id === form.base_id)?.name || '知识库')
 
 const baseModal = ref(false)
 const baseForm = reactive({ id: '', name: '', description: '', color: palette[0] })
@@ -246,7 +280,8 @@ function buildToc(text) {
   const out = []
   let inCode = false
   let index = 0
-  for (const line of lines) {
+  for (let lineNo = 0; lineNo < lines.length; lineNo += 1) {
+    const line = lines[lineNo]
     if (/^\s*```/.test(line)) {
       inCode = !inCode
       continue
@@ -254,7 +289,7 @@ function buildToc(text) {
     if (inCode) continue
     const m = /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(line)
     if (m) {
-      out.push({ level: m[1].length, text: m[2].replace(/[*_`~]/g, ''), id: `sec-${index}` })
+      out.push({ level: m[1].length, text: m[2].replace(/[*_`~]/g, ''), id: `sec-${index}`, line: lineNo })
       index += 1
     }
   }
@@ -275,6 +310,195 @@ function treeFoldersFor(baseId) {
   const tree = trees[baseId]
   if (!tree) return []
   return flattenFolders(tree.folders || [])
+}
+function folderSort(a, b) {
+  return (a.sort || 0) - (b.sort || 0) || String(a.name || '').localeCompare(String(b.name || ''))
+}
+function docSort(a, b) {
+  return (a.sort || 0) - (b.sort || 0) || new Date(b.updated_at || 0) - new Date(a.updated_at || 0)
+}
+function treeRowsFor(baseId) {
+  const tree = trees[baseId]
+  if (!tree) return []
+  const folders = tree.folders || []
+  const docs = tree.docs || []
+  const rows = []
+  const childDocsOf = (kind, id) =>
+    docs
+      .filter((d) => {
+        const parentDoc = d.parent_doc_id || ''
+        if (kind === 'doc') return parentDoc === id
+        if (parentDoc) return false
+        const folder = d.folder_id || ''
+        return kind === 'root' ? folder === '' : folder === id
+      })
+      .sort(docSort)
+  const pushDoc = (item, depth) => {
+    const hasChildren = docs.some((d) => (d.parent_doc_id || '') === item.id)
+    const open = expandedNodes.has(item.id)
+    rows.push({ type: 'doc', id: item.id, depth, doc: item, open, hasChildren })
+    if (open) {
+      for (const child of childDocsOf('doc', item.id)) pushDoc(child, depth + 1)
+    }
+  }
+  const walkFolder = (parentId, depth) => {
+    const childFolders = folders.filter((f) => (f.parent_id || '') === parentId).sort(folderSort)
+    for (const folder of childFolders) {
+      const open = expandedNodes.has(folder.id)
+      rows.push({ type: 'folder', id: folder.id, depth, folder, open })
+      if (open) walkFolder(folder.id, depth + 1)
+    }
+    for (const item of childDocsOf(parentId ? 'folder' : 'root', parentId)) {
+      pushDoc(item, depth)
+    }
+  }
+  walkFolder('', 0)
+  return rows
+}
+function toggleFolderTree(id) {
+  if (expandedNodes.has(id)) expandedNodes.delete(id)
+  else expandedNodes.add(id)
+}
+function revealFolder(baseId, folderId) {
+  const tree = trees[baseId]
+  if (!folderId || !tree) return
+  const parents = new Map((tree.folders || []).map((f) => [f.id, f.parent_id || '']))
+  const guard = new Set()
+  let current = folderId
+  while (current && parents.has(current) && !guard.has(current)) {
+    expandedNodes.add(current)
+    guard.add(current)
+    current = parents.get(current)
+  }
+}
+function revealDoc(baseId, docId) {
+  const tree = trees[baseId]
+  if (!docId || !tree) return
+  const docMap = new Map((tree.docs || []).map((d) => [d.id, d]))
+  const guard = new Set()
+  let current = docMap.get(docId)?.parent_doc_id || ''
+  while (current && docMap.has(current) && !guard.has(current)) {
+    expandedNodes.add(current)
+    guard.add(current)
+    current = docMap.get(current).parent_doc_id || ''
+  }
+  const folderId = docMap.get(docId)?.folder_id || ''
+  if (folderId) revealFolder(baseId, folderId)
+}
+function resetDrag() {
+  dragState.active = false
+  dragState.kind = ''
+  dragState.id = ''
+  dragState.baseId = ''
+  dropState.id = ''
+  dropState.zone = ''
+  dropState.root = ''
+}
+function onTreeDragStart(event, row, baseId) {
+  dragState.active = true
+  dragState.kind = row.type
+  dragState.id = row.id
+  dragState.baseId = baseId
+  try {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', `${row.type}:${row.id}`)
+  } catch {
+    /* ignore */
+  }
+}
+function zoneFor(event, row) {
+  const rect = event.currentTarget.getBoundingClientRect()
+  const y = event.clientY - rect.top
+  const height = rect.height || 1
+  if (y < height * 0.3) return 'before'
+  if (y > height * 0.7) return 'after'
+  return 'inside'
+}
+function onTreeDragOver(event, row) {
+  if (!dragState.active || dragState.id === row.id) return
+  if (dragState.kind === 'folder' && row.type === 'doc') {
+    dropState.id = ''
+    dropState.zone = ''
+    return
+  }
+  let zone = zoneFor(event, row)
+  if (dragState.kind === 'doc' && row.type === 'folder') zone = 'inside'
+  dropState.id = row.id
+  dropState.zone = zone
+  dropState.root = ''
+}
+function onTreeDragLeave(row) {
+  if (dropState.id === row.id) {
+    dropState.id = ''
+    dropState.zone = ''
+  }
+}
+async function onTreeDrop(event, row, baseId) {
+  const drag = { ...dragState }
+  const zone = dropState.id === row.id ? dropState.zone : zoneFor(event, row)
+  resetDrag()
+  if (!drag.active || drag.baseId !== baseId || drag.id === row.id) return
+  const tree = trees[baseId] || { folders: [], docs: [] }
+  let parentId = ''
+  let parentDocId = ''
+  let position = -1
+  if (drag.kind === 'doc') {
+    if (row.type === 'folder') {
+      parentId = row.id
+    } else if (zone === 'inside') {
+      parentDocId = row.id
+    } else {
+      parentDocId = row.doc.parent_doc_id || ''
+      parentId = row.doc.folder_id || ''
+      const siblings = (tree.docs || [])
+        .filter((d) => {
+          if ((d.parent_doc_id || '') !== parentDocId) return false
+          if (parentDocId) return true
+          return (d.folder_id || '') === parentId
+        })
+        .sort(docSort)
+      const index = siblings.findIndex((d) => d.id === row.id)
+      position = index < 0 ? -1 : zone === 'after' ? index + 1 : index
+    }
+  } else {
+    if (row.type === 'doc') {
+      toast('请把文件夹拖到文件夹或知识库根目录', 'warn', 2200)
+      return
+    }
+    if (zone === 'inside') {
+      parentId = row.id
+    } else {
+      parentId = row.folder.parent_id || ''
+      const siblings = (tree.folders || []).filter((f) => (f.parent_id || '') === parentId).sort(folderSort)
+      const index = siblings.findIndex((f) => f.id === row.id)
+      position = index < 0 ? -1 : zone === 'after' ? index + 1 : index
+    }
+  }
+  await applyMove(drag, baseId, parentId, parentDocId, position)
+}
+async function onRootDrop(event, baseId) {
+  const drag = { ...dragState }
+  resetDrag()
+  if (!drag.active || drag.baseId !== baseId) return
+  await applyMove(drag, baseId, '', '', -1)
+}
+async function applyMove(drag, baseId, parentId, parentDocId, position) {
+  try {
+    await api.moveKnowledgeNode({
+      kind: drag.kind,
+      id: drag.id,
+      base_id: baseId,
+      parent_id: parentId,
+      parent_doc_id: parentDocId || '',
+      position
+    })
+    if (parentId) expandedNodes.add(parentId)
+    if (parentDocId) expandedNodes.add(parentDocId)
+    await loadTree(baseId)
+    toast('已移动', 'good', 1500)
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+  }
 }
 
 async function loadConfig() {
@@ -325,6 +549,9 @@ async function loadTree(baseId) {
   } catch {
     trees[baseId] = { folders: [], docs: [] }
   }
+  if (baseId === activeBaseId.value && activeFolderId.value) {
+    revealFolder(baseId, activeFolderId.value)
+  }
 }
 
 function toggleBase(id) {
@@ -336,8 +563,33 @@ function toggleBase(id) {
   if (!trees[id]) loadTree(id)
 }
 
+function readSideCollapsed() {
+  try {
+    return localStorage.getItem('hy.kbSideCollapsed') === '1'
+  } catch {
+    return false
+  }
+}
+function persistSideCollapsed(value) {
+  try {
+    localStorage.setItem('hy.kbSideCollapsed', value ? '1' : '0')
+  } catch {
+    /* storage is best-effort */
+  }
+}
+function isDesktopSidebar() {
+  return typeof window !== 'undefined' && window.matchMedia('(min-width: 961px)').matches
+}
 function closeSidebar() {
   sidebarOpen.value = false
+  if (isDesktopSidebar()) {
+    sideCollapsed.value = true
+    persistSideCollapsed(true)
+  }
+}
+function expandSidebar() {
+  sideCollapsed.value = false
+  persistSideCollapsed(false)
 }
 
 function goHome() {
@@ -356,6 +608,7 @@ async function openBase(id, folderId = null) {
   sidebarOpen.value = false
   openBases.add(id)
   if (!trees[id]) await loadTree(id)
+  if (folderId) revealFolder(id, folderId)
   await loadBaseDocs()
   if (scrollRef.value) scrollRef.value.scrollTop = 0
 }
@@ -489,6 +742,11 @@ async function openDoc(id) {
   try {
     doc.value = await api.knowledgeDoc(id)
     docToc.value = buildToc(doc.value?.content || '')
+    if (doc.value?.base_id) {
+      openBases.add(doc.value.base_id)
+      if (!trees[doc.value.base_id]) await loadTree(doc.value.base_id)
+      revealDoc(doc.value.base_id, doc.value.id)
+    }
     if (scrollRef.value) scrollRef.value.scrollTop = 0
     api.viewKnowledgeDoc(id).catch(() => {})
     api.relatedKnowledgeDocs(id).then((res) => { related.value = res.docs || [] }).catch(() => { related.value = [] })
@@ -540,6 +798,11 @@ function openCreateDoc(baseId) {
   form.tags = ''
   form.pinned = false
   form.starred = false
+  autosaveAt.value = ''
+  lastSaved.content = ''
+  lastSaved.title = ''
+  slashOpen.value = false
+  clearTimeout(autosaveTimer)
   loadEditorFolders(form.base_id)
   editorOpen.value = true
 }
@@ -558,6 +821,11 @@ async function openEditDoc(target) {
     form.tags = (data.tags || []).join(', ')
     form.pinned = Boolean(data.pinned)
     form.starred = Boolean(data.starred)
+    lastSaved.content = data.content || ''
+    lastSaved.title = data.title || ''
+    autosaveAt.value = ''
+    slashOpen.value = false
+    clearTimeout(autosaveTimer)
     await loadEditorFolders(form.base_id)
     editorOpen.value = true
   } catch (error) {
@@ -584,6 +852,7 @@ function applyTemplate(item) {
   form.title = item.title
   form.content = item.content
   if (item.id !== 'blank') editorView.value = 'split'
+  scheduleAutosave()
 }
 async function saveDoc() {
   if (!form.base_id) {
@@ -594,6 +863,7 @@ async function saveDoc() {
     toast('内容不能为空', 'bad')
     return
   }
+  clearTimeout(autosaveTimer)
   saving.value = true
   const payload = {
     title: form.title.trim(),
@@ -604,27 +874,26 @@ async function saveDoc() {
     folder_id: form.folder_id || ''
   }
   try {
-    let saved
     if (editorMode.value === 'edit') {
-      saved = await api.updateKnowledgeDoc(form.id, { ...payload, base_id: form.base_id })
+      await api.updateKnowledgeDoc(form.id, { ...payload, base_id: form.base_id })
       toast('已保存', 'good')
     } else {
-      saved = await api.addKnowledgeDocText(form.base_id, payload)
+      const saved = await api.addKnowledgeDocText(form.base_id, payload)
+      editorMode.value = 'edit'
+      form.id = saved?.id || form.id
       toast('文档已创建', 'good')
     }
-    editorOpen.value = false
+    lastSaved.content = form.content
+    lastSaved.title = form.title.trim() || '未命名文档'
+    autosaveAt.value = new Date().toLocaleTimeString()
+    slashOpen.value = false
     await refresh()
     if (trees[form.base_id]) await loadTree(form.base_id)
-    if (nav.value === 'base') {
-      if (activeBaseId.value !== form.base_id) await openBase(form.base_id)
-      else await loadBaseDocs()
-    }
+    if (nav.value === 'base' && activeBaseId.value === form.base_id) await loadBaseDocs()
     if (nav.value === 'starred') await loadGlobal({ starred: true })
     if (nav.value === 'library') await loadGlobal({})
     if (nav.value === 'tags' && activeTag.value) await loadGlobal({ tag: activeTag.value })
     if (searched.value && query.value.trim()) await doSearch()
-    const targetId = editorMode.value === 'edit' ? form.id : saved?.id
-    if (targetId) await openDoc(targetId)
   } catch (error) {
     toast(error.message, 'bad', 6000)
   } finally {
@@ -639,6 +908,7 @@ function applyMd(before, after = '', placeholder = '文本') {
   const value = form.content
   const selected = value.slice(start, end) || placeholder
   form.content = value.slice(0, start) + before + selected + after + value.slice(end)
+  scheduleAutosave()
   nextTick(() => {
     ta.focus()
     const pos = start + before.length + selected.length
@@ -653,11 +923,213 @@ function applyLine(prefix) {
   const value = form.content
   const lineStart = value.lastIndexOf('\n', start - 1) + 1
   form.content = value.slice(0, lineStart) + prefix + value.slice(lineStart)
+  scheduleAutosave()
   nextTick(() => {
     ta.focus()
     ta.setSelectionRange(start + prefix.length, end + prefix.length)
   })
 }
+
+function scheduleAutosave() {
+  if (editorMode.value !== 'edit' || !editorOpen.value) return
+  clearTimeout(autosaveTimer)
+  autosaveTimer = setTimeout(runAutosave, 1500)
+}
+async function runAutosave() {
+  if (!editorOpen.value || editorMode.value !== 'edit' || saving.value) return
+  if (!form.content.trim()) return
+  const title = form.title.trim() || '未命名文档'
+  if (form.content === lastSaved.content && title === lastSaved.title) return
+  saving.value = true
+  try {
+    await api.updateKnowledgeDoc(form.id, {
+      title: form.title.trim(),
+      content: form.content,
+      tags: form.tags,
+      pinned: form.pinned,
+      starred: form.starred,
+      folder_id: form.folder_id || '',
+      base_id: form.base_id
+    })
+    lastSaved.content = form.content
+    lastSaved.title = title
+    autosaveAt.value = new Date().toLocaleTimeString()
+    if (trees[form.base_id]) await loadTree(form.base_id)
+  } catch {
+    /* 自动保存失败时保留手动保存 */
+  } finally {
+    saving.value = false
+  }
+}
+async function closeEditor() {
+  clearTimeout(autosaveTimer)
+  if (editorMode.value === 'edit') {
+    await runAutosave()
+  } else if (form.content.trim()) {
+    await saveDoc()
+  }
+  const id = form.id
+  slashOpen.value = false
+  editorOpen.value = false
+  if (id && nav.value === 'doc' && doc.value && doc.value.id === id) await openDoc(id)
+}
+function detectSlash() {
+  const ta = contentRef.value
+  if (!ta) return
+  const value = form.content
+  const pos = ta.selectionStart
+  const lineStart = value.lastIndexOf('\n', pos - 1) + 1
+  const before = value.slice(lineStart, pos)
+  const match = /^\s*\/([\w\u4e00-\u9fa5]*)$/.exec(before)
+  if (match) {
+    slashOpen.value = true
+    slashQuery.value = match[1]
+    slashIndex.value = 0
+  } else {
+    slashOpen.value = false
+  }
+}
+function onEditorInput() {
+  scheduleAutosave()
+  detectSlash()
+}
+function replaceLineWith(text, cursorOffset = null) {
+  const ta = contentRef.value
+  if (!ta) return
+  const value = form.content
+  const pos = ta.selectionStart
+  const lineStart = value.lastIndexOf('\n', pos - 1) + 1
+  form.content = value.slice(0, lineStart) + text + value.slice(pos)
+  const cursor = lineStart + (cursorOffset == null ? text.length : cursorOffset)
+  scheduleAutosave()
+  nextTick(() => {
+    ta.focus()
+    ta.setSelectionRange(cursor, cursor)
+  })
+}
+function runSlash(command) {
+  slashOpen.value = false
+  const id = command?.id
+  if (id === 'h1') return replaceLineWith('# ')
+  if (id === 'h2') return replaceLineWith('## ')
+  if (id === 'h3') return replaceLineWith('### ')
+  if (id === 'bullet') return replaceLineWith('- ')
+  if (id === 'number') return replaceLineWith('1. ')
+  if (id === 'todo') return replaceLineWith('- [ ] ')
+  if (id === 'quote') return replaceLineWith('> ')
+  if (id === 'code') return replaceLineWith('```\n\n```\n\n', 4)
+  if (id === 'table') return replaceLineWith('| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n\n')
+  if (id === 'divider') return replaceLineWith('---\n\n')
+  if (id === 'link') return replaceLineWith('[](https://)', 1)
+}
+function onEditorKeydown(event) {
+  if (slashOpen.value && filteredSlash.value.length) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      slashIndex.value = (slashIndex.value + 1) % filteredSlash.value.length
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      slashIndex.value = (slashIndex.value - 1 + filteredSlash.value.length) % filteredSlash.value.length
+      return
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault()
+      runSlash(filteredSlash.value[slashIndex.value])
+      return
+    }
+    if (event.key === 'Escape') {
+      slashOpen.value = false
+      return
+    }
+  }
+  const meta = event.metaKey || event.ctrlKey
+  if (meta && event.key.toLowerCase() === 's') {
+    event.preventDefault()
+    saveDoc()
+    return
+  }
+  if (meta && event.key.toLowerCase() === 'b') {
+    event.preventDefault()
+    applyMd('**', '**')
+    return
+  }
+  if (meta && event.key.toLowerCase() === 'i') {
+    event.preventDefault()
+    applyMd('*', '*')
+    return
+  }
+  if (meta && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    applyMd('[', '](https://)', '链接文字')
+    return
+  }
+  const ta = event.target
+  if (event.key === 'Enter' && !event.shiftKey && !meta) {
+    const value = form.content
+    const pos = ta.selectionStart
+    const lineStart = value.lastIndexOf('\n', pos - 1) + 1
+    const line = value.slice(lineStart, pos)
+    const match = /^(\s*)(\[[ xX]\]|[-*+]|\d+\.)\s/.exec(line)
+    if (match) {
+      event.preventDefault()
+      const rest = line.slice(match[0].length).trim()
+      if (!rest) {
+        form.content = value.slice(0, lineStart) + value.slice(pos)
+        nextTick(() => {
+          ta.focus()
+          ta.setSelectionRange(lineStart, lineStart)
+        })
+        scheduleAutosave()
+        return
+      }
+      let marker = match[2]
+      if (/^\d+\.$/.test(marker)) marker = `${parseInt(marker, 10) + 1}.`
+      const insert = `\n${match[1]}${marker} `
+      form.content = value.slice(0, pos) + insert + value.slice(pos)
+      const cursor = pos + insert.length
+      nextTick(() => {
+        ta.focus()
+        ta.setSelectionRange(cursor, cursor)
+      })
+      scheduleAutosave()
+      return
+    }
+  }
+  if (event.key === 'Tab') {
+    const value = form.content
+    const pos = ta.selectionStart
+    const lineStart = value.lastIndexOf('\n', pos - 1) + 1
+    const lineEnd = value.indexOf('\n', pos)
+    const end = lineEnd === -1 ? value.length : lineEnd
+    const block = value.slice(lineStart, end)
+    if (/^\s*([-*+]|\d+\.)\s/.test(block)) {
+      event.preventDefault()
+      if (event.shiftKey) {
+        form.content = value.slice(0, lineStart) + block.replace(/^ {1,2}/, '') + value.slice(end)
+      } else {
+        form.content = value.slice(0, lineStart) + '  ' + value.slice(lineStart)
+      }
+      scheduleAutosave()
+      nextTick(() => ta.focus())
+    }
+  }
+}
+function scrollToEditorHeading(item) {
+  const ta = contentRef.value
+  if (!ta) return
+  const lines = form.content.split('\n')
+  const offset = lines.slice(0, item.line || 0).join('\n').length + (item.line ? 1 : 0)
+  ta.focus()
+  ta.setSelectionRange(offset, offset)
+  ta.scrollTop = Math.max(0, (item.line || 0) * 23 - ta.clientHeight / 3)
+}
+
+watch(
+  () => [form.title, form.tags, form.pinned, form.starred, form.folder_id],
+  () => scheduleAutosave()
+)
 
 async function toggleStarDoc(id) {
   try {
@@ -912,7 +1384,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="kb">
+  <div class="kb" :class="{ 'side-collapsed': sideCollapsed }">
     <div v-if="sidebarOpen" class="kb-scrim" @click="closeSidebar"></div>
 
     <aside class="kb-side" :class="{ open: sidebarOpen }">
@@ -963,27 +1435,59 @@ onMounted(async () => {
                   <Icon name="chevron-down" :size="12" />
                 </button>
               </div>
-              <div v-if="openBases.has(b.id)" class="folder-tree">
+              <div
+                v-if="openBases.has(b.id)"
+                class="folder-tree"
+                @dragover.prevent="dropState.root = b.id; dropState.id = ''"
+                @dragleave.self="dropState.root = ''"
+                @drop.prevent="onRootDrop($event, b.id)"
+              >
                 <button
                   class="folder-row all"
-                  :class="{ active: activeBaseId === b.id && nav === 'base' && activeFolderId === null }"
+                  :class="{ active: activeBaseId === b.id && nav === 'base' && activeFolderId === null, 'drop-root': dropState.root === b.id }"
                   @click="openBase(b.id, null)"
+                  @dragover.prevent.stop="dropState.root = b.id; dropState.id = ''"
+                  @drop.prevent.stop="onRootDrop($event, b.id)"
                 >
                   <Icon name="layers" :size="13" /> 全部文档
                   <span class="folder-count">{{ b.doc_count }}</span>
                 </button>
-                <button
-                  v-for="f in treeFoldersFor(b.id)"
-                  :key="f.id"
-                  class="folder-row"
-                  :class="{ active: activeBaseId === b.id && nav === 'base' && activeFolderId === f.id }"
-                  :style="{ paddingLeft: `${14 + f.depth * 14}px` }"
-                  @click="openFolder(b.id, f.id)"
+                <div
+                  v-for="row in treeRowsFor(b.id)"
+                  :key="`${row.type}:${row.id}`"
+                  class="tree-row"
+                  :class="{
+                    active: row.type === 'folder'
+                      ? (activeBaseId === b.id && nav === 'base' && activeFolderId === row.id)
+                      : (doc && doc.id === row.id && nav === 'doc'),
+                    dragging: dragState.active && dragState.id === row.id,
+                    'drop-before': dropState.id === row.id && dropState.zone === 'before',
+                    'drop-after': dropState.id === row.id && dropState.zone === 'after',
+                    'drop-inside': dropState.id === row.id && dropState.zone === 'inside'
+                  }"
+                  :style="{ paddingLeft: `${12 + row.depth * 14}px` }"
+                  draggable="true"
+                  @dragstart="onTreeDragStart($event, row, b.id)"
+                  @dragend="resetDrag"
+                  @dragover.prevent.stop="onTreeDragOver($event, row)"
+                  @dragleave.stop="onTreeDragLeave(row)"
+                  @drop.prevent.stop="onTreeDrop($event, row, b.id)"
+                  @click="row.type === 'folder' ? openFolder(b.id, row.id) : openDoc(row.id)"
                 >
-                  <Icon name="folder" :size="13" />
-                  <span class="folder-name">{{ f.name }}</span>
-                </button>
-                <div v-if="!treeFoldersFor(b.id).length" class="folder-empty">暂无文件夹</div>
+                  <button
+                    v-if="row.type === 'folder' || (row.type === 'doc' && row.hasChildren)"
+                    class="tree-caret"
+                    :class="{ open: expandedNodes.has(row.id) }"
+                    @click.stop="toggleFolderTree(row.id)"
+                  >
+                    <Icon name="chevron-right" :size="12" />
+                  </button>
+                  <span v-else class="tree-caret-spacer"></span>
+                  <Icon :name="row.type === 'folder' ? 'folder' : 'document'" :size="13" class="tree-icon" />
+                  <span class="tree-label">{{ row.type === 'folder' ? row.folder.name : row.doc.title }}</span>
+                  <span v-if="row.type === 'doc' && row.doc.pinned" class="tree-pin"><Icon name="pin" :size="11" /></span>
+                </div>
+                <div v-if="!treeRowsFor(b.id).length" class="folder-empty">暂无文档</div>
               </div>
             </div>
             <div v-if="!filteredBases.length" class="side-empty">暂无知识库</div>
@@ -1030,6 +1534,7 @@ onMounted(async () => {
           <button class="btn ghost sm hide-sm" :disabled="loading" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
           <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建</button>
         </div>
+        <button v-if="sideCollapsed" class="icon-btn side-open-btn" title="显示侧栏" @click="expandSidebar"><Icon name="panel" :size="17" /></button>
       </header>
 
       <div ref="scrollRef" class="kb-scroll">
@@ -1440,21 +1945,36 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- ============ EDITOR ============ -->
-    <div v-if="editorOpen" class="overlay" @click.self="editorOpen = false">
-      <div class="modal editor-modal">
-        <div class="modal-head">
-          <h3><Icon :name="editorMode === 'edit' ? 'edit' : 'plus'" :size="16" /> {{ editorMode === 'edit' ? '编辑文档' : '新建文档' }}</h3>
-          <div class="modal-head-actions">
+    <!-- ============ EDITOR PAGE ============ -->
+    <div v-if="editorOpen" class="editor-page">
+      <div class="editor-shell">
+        <header class="editor-head">
+          <button class="icon-btn editor-back" title="返回知识库" @click="closeEditor"><Icon name="chevron-left" :size="18" /></button>
+          <div class="editor-crumbs">
+            <span class="ec-base">{{ editorBaseName }}</span>
+            <Icon name="chevron-right" :size="12" />
+            <span class="ec-title truncate">{{ form.title || '无标题文档' }}</span>
+            <span class="ec-status" :class="{ saving }">{{ saving ? '保存中…' : autosaveAt ? `已自动保存 ${autosaveAt}` : '未保存' }}</span>
+          </div>
+          <div class="editor-head-actions">
             <div class="segmented mini">
               <button :class="{ active: editorView === 'write' }" @click="editorView = 'write'"><Icon name="edit" :size="13" /> 编写</button>
               <button :class="{ active: editorView === 'split' }" @click="editorView = 'split'"><Icon name="panel" :size="13" /> 分栏</button>
               <button :class="{ active: editorView === 'preview' }" @click="editorView = 'preview'"><Icon name="eye" :size="13" /> 预览</button>
             </div>
-            <button class="icon-x" @click="editorOpen = false"><Icon name="close" :size="16" /></button>
+            <button
+              class="icon-btn outline-toggle"
+              :class="{ active: editorOutline }"
+              title="大纲"
+              @click="editorOutline = !editorOutline"
+            ><Icon name="list" :size="16" /></button>
+            <button class="btn primary sm" :disabled="saving" @click="saveDoc"><Icon name="save" :size="14" /> {{ saving ? '保存中…' : '保存' }}</button>
+            <button class="icon-btn editor-close" title="返回知识库" @click="closeEditor"><Icon name="close" :size="17" /></button>
           </div>
-        </div>
+        </header>
 
+        <div class="editor-main">
+          <div class="editor-canvas">
         <div class="editor-top">
           <input v-model="form.title" class="title-input" placeholder="无标题文档" />
           <div class="editor-meta-row">
@@ -1505,30 +2025,63 @@ onMounted(async () => {
               <button title="行内代码" @click="applyMd('`', '`')"><Icon name="code" :size="14" /></button>
               <button title="代码块" @click="applyMd('\n```\n', '\n```\n', '代码')">```</button>
               <button title="链接" @click="applyMd('[', '](https://)', '链接文字')"><Icon name="link" :size="14" /></button>
-              <button title="表格" @click="applyMd('\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n', '')"><Icon name="grid" :size="14" /></button>
+              <button title="表格" @click="applyMd('\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n\n', '')"><Icon name="grid" :size="14" /></button>
               <button title="分割线" @click="applyMd('\n---\n', '')">—</button>
               <span class="sp"></span>
-              <span class="tb-count">{{ fmtNum(form.content.length) }} 字符</span>
+              <span class="tb-count">{{ fmtNum(wordCount(form.content)) }} 字 · 约 {{ readingMinutes(form.content) }} 分钟</span>
             </div>
             <textarea
               ref="contentRef"
               v-model="form.content"
               class="content-input"
-              placeholder="开始撰写…支持 Markdown 语法。可插入标题、列表、代码块与表格。"
+              placeholder="开始撰写…输入 / 可快速插入标题、列表、代码块与表格；支持 Markdown 与常用快捷键。"
+              @input="onEditorInput"
+              @keydown="onEditorKeydown"
+              @click="detectSlash"
+              @blur="slashOpen = false"
             ></textarea>
+            <div v-if="slashOpen && filteredSlash.length" class="slash-menu">
+              <div class="slash-head">插入内容 <span v-if="slashQuery">/{{ slashQuery }}</span></div>
+              <button
+                v-for="(cmd, i) in filteredSlash"
+                :key="cmd.id"
+                class="slash-item"
+                :class="{ active: i === slashIndex }"
+                @mousedown.prevent="runSlash(cmd)"
+                @mouseenter="slashIndex = i"
+              >
+                <span class="slash-ico"><Icon :name="cmd.icon" :size="15" /></span>
+                <span class="slash-text"><b>{{ cmd.label }}</b><em>{{ cmd.desc }}</em></span>
+              </button>
+            </div>
           </div>
           <div v-show="editorView !== 'write'" class="preview-pane">
             <div class="preview markdown-body" v-html="previewHtml || '<p class=&quot;preview-empty&quot;>预览区 — 开始输入后在此实时查看效果</p>'"></div>
           </div>
+          <aside v-if="editorOutline && editorToc.length > 1" class="editor-outline">
+            <div class="editor-outline-title"><Icon name="list" :size="13" /> 大纲</div>
+            <button
+              v-for="item in editorToc"
+              :key="item.id"
+              class="editor-outline-item"
+              :style="{ paddingLeft: `${8 + (item.level - 1) * 10}px` }"
+              @click="scrollToEditorHeading(item)"
+            >{{ item.text }}</button>
+          </aside>
+        </div>
+          </div>
         </div>
 
-        <div class="modal-foot">
-          <button v-if="editorMode === 'edit'" class="btn danger ghost" @click="askDeleteDoc({ id: form.id, title: form.title })"><Icon name="trash" :size="14" /> 删除</button>
+        <footer class="editor-foot">
+          <button v-if="editorMode === 'edit'" class="btn danger ghost sm" @click="askDeleteDoc({ id: form.id, title: form.title })"><Icon name="trash" :size="14" /> 删除</button>
           <span class="sp"></span>
-          <span class="save-hint">{{ saving ? '保存中…' : '内容保存在本机 SQLite' }}</span>
-          <button class="btn ghost" @click="editorOpen = false">取消</button>
-          <button class="btn primary" :disabled="saving" @click="saveDoc"><Icon name="save" :size="14" /> {{ saving ? '保存中…' : '保存' }}</button>
-        </div>
+          <span class="save-hint">
+            <template v-if="saving">保存中…</template>
+            <template v-else-if="autosaveAt">已自动保存 · {{ autosaveAt }}</template>
+            <template v-else>内容保存在本机 SQLite</template>
+          </span>
+          <button class="btn ghost sm" @click="closeEditor">返回知识库</button>
+        </footer>
       </div>
     </div>
 
@@ -1712,6 +2265,23 @@ onMounted(async () => {
 .folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-count { font-size: 10px; color: var(--faint); }
 .folder-empty { font-size: 11.5px; color: var(--faint); padding: 4px 10px 4px 30px; }
+.folder-row.drop-root { background: var(--brand-soft); color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand-line); }
+.tree-row { position: relative; display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 10px; border-radius: 7px; color: var(--muted); font-size: 12.5px; cursor: grab; user-select: none; transition: background .12s, color .12s; }
+.tree-row:hover { background: var(--surface-2); color: var(--ink); }
+.tree-row.active { background: var(--surface-3); color: var(--brand); font-weight: 600; }
+.tree-row.dragging { opacity: .4; }
+.tree-row.drop-inside { background: var(--brand-soft); color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand-line); }
+.tree-row.drop-before::before, .tree-row.drop-after::after { content: ''; position: absolute; left: 10px; right: 10px; height: 2px; background: var(--brand); border-radius: 2px; box-shadow: 0 0 6px var(--brand); }
+.tree-row.drop-before::before { top: -1px; }
+.tree-row.drop-after::after { bottom: -1px; }
+.tree-caret { flex-shrink: 0; width: 18px; height: 20px; border: none; background: transparent; color: var(--faint); cursor: pointer; display: grid; place-items: center; border-radius: 5px; padding: 0; }
+.tree-caret svg { transition: transform .16s; }
+.tree-caret.open svg { transform: rotate(90deg); }
+.tree-caret:hover { background: var(--surface-3); color: var(--ink); }
+.tree-caret-spacer { width: 18px; flex-shrink: 0; }
+.tree-icon { flex-shrink: 0; }
+.tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-pin { color: var(--brand); display: inline-flex; flex-shrink: 0; }
 .side-empty { font-size: 12px; color: var(--faint); padding: 12px; text-align: center; }
 
 .side-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px; }
@@ -1731,7 +2301,8 @@ onMounted(async () => {
 /* ---------- Body / toolbar ---------- */
 .kb-body { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .kb-toolbar { display: flex; align-items: center; gap: 12px; padding: 11px 20px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 72%, transparent); backdrop-filter: blur(14px); flex-shrink: 0; }
-.menu-btn { display: none; }
+.kb-toolbar .menu-btn { display: none; }
+.kb-toolbar .side-open-btn { display: none; }
 .crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 1; }
 .crumb { font-size: 13px; color: var(--muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumb.last { color: var(--ink); font-weight: 600; max-width: 320px; }
@@ -1972,7 +2543,7 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .muted { color: var(--muted); font-size: 12px; }
 
 /* ---------- Modals ---------- */
-.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 90; padding: 16px; }
+.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 120; padding: 16px; }
 .modal { width: min(600px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-soft); overflow: hidden; }
 .modal.sm { width: min(460px, 100%); }
 .editor-modal { width: min(1120px, 100%); height: min(90vh, 860px); }
@@ -1993,7 +2564,29 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .segmented.mini button { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: var(--muted); padding: 5px 11px; border-radius: 999px; cursor: pointer; font-size: 12px; font-weight: 550; font-family: inherit; transition: .16s; }
 .segmented.mini button.active { background: var(--brand-gradient, var(--brand)); color: #fff; }
 
-/* Editor */
+/* Editor page */
+.editor-page { position: fixed; inset: 0; z-index: 95; display: flex; flex-direction: column; background: var(--bg); }
+.editor-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; background: radial-gradient(1100px 520px at 82% -12%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 60%); }
+.editor-head { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 86%, transparent); backdrop-filter: blur(14px); flex-shrink: 0; }
+.editor-back { flex-shrink: 0; }
+.editor-crumbs { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; color: var(--faint); }
+.ec-base { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.ec-title { font-size: 13.5px; font-weight: 600; color: var(--ink); max-width: 340px; }
+.ec-status { font-size: 11px; color: var(--faint); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+.ec-status.saving { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.editor-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.editor-main { flex: 1; min-height: 0; display: flex; justify-content: center; padding: 22px 26px 0; overflow: hidden; }
+.editor-canvas { width: min(1180px, 100%); display: flex; flex-direction: column; min-height: 0; background: var(--surface); border: 1px solid var(--line); border-bottom: none; border-radius: 18px 18px 0 0; box-shadow: var(--shadow-soft); overflow: hidden; }
+.editor-foot { display: flex; align-items: center; gap: 10px; padding: 10px 96px 10px 20px; border-top: 1px solid var(--line); background: var(--surface); flex-shrink: 0; }
+.editor-page .editor-top { padding: 26px 34px 0; }
+.editor-page .title-input { font-size: clamp(24px, 2.3vw, 32px); padding-bottom: 12px; }
+.editor-page .editor-area { margin-top: 16px; }
+.editor-page .md-toolbar { padding: 8px 26px; }
+.editor-page .content-input { padding: 18px 34px; }
+.editor-page .preview { padding: 10px 34px 44px; }
+.editor-page .editor-outline { width: 210px; }
+
+/* Editor (legacy modal internals) */
 .editor-top { padding: 16px 20px 0; flex-shrink: 0; }
 .title-input { width: 100%; border: none; background: transparent; color: var(--ink); font-size: 22px; font-weight: 680; letter-spacing: -.02em; padding: 2px 0 10px; }
 .title-input:focus { outline: none; }
@@ -2011,8 +2604,22 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .template-chip:hover { border-color: var(--brand-line); color: var(--brand); background: var(--brand-soft); }
 
 .editor-area { flex: 1; min-height: 0; display: flex; gap: 0; margin-top: 12px; border-top: 1px solid var(--line); }
-.editor-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.editor-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .preview-pane { flex: 1; min-width: 0; overflow: auto; border-left: 1px solid var(--line); }
+.slash-menu { position: absolute; left: 14px; bottom: 14px; z-index: 6; width: min(300px, 82%); max-height: 264px; overflow: auto; background: var(--elevated, var(--surface)); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-soft); padding: 6px; }
+.slash-head { font-size: 10.5px; text-transform: uppercase; letter-spacing: .1em; color: var(--faint); padding: 6px 10px; }
+.slash-head span { color: var(--brand); }
+.slash-item { display: flex; align-items: center; gap: 10px; width: 100%; border: none; background: transparent; color: var(--ink); padding: 7px 10px; border-radius: 8px; cursor: pointer; text-align: left; font-family: inherit; }
+.slash-item:hover, .slash-item.active { background: var(--brand-soft); }
+.slash-ico { width: 28px; height: 28px; border-radius: 7px; background: var(--surface-2); display: grid; place-items: center; color: var(--brand); flex-shrink: 0; }
+.slash-text { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+.slash-text b { font-size: 12.5px; }
+.slash-text em { font-style: normal; font-size: 11px; color: var(--muted); }
+.editor-outline { width: 190px; flex-shrink: 0; border-left: 1px solid var(--line); overflow: auto; padding: 12px 8px; }
+.editor-outline-title { display: flex; align-items: center; gap: 6px; font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); font-weight: 650; padding: 0 8px 8px; }
+.editor-outline-item { display: block; width: 100%; border: none; background: transparent; color: var(--muted); text-align: left; font-family: inherit; font-size: 12px; line-height: 1.4; padding: 5px 8px; border-radius: 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-outline-item:hover { background: var(--surface-2); color: var(--ink); }
+.outline-toggle.active { color: var(--brand); background: var(--brand-soft); }
 .editor-area.write .preview-pane { display: none; }
 .editor-area.preview .editor-pane { display: none; }
 .editor-area .preview-pane { display: flex; }
@@ -2073,8 +2680,20 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .swatch:hover { transform: scale(1.08); }
 .swatch.active { border-color: var(--ink); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--brand-line); }
 
+/* ---------- Desktop: sidebar on the right, collapsible ---------- */
+@media (min-width: 961px) {
+  .kb { grid-template-columns: minmax(0, 1fr) 286px; }
+  .kb-side { order: 2; border-right: none; border-left: 1px solid var(--line); }
+  .kb-body { order: 1; }
+  .side-close { display: grid; }
+  .kb-toolbar .side-open-btn { display: grid; }
+  .kb.side-collapsed { grid-template-columns: minmax(0, 1fr) 0px; }
+  .kb.side-collapsed .kb-side { display: none; }
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1120px) {
+  .editor-outline { display: none; }
   .hero-grid { grid-template-columns: 1fr; }
   .hero-side { flex-direction: row; flex-wrap: wrap; }
   .hero-cta { flex: 1; min-width: 220px; }
@@ -2087,11 +2706,17 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .kb-side.open { transform: translateX(0); }
   .side-close { display: grid; }
   .kb-scrim { display: block; position: fixed; inset: 0; z-index: 79; background: rgba(0,0,0,.4); backdrop-filter: blur(2px); }
-  .menu-btn { display: grid; }
+  .kb-toolbar .menu-btn { display: grid; }
+  .kb-toolbar .side-open-btn { display: none; }
   .home-cols { grid-template-columns: 1fr; }
   .reader-grid { grid-template-columns: minmax(0, 1fr); }
   .toc { display: none; }
   .reader-card { padding: 24px 22px; }
+  .editor-main { padding: 0; }
+  .editor-canvas { border-radius: 0; border-left: none; border-right: none; }
+  .ec-base, .ec-status { display: none; }
+  .ec-title { max-width: 170px; }
+  .editor-head .segmented.mini { display: none; }
 }
 @media (max-width: 720px) {
   .kb-toolbar { padding: 10px 14px; gap: 8px; flex-wrap: wrap; }
@@ -2121,6 +2746,12 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .reader-title { font-size: 25px; }
   .reader-meta { gap: 10px; }
   .editor-modal { height: 94vh; width: 100%; }
+  .editor-head { padding: 8px 12px; gap: 8px; }
+  .editor-head-actions { gap: 6px; }
+  .editor-page .editor-top { padding: 18px 18px 0; }
+  .editor-page .md-toolbar { padding: 8px 14px; }
+  .editor-page .content-input { padding: 16px 18px; }
+  .editor-page .preview { padding: 8px 18px 32px; }
   .editor-area.split { flex-direction: column; }
   .editor-area.split .preview-pane { border-left: none; border-top: 1px solid var(--line); }
   .version-body { grid-template-columns: 1fr; }

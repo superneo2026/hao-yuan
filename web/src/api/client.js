@@ -227,6 +227,7 @@ export const api = {
   knowledgeDocs: (id, params = {}) => request(`/api/knowledge/bases/${id}/docs${qs(params)}`),
   knowledgeAllDocs: (params = {}) => request(`/api/knowledge/docs${qs(params)}`),
   knowledgeTree: (id) => request(`/api/knowledge/bases/${id}/tree`),
+  moveKnowledgeNode: (body) => request('/api/knowledge/move', { method: 'POST', body: JSON.stringify(body) }),
   knowledgeFolders: (id) => request(`/api/knowledge/bases/${id}/folders`),
   createKnowledgeFolder: (id, body) => request(`/api/knowledge/bases/${id}/folders`, { method: 'POST', body: JSON.stringify(body) }),
   updateKnowledgeFolder: (id, body) => request(`/api/knowledge/folders/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
