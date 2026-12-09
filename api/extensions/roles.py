@@ -77,6 +77,44 @@ def _system_teams() -> list[dict[str, Any]]:
     ]
 
 
+def _role_meta(harness) -> dict[str, dict[str, Any]]:
+    """name -> {name, title, description, kind}，内置角色 + 已安装角色。"""
+    meta: dict[str, dict[str, Any]] = {}
+    for spec in harness.agents.list():
+        name = str(spec.get("name") or "")
+        if not name:
+            continue
+        meta[name] = {
+            "name": name,
+            "title": spec.get("title") or name,
+            "description": spec.get("description") or "",
+            "kind": spec.get("kind") or "",
+        }
+    for entry in _installed("role"):
+        prev = meta.get(entry["name"], {})
+        meta[entry["name"]] = {
+            "name": entry["name"],
+            "title": entry.get("display_name") or entry["name"],
+            "description": entry.get("description") or prev.get("description") or "",
+            "kind": prev.get("kind") or "",
+        }
+    return meta
+
+
+def _roster_meta(team_info: dict[str, Any] | None, meta: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    info = team_info or {}
+    lead = str(info.get("leadRoleId") or info.get("leadAgent") or "")
+    members = info.get("memberRoleIds") or info.get("memberAgents") or []
+
+    def one(name: str) -> dict[str, Any]:
+        return meta.get(name) or {"name": name, "title": name, "description": "", "kind": ""}
+
+    return {
+        "lead": one(lead) if lead else None,
+        "members": [one(str(m)) for m in members if str(m)],
+    }
+
+
 def _type_dir(rtype: str) -> Path:
     return ROLES_DIR / rtype
 
@@ -313,20 +351,22 @@ async def detail(rtype: str, name: str):
     directory = _type_dir(rtype) / name
     if directory.is_dir() and _read_manifest(directory):
         manifest = _read_manifest(directory) or {}
-        return ok(
-            {
-                "name": name,
-                "type": rtype,
-                "builtin": False,
-                "display_name": manifest.get("displayName") or name,
-                "description": manifest.get("description") or "",
-                "category": manifest.get("categoryId") or "other",
-                "tags": manifest.get("tags") or [],
-                "instructions": _prompt_of(directory),
-                "tools": manifest.get("tools") or [],
-                "team": manifest.get("teamInfo") or None,
-            }
-        )
+        team_info = manifest.get("teamInfo") or None
+        payload = {
+            "name": name,
+            "type": rtype,
+            "builtin": False,
+            "display_name": manifest.get("displayName") or name,
+            "description": manifest.get("description") or "",
+            "category": manifest.get("categoryId") or "other",
+            "tags": manifest.get("tags") or [],
+            "instructions": _prompt_of(directory),
+            "tools": manifest.get("tools") or [],
+            "team": team_info,
+        }
+        if rtype == "team":
+            payload["roster"] = _roster_meta(team_info, _role_meta(await get_harness()))
+        return ok(payload)
     if rtype == "role":
         harness = await get_harness()
         for spec in harness.agents.list():
@@ -356,10 +396,11 @@ async def detail(rtype: str, name: str):
                         "display_name": team["display_name"],
                         "description": team["description"],
                         "category": team["category"],
-                        "tags": [],
+                        "tags": team.get("tags") or [],
                         "instructions": "",
                         "tools": [],
                         "team": team["team"],
+                        "roster": _roster_meta(team["team"], _role_meta(await get_harness())),
                     }
                 )
     return fail("资源不存在", 404)
