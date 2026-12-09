@@ -3445,6 +3445,14 @@ class AgentRuntime:
                     "\n# Debug protocol\nReproduce the failure, read the failing assertion, fix the smallest root cause, "
                     "and rerun the same test. If the same failure fingerprint repeats, change strategy instead of retrying.\n"
                 )
+            try:
+                from harness import verify as verify_mod
+
+                verify_hint = verify_mod.format_verify_hint(verify_mod.detect_verify_commands(workspace))
+                if verify_hint:
+                    parts.append(verify_hint)
+            except Exception:
+                pass
         if research or kind == "plan" or doc_mode:
             parts.append("\n" + RESEARCH_RULES)
         if matched:

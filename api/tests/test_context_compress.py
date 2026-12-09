@@ -94,3 +94,39 @@ def test_aging_skips_already_compressed_output():
     assert messages[0]["content"].startswith("summary")
     assert TOOL_COMPRESS_MARK in messages[0]["content"]
     assert AGED_MARK in messages[1]["content"]
+
+
+def test_single_huge_line_success_is_capped(monkeypatch):
+    # One enormous line (minified JSON / base64) used to bypass line-count
+    # compression entirely and blow the context budget.
+    monkeypatch.setattr(context, "TOOL_COMPRESS_ENABLED", True)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_MIN_CHARS", 100)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_HEAD_LINES", 10)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_TAIL_LINES", 10)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_LINE_CAP", 2000)
+    text = "$ jq -c . huge.json\n[exit 0]\n" + "A" * 20000
+    compressed, _state = compress_tool_output(text, ok=True)
+    assert len(compressed) < len(text)
+    assert len(compressed) < 4000
+    assert "chars truncated" in compressed
+
+
+def test_single_huge_line_failure_is_capped(monkeypatch):
+    monkeypatch.setattr(context, "TOOL_COMPRESS_ENABLED", True)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_MIN_CHARS", 100)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_HEAD_LINES", 5)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_TAIL_LINES", 5)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_LINE_CAP", 2000)
+    text = "$ python -c 'raise SystemError'\n[exit 1]\n" + ("B" * 20000)
+    compressed, _state = compress_tool_output(text, ok=False)
+    assert len(compressed) < len(text)
+    assert len(compressed) < 4000
+
+
+def test_short_single_line_is_untouched(monkeypatch):
+    monkeypatch.setattr(context, "TOOL_COMPRESS_ENABLED", True)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_MIN_CHARS", 100)
+    monkeypatch.setattr(context, "TOOL_COMPRESS_LINE_CAP", 2000)
+    text = "one short line under the cap"
+    compressed, _state = compress_tool_output(text, ok=True)
+    assert compressed == text

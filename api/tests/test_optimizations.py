@@ -44,7 +44,9 @@ def test_shell_guard_blocks_peer_escape(tmp_path):
     # sibling guard can be disabled
     os.environ["HAOYUAN_SHELL_SIBLING_GUARD"] = "0"
     try:
-        out = dev_tools.run_shell(ctx, {"command": f"cat {peer}/secret.txt"})
+        # Use a command that exists on the host shell: `cat` is POSIX-only.
+        read_cmd = f'type "{peer}\\secret.txt"' if os.name == "nt" else f'cat "{peer}/secret.txt"'
+        out = dev_tools.run_shell(ctx, {"command": read_cmd})
         assert "PEER-SECRET" in out
     finally:
         del os.environ["HAOYUAN_SHELL_SIBLING_GUARD"]

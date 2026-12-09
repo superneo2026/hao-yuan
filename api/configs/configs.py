@@ -160,6 +160,10 @@ TOOL_COMPRESS_MIN_CHARS = int(os.getenv("HAOYUAN_TOOL_COMPRESS_MIN_CHARS", "4000
 TOOL_COMPRESS_HEAD_LINES = int(os.getenv("HAOYUAN_TOOL_COMPRESS_HEAD_LINES", "40"))
 TOOL_COMPRESS_TAIL_LINES = int(os.getenv("HAOYUAN_TOOL_COMPRESS_TAIL_LINES", "40"))
 TOOL_COMPRESS_MAX_ERROR_LINES = int(os.getenv("HAOYUAN_TOOL_COMPRESS_MAX_ERROR_LINES", "120"))
+# A handful of enormous single lines (minified JS/JSON, base64, one-line
+# `docker inspect`) used to slip past line-count compression and blow the
+# context budget. Cap pathological line length so head/tail compression applies.
+TOOL_COMPRESS_LINE_CAP = int(os.getenv("HAOYUAN_TOOL_COMPRESS_LINE_CAP", "8000"))
 TOOL_LOGS_DIR = DATA_DIR / "tool_logs"
 # Tool results shorter than this are never compacted away (keeps small reads intact).
 # When the provider-specific MAX_OUTPUT is 0 (unspecified), request this many output

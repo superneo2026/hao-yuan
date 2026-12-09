@@ -29,6 +29,7 @@ from configs.configs import (
     TOOL_AGING_KEEP,
     TOOL_COMPRESS_ENABLED,
     TOOL_COMPRESS_HEAD_LINES,
+    TOOL_COMPRESS_LINE_CAP,
     TOOL_COMPRESS_MAX_ERROR_LINES,
     TOOL_COMPRESS_MIN_CHARS,
     TOOL_COMPRESS_TAIL_LINES,
@@ -172,7 +173,22 @@ def compress_tool_output(
     tail = TOOL_COMPRESS_TAIL_LINES if tail_lines is None else tail_lines
     minimum = TOOL_COMPRESS_MIN_CHARS if min_chars is None else min_chars
     error_cap = TOOL_COMPRESS_MAX_ERROR_LINES if max_error_lines is None else max_error_lines
-    lines = text.splitlines()
+    lines = text.splitlines() or [""]
+    # A few enormous lines (minified JS/JSON, base64, one-line `docker inspect`)
+    # never reach the structured path below because the line count is tiny, so
+    # the whole blob used to pass through and blow the context budget. Cap a
+    # pathological line length first; the head/tail logic then still applies (or
+    # the capped text is returned with an explicit truncation marker).
+    line_cap = max(0, int(TOOL_COMPRESS_LINE_CAP))
+    if line_cap and len(text) > minimum and len(lines) <= head + tail + 10:
+        if max(len(line) for line in lines) > line_cap:
+            lines = [
+                line
+                if len(line) <= line_cap
+                else line[:line_cap] + f" …[+{len(line) - line_cap} chars truncated]"
+                for line in lines
+            ]
+            text = "\n".join(lines)
     if len(text) <= minimum or len(lines) <= head + tail + 10:
         return text, state
     has_failure = any(_SHELL_FAIL_RE.search(line) for line in lines)

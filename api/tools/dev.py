@@ -749,9 +749,15 @@ def _guard_shell_escape(command: str, root: Path) -> None:
         token = raw.strip().strip("'\"")
         if not token or token.startswith("-"):
             continue
-        if token.startswith("/") or ".." in token or token.startswith("~"):
+        if (
+            token.startswith("/")
+            or token.startswith("~")
+            or ".." in token
+            or re.match(r"^[A-Za-z]:[\\/]", token)
+        ):
             candidates.append(token)
     candidates.extend(re.findall(r"(?<![\w./-])(/[^\s;|&()<>`'\"]+)", command or ""))
+    candidates.extend(re.findall(r"(?<![\w./-])([A-Za-z]:[\\/][^\s;|&()<>`'\"]+)", command or ""))
     candidates.extend(re.findall(r"(?:\.\./)+[^\s;|&()<>`'\"]+", command or ""))
     seen: set[str] = set()
     for token in candidates:
