@@ -13,3 +13,5 @@ api/core/runtime.py -text
 api/tools/dev.py -text
 # tests/test_tools.py was originally committed with CRLF; keep it byte-stable too
 api/tests/test_tools.py -text
+# configs/models.py was originally committed with CRLF; keep it byte-stable too
+api/configs/models.py -text

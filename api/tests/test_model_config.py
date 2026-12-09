@@ -37,6 +37,10 @@ def isolated_config(tmp_path, monkeypatch):
     importlib.reload(models_mod)
 
 
+def test_default_model_is_deepseek_flash(isolated_config):
+    assert models_mod.auto_default() == ("deepseek", "deepseek-flash")
+
+
 def test_custom_provider_roundtrip_and_hot_reload(isolated_config):
     cfg = isolated_config
     view = models_mod.update_config(

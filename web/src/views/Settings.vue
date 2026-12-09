@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { loadSettings, refreshModels, saveDefaultWorkspace, saveGate, saveSetting, setTheme, state, toast } from '../stores/app'
 import { i18n, localeOptions, setLocale, t } from '../i18n'
@@ -451,7 +451,94 @@ const updateApplying = ref(false)
 const updateInfo = ref(null)
 const updateState = ref(null)
 const updateError = ref('')
+const updateLogsOpen = ref(false)
+const updateLogEl = ref(null)
 let updateTimer = null
+
+const updateSteps = [
+  { key: 'settings.updateStepPrepare', label: '准备更新', at: 0 },
+  { key: 'settings.updateStepSource', label: '获取更新', at: 10 },
+  { key: 'settings.updateStepDeps', label: '安装依赖', at: 40 },
+  { key: 'settings.updateStepBuild', label: '构建前端', at: 60 },
+  { key: 'settings.updateStepRestart', label: '重启服务', at: 90 },
+  { key: 'settings.updateStepDone', label: '完成', at: 100 }
+]
+
+const updateProgress = computed(() => {
+  const value = Number(updateState.value?.progress ?? 0)
+  return Math.max(0, Math.min(100, Number.isFinite(value) ? Math.round(value) : 0))
+})
+
+const updateStatusKind = computed(() => {
+  const status = updateState.value?.status
+  if (status === 'error') return 'error'
+  if (status === 'done') return 'done'
+  if (status === 'running' || status === 'restarting' || updateApplying.value) return 'running'
+  return 'idle'
+})
+
+const updateCurrentStep = computed(() => {
+  if (updateStatusKind.value === 'done') return updateSteps.length - 1
+  const progress = updateProgress.value
+  let index = 0
+  updateSteps.forEach((step, i) => {
+    if (progress >= step.at) index = i
+  })
+  return index
+})
+
+const updateTitle = computed(() => {
+  if (updateStatusKind.value === 'error') return t('settings.updateFailed', {}, '更新失败')
+  if (updateStatusKind.value === 'done') return t('settings.updateDone', {}, '更新完成')
+  return t('settings.updateRunning', {}, '正在更新')
+})
+
+const updateSubtitle = computed(() => {
+  if (updateStatusKind.value === 'done' && updateState.value?.restarting) {
+    return t('settings.updateRestartWait', {}, '服务重启中，请稍候…')
+  }
+  return updateState.value?.message || t('settings.updateProgress', {}, '正在准备更新…')
+})
+
+const failedStepLabel = computed(() => {
+  const step = updateSteps[updateCurrentStep.value] || updateSteps[0]
+  return t(step.key, {}, step.label)
+})
+
+const updateLogText = computed(() => {
+  const logs = updateState.value?.logs || []
+  return logs.length ? logs.join('\n') : t('settings.updateLogEmpty', {}, '暂无日志')
+})
+
+const updateActionLabel = computed(() => {
+  if (updateStatusKind.value === 'done') return t('settings.updateDone', {}, '更新完成')
+  if (updateApplying.value) return t('settings.updateApplying', {}, '更新中…')
+  if (updateStatusKind.value === 'error') return t('settings.updateRetry', {}, '重试更新')
+  return t('settings.updateApply', {}, '立即更新')
+})
+
+function stepState(index) {
+  const kind = updateStatusKind.value
+  const current = updateCurrentStep.value
+  if (kind === 'error') {
+    if (index < current) return 'done'
+    if (index === current) return 'error'
+    return 'pending'
+  }
+  if (index < current) return 'done'
+  if (index === current) return kind === 'done' ? 'done' : 'active'
+  return 'pending'
+}
+
+watch(
+  () => updateState.value?.logs?.length || 0,
+  async () => {
+    if (!updateLogsOpen.value) return
+    await nextTick()
+    const el = updateLogEl.value
+    if (el) el.scrollTop = el.scrollHeight
+  }
+)
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -469,6 +556,7 @@ async function checkUpdates() {
       return
     }
     updateState.value = null
+    updateLogsOpen.value = false
     updateOpen.value = true
   } catch (error) {
     updateError.value = error.message
@@ -494,6 +582,10 @@ async function waitForRestart() {
       /* service is still restarting */
     }
   }
+  updateApplying.value = false
+  updateError.value = t('settings.updateTimeout', {}, '更新超时，请查看服务日志')
+  updateState.value = { ...(updateState.value || {}), status: 'error', error: updateError.value }
+  updateLogsOpen.value = true
 }
 
 async function pollUpdate() {
@@ -504,6 +596,7 @@ async function pollUpdate() {
       if (status?.status === 'error') {
         updateApplying.value = false
         updateError.value = status.error || status.message || '更新失败'
+        updateLogsOpen.value = true
         return
       }
       if (status?.status === 'done') {
@@ -523,18 +616,22 @@ async function pollUpdate() {
   }
   updateApplying.value = false
   updateError.value = t('settings.updateTimeout', {}, '更新超时，请查看服务日志')
+  updateState.value = { ...(updateState.value || {}), status: 'error', error: updateError.value }
+  updateLogsOpen.value = true
 }
 
 async function startUpdate() {
   if (updateApplying.value) return
   updateApplying.value = true
   updateError.value = ''
+  updateState.value = { status: 'running', progress: 0, message: '', logs: [], restarting: false }
   try {
     await api.updateApply()
     await pollUpdate()
   } catch (error) {
     updateApplying.value = false
     updateError.value = error.message
+    updateState.value = { ...(updateState.value || {}), status: 'error', error: error.message }
     toast(error.message, 'bad')
   }
 }
@@ -898,21 +995,68 @@ onMounted(async () => {
           <span class="mono">{{ String(updateInfo?.latest?.commit || '').slice(0, 10) }}</span>
         </div>
         <p v-if="updateInfo?.current?.dirty" class="update-warning">{{ t('settings.updateDirty', {}, '检测到本地未提交修改，更新会中止。请先提交或备份。') }}</p>
-        <div v-if="updateApplying || updateState" class="update-progress">
-          <div class="update-progress-head">
-            <span>{{ updateState?.message || t('settings.updateProgress', {}, '正在准备更新…') }}</span>
-            <b>{{ updateState?.progress ?? 0 }}%</b>
+
+        <div v-if="updateApplying || updateState" class="update-run" :class="updateStatusKind">
+          <div class="update-run-head">
+            <span class="update-run-badge">
+              <span v-if="updateStatusKind === 'running'" class="spinner" />
+              <Icon v-else-if="updateStatusKind === 'done'" name="check" :size="15" />
+              <Icon v-else-if="updateStatusKind === 'error'" name="alert" :size="15" />
+              <Icon v-else name="download" :size="15" />
+            </span>
+            <div class="update-run-title">
+              <b>{{ updateTitle }}</b>
+              <span>{{ updateSubtitle }}</span>
+            </div>
+            <span class="update-run-percent">{{ updateProgress }}%</span>
           </div>
-          <div class="update-bar"><i :style="{ width: `${updateState?.progress ?? 0}%` }" /></div>
-          <pre v-if="updateState?.logs?.length" class="update-logs">{{ updateState.logs.slice(-10).join('\n') }}</pre>
-          <p v-if="updateState?.error || updateError" class="update-error">{{ updateState?.error || updateError }}</p>
+
+          <div class="update-bar" :class="{ done: updateStatusKind === 'done', error: updateStatusKind === 'error' }">
+            <i :style="{ width: `${updateProgress}%` }" />
+          </div>
+
+          <ol class="update-steps">
+            <li v-for="(step, index) in updateSteps" :key="step.key" :class="stepState(index)">
+              <span class="step-dot">
+                <Icon v-if="stepState(index) === 'done'" name="check" :size="11" />
+                <Icon v-else-if="stepState(index) === 'error'" name="x" :size="11" />
+                <span v-else-if="stepState(index) === 'active'" class="step-pulse" />
+              </span>
+              <span class="step-label">{{ t(step.key, {}, step.label) }}</span>
+              <span v-if="stepState(index) === 'error'" class="step-tag">{{ t('settings.updateFailed', {}, '失败') }}</span>
+            </li>
+          </ol>
+
+          <div v-if="updateStatusKind === 'error'" class="update-alert bad">
+            <Icon name="alert" :size="16" />
+            <div>
+              <b>{{ t('settings.updateFailedAt', { step: failedStepLabel }, '更新失败') }}</b>
+              <p>{{ updateState?.error || updateError }}</p>
+            </div>
+          </div>
+          <div v-else-if="updateStatusKind === 'done'" class="update-alert good">
+            <Icon name="check" :size="16" />
+            <div>
+              <b>{{ t('settings.updateSuccess', { version: updateState?.version || updateInfo?.latest?.version || '' }, '更新完成') }}</b>
+              <p v-if="updateState?.restarting">{{ t('settings.updateRestartWait', {}, '服务重启中，请稍候…') }}</p>
+            </div>
+          </div>
+
+          <div class="update-log-block">
+            <button type="button" class="update-log-toggle" @click="updateLogsOpen = !updateLogsOpen">
+              <Icon :name="updateLogsOpen ? 'chevron-down' : 'chevron-right'" :size="13" />
+              {{ updateLogsOpen ? t('settings.updateHideLogs', {}, '收起日志') : t('settings.updateShowLogs', {}, '查看更新日志') }}
+              <span class="update-log-count">{{ (updateState?.logs?.length || 0) }}</span>
+            </button>
+            <pre v-show="updateLogsOpen" ref="updateLogEl" class="update-logs">{{ updateLogText }}</pre>
+          </div>
         </div>
       </div>
       <template #footer>
         <button class="btn" :disabled="updateApplying" @click="closeUpdate">{{ t('common.cancel', {}, '取消') }}</button>
-        <button class="btn primary" :disabled="updateApplying || !updateInfo?.available" @click="startUpdate">
-          <Icon name="download" :size="14" />
-          {{ updateApplying ? t('settings.updateApplying', {}, '更新中…') : t('settings.updateApply', {}, '立即更新') }}
+        <button class="btn primary" :disabled="updateApplying || !updateInfo?.available || updateInfo?.current?.dirty || updateStatusKind === 'done'" @click="startUpdate">
+          <Icon :name="updateStatusKind === 'error' ? 'rotate-ccw' : 'download'" :size="14" />
+          {{ updateActionLabel }}
         </button>
       </template>
     </Modal>
@@ -977,7 +1121,6 @@ onMounted(async () => {
 
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .update-hero-btn { min-height: 34px; padding: 0 14px; }
-.update-error { color: var(--bad, #d33) !important; }
 .update-dialog { display: flex; flex-direction: column; gap: 12px; }
 .update-versions { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
 .update-versions div { display: flex; flex-direction: column; gap: 2px; text-align: center; }
@@ -985,11 +1128,52 @@ onMounted(async () => {
 .update-versions b { font-size: 14px; }
 .update-meta { display: flex; justify-content: space-between; gap: 10px; font-size: 10.5px; color: var(--faint); }
 .update-warning { margin: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--warn); font-size: 11.5px; }
-.update-progress { display: flex; flex-direction: column; gap: 7px; }
-.update-progress-head { display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; color: var(--ink-2); }
-.update-bar { height: 6px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
-.update-bar i { display: block; height: 100%; background: var(--brand-gradient-vivid); transition: width .3s var(--ease); }
-.update-logs { margin: 0; max-height: 150px; overflow: auto; padding: 9px 10px; border-radius: 8px; background: var(--code-bg); color: #d6dce8; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; white-space: pre-wrap; }
+
+.update-run { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 14px; border: 1px solid var(--line); background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 7%, var(--surface-2)), var(--surface-2)); }
+.update-run.error { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); background: linear-gradient(180deg, var(--bad-soft), var(--surface-2)); }
+.update-run.done { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); background: linear-gradient(180deg, var(--good-soft), var(--surface-2)); }
+.update-run-head { display: flex; align-items: center; gap: 10px; }
+.update-run-badge { width: 32px; height: 32px; flex: 0 0 32px; border-radius: 10px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); }
+.update-run.error .update-run-badge { background: var(--bad-soft); color: var(--bad); }
+.update-run.done .update-run-badge { background: var(--good-soft); color: var(--good); }
+.update-run-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.update-run-title b { font-size: 13px; color: var(--ink); }
+.update-run-title span { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-run-percent { margin-left: auto; font-size: 19px; font-weight: 680; line-height: 1; font-variant-numeric: tabular-nums; color: var(--ink); }
+
+.update-bar { height: 7px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+.update-bar i { position: relative; display: block; height: 100%; border-radius: inherit; background: var(--brand-gradient-vivid); transition: width .4s var(--ease); }
+.update-run.done .update-bar i { background: var(--good); }
+.update-run.error .update-bar i { background: var(--bad); }
+.update-run.running .update-bar i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .45), transparent); animation: update-shimmer 1.3s linear infinite; }
+@keyframes update-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+.update-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.update-steps li { display: flex; align-items: center; gap: 9px; padding: 4px 0; font-size: 11.5px; color: var(--faint); transition: color .2s var(--ease); }
+.step-dot { width: 17px; height: 17px; flex: 0 0 17px; border-radius: 50%; display: grid; place-items: center; border: 1.5px solid var(--line-strong); background: var(--surface); color: var(--surface); transition: all .2s var(--ease); }
+.update-steps li.done { color: var(--ink-2); }
+.update-steps li.done .step-dot { border-color: var(--good); background: var(--good); color: #04130d; }
+.update-steps li.active { color: var(--ink); font-weight: 560; }
+.update-steps li.active .step-dot { border-color: var(--brand); box-shadow: 0 0 0 4px var(--brand-soft); }
+.update-steps li.error { color: var(--bad); font-weight: 560; }
+.update-steps li.error .step-dot { border-color: var(--bad); background: var(--bad); color: #1b0509; }
+.step-pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--brand); animation: update-pulse 1.1s ease-in-out infinite; }
+@keyframes update-pulse { 0%, 100% { transform: scale(.65); opacity: .5; } 50% { transform: scale(1.1); opacity: 1; } }
+.step-label { flex: 1; }
+.step-tag { font-size: 9.5px; padding: 1px 6px; border-radius: 99px; background: var(--bad-soft); color: var(--bad); }
+
+.update-alert { display: flex; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); font-size: 11.5px; }
+.update-alert > svg { flex: 0 0 auto; margin-top: 1px; }
+.update-alert b { display: block; font-size: 12px; margin-bottom: 2px; }
+.update-alert p { margin: 0; opacity: .85; word-break: break-word; }
+.update-alert.bad { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); background: var(--bad-soft); color: var(--bad); }
+.update-alert.good { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); background: var(--good-soft); color: var(--good); }
+
+.update-log-block { display: flex; flex-direction: column; gap: 6px; }
+.update-log-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; padding: 2px 0; border: none; background: transparent; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
+.update-log-toggle:hover { color: var(--ink); }
+.update-log-count { font-size: 9.5px; min-width: 16px; padding: 0 5px; border-radius: 99px; background: var(--surface-3); color: var(--faint); text-align: center; }
+.update-logs { margin: 0; max-height: 170px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--code-bg); color: #d6dce8; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
 .config-path { font-size: 11px; color: var(--faint); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; word-break: break-all; }
 .config-path-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .config-path-bar .config-path { flex: 1; }

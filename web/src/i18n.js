@@ -152,7 +152,22 @@ const EXTRA_I18N = {
   'roles.clearSelected': { 'zh-CN': '清空', 'zh-TW': '清空', en: 'Clear', ja: 'クリア', de: 'Leeren', ko: '비우기', fr: 'Vider', es: 'Vaciar', 'pt-BR': 'Limpar', it: 'Svuota', pl: 'Wyczyść' },
   'roles.selectedAll': { 'zh-CN': '全部', 'zh-TW': '全部', en: 'All', ja: 'すべて', de: 'Alle', ko: '전체', fr: 'Toutes', es: 'Todos', 'pt-BR': 'Todos', it: 'Tutte', pl: 'Wszystkie' },
   'roles.selectedSaved': { 'zh-CN': '已更新选用专家团', 'zh-TW': '已更新選用專家團', en: 'Selected expert teams updated', ja: '選択したエキスパートチームを更新しました', de: 'Auswahl der Expertenteams aktualisiert', ko: '선택한 전문가 팀을 업데이트했습니다', fr: "Équipes d'experts mises à jour", es: 'Equipos de expertos actualizados', 'pt-BR': 'Equipes de especialistas atualizadas', it: 'Squadre di esperti aggiornate', pl: 'Zaktualizowano zespoły ekspertów' },
-  'roles.selectedCleared': { 'zh-CN': '已清空选用专家团', 'zh-TW': '已清空選用專家團', en: 'Selected expert teams cleared', ja: '選択したエキスパートチームをクリアしました', de: 'Auswahl der Expertenteams geleert', ko: '선택한 전문가 팀을 비웠습니다', fr: "Équipes d'experts effacées", es: 'Equipos de expertos vaciados', 'pt-BR': 'Equipes de especialistas limpas', it: 'Squadre di esperti svuotate', pl: 'Wyczyszczono zespoły ekspertów' }
+  'roles.selectedCleared': { 'zh-CN': '已清空选用专家团', 'zh-TW': '已清空選用專家團', en: 'Selected expert teams cleared', ja: '選択したエキスパートチームをクリアしました', de: 'Auswahl der Expertenteams geleert', ko: '선택한 전문가 팀을 비웠습니다', fr: "Équipes d'experts effacées", es: 'Equipos de expertos vaciados', 'pt-BR': 'Equipes de especialistas limpas', it: 'Squadre di esperti svuotate', pl: 'Wyczyszczono zespoły ekspertów' },
+  'settings.updateRunning': { 'zh-CN': '正在更新', 'zh-TW': '正在更新', en: 'Updating' },
+  'settings.updateStepPrepare': { 'zh-CN': '准备更新', 'zh-TW': '準備更新', en: 'Preparing' },
+  'settings.updateStepSource': { 'zh-CN': '获取更新', 'zh-TW': '取得更新', en: 'Fetching update' },
+  'settings.updateStepDeps': { 'zh-CN': '安装依赖', 'zh-TW': '安裝相依套件', en: 'Installing dependencies' },
+  'settings.updateStepBuild': { 'zh-CN': '构建前端', 'zh-TW': '建置前端', en: 'Building frontend' },
+  'settings.updateStepRestart': { 'zh-CN': '重启服务', 'zh-TW': '重新啟動服務', en: 'Restarting service' },
+  'settings.updateStepDone': { 'zh-CN': '完成', 'zh-TW': '完成', en: 'Done' },
+  'settings.updateFailed': { 'zh-CN': '更新失败', 'zh-TW': '更新失敗', en: 'Update failed' },
+  'settings.updateFailedAt': { 'zh-CN': '在「{step}」阶段失败', 'zh-TW': '在「{step}」階段失敗', en: 'Failed at “{step}”' },
+  'settings.updateSuccess': { 'zh-CN': '已更新到 v{version}', 'zh-TW': '已更新至 v{version}', en: 'Updated to v{version}' },
+  'settings.updateRetry': { 'zh-CN': '重试更新', 'zh-TW': '重試更新', en: 'Retry' },
+  'settings.updateShowLogs': { 'zh-CN': '查看更新日志', 'zh-TW': '檢視更新日誌', en: 'Show logs' },
+  'settings.updateHideLogs': { 'zh-CN': '收起日志', 'zh-TW': '收合日誌', en: 'Hide logs' },
+  'settings.updateLogEmpty': { 'zh-CN': '暂无日志', 'zh-TW': '尚無日誌', en: 'No logs yet' },
+  'settings.updateRestartWait': { 'zh-CN': '服务重启中，请稍候…', 'zh-TW': '服務重新啟動中，請稍候…', en: 'Service restarting, please wait…' }
 }
 
 export function t(key, params = {}, fallback = null) {

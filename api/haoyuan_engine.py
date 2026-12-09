@@ -1438,17 +1438,28 @@ def _git_pull_latest() -> None:
         return
     remote = os.getenv("HAOYUAN_UPDATE_REMOTE", "origin").strip() or "origin"
     branch = os.getenv("HAOYUAN_UPDATE_BRANCH", "master").strip() or "master"
+    github_repo = os.getenv("HAOYUAN_UPDATE_GITHUB_REPO", "superneo2026/hao-yuan").strip() or "superneo2026/hao-yuan"
+    github_url = f"https://github.com/{github_repo}.git"
     status = _run([git, "-C", str(root), "status", "--porcelain"], capture=True)
     if status.returncode == 0 and (status.stdout or "").strip():
         _warn("工作区有未提交修改，跳过 git 拉取，直接部署当前代码。")
         return
     _log(f"拉取最新代码: {remote}/{branch} ...")
+    fetch_ref = f"{remote}/{branch}"
     fetch = _run([git, "-C", str(root), "fetch", "--prune", remote, branch], capture=True)
     if fetch.returncode != 0:
-        _warn("git fetch 失败，继续使用当前代码部署。")
-        return
+        _warn(f"git fetch {remote}/{branch} 失败，尝试从 GitHub 拉取 ...")
+        fetch = _run(
+            [git, "-C", str(root), "fetch", "--prune", github_url, f"+{branch}:refs/remotes/github/{branch}"],
+            capture=True,
+        )
+        if fetch.returncode != 0:
+            _warn("git fetch 失败（Gitee 与 GitHub 均不可用），继续使用当前代码部署。")
+            return
+        fetch_ref = f"github/{branch}"
+        _log("已从 GitHub 拉取最新代码。")
     merge = _run(
-        [git, "-C", str(root), "merge", "--ff-only", f"{remote}/{branch}"],
+        [git, "-C", str(root), "merge", "--ff-only", fetch_ref],
         capture=True,
     )
     if merge.returncode != 0:

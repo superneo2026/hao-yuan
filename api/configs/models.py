@@ -396,10 +396,18 @@ def auto_default() -> tuple[str, str]:
         for name, conf in providers.items():
             if gm in effective_models(conf):
                 return name, gm
-    # 自动选择只依据用户真正配置过密钥的渠道，不再硬编码内置模型厂商。
+    # 默认模型统一为 DeepSeek 的 deepseek-flash（web 与桌面端共用此逻辑）。
+    # 显式 PROVIDER/MODEL 已在上方优先命中；这里只处理"未选择"的情况。
+    deepseek = providers.get("deepseek")
+    if deepseek is not None and deepseek.api_key:
+        return "deepseek", effective_default_model(deepseek)
+    # 没有 DeepSeek 密钥但配置了其它渠道时，仍然使用第一个可用渠道，避免无 Key 报错。
     for name, conf in providers.items():
         if name != "mock" and conf.api_key:
             return name, effective_default_model(conf)
+    # 全新安装（未配置任何密钥）也默认展示 deepseek-flash，而不是 mock。
+    if deepseek is not None:
+        return "deepseek", effective_default_model(deepseek)
     return "mock", "mock-deterministic"
 
 

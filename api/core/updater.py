@@ -80,12 +80,14 @@ def gitee_archive_url() -> str:
 
 
 def archive_urls() -> list[str]:
+    # Gitee is the primary source; GitHub is the fallback so a single reachable
+    # host is enough to download the update package.
     urls: list[str] = []
     custom = _env("HAOYUAN_UPDATE_ARCHIVE_URL")
     if custom:
         urls.append(custom)
-    urls.append(github_archive_url())
     urls.append(gitee_archive_url())
+    urls.append(github_archive_url())
     return list(dict.fromkeys(urls))
 
 
@@ -196,16 +198,42 @@ def _remote_version_http() -> str:
     return ""
 
 
-def _remote_version_git(root: Path) -> str:
+def _remote_version_git(root: Path, ref: str = "") -> str:
     # Source checkouts already have the full history after fetch, so read the
-    # version straight from the remote ref without a second HTTP request.
-    result = _git(root, "show", f"origin/{branch_name()}:package.json", timeout=30)
+    # version straight from the fetched ref without a second HTTP request.
+    ref = ref or f"origin/{branch_name()}"
+    result = _git(root, "show", f"{ref}:package.json", timeout=30)
     if not result["ok"]:
         return ""
     try:
         return str(json.loads(result["out"]).get("version") or "").strip()
     except ValueError:
         return ""
+
+
+def _fetch_ref(root: Path) -> tuple[str, dict[str, Any]]:
+    """Fetch the latest branch from Gitee, falling back to GitHub.
+
+    Returns ``(ref, result)`` where ``ref`` is the local ref that holds the
+    fetched commit (``origin/<branch>`` or ``github/<branch>``), or ``""`` when
+    both sources are unreachable. Gitee is always tried first so a single
+    reachable host is enough for check and update.
+    """
+    branch = branch_name()
+    gitee = _git(root, "fetch", "--prune", "origin", branch, timeout=120)
+    if gitee["ok"]:
+        return f"origin/{branch}", gitee
+    github = _git(
+        root,
+        "fetch",
+        "--prune",
+        github_repo_url(),
+        f"+{branch}:refs/remotes/github/{branch}",
+        timeout=120,
+    )
+    if github["ok"]:
+        return f"github/{branch}", github
+    return "", github
 
 
 def _runtime_info(root: Path) -> dict[str, Any]:
@@ -231,10 +259,19 @@ def check_update(fetch: bool = True) -> dict[str, Any]:
     remote_commit = ""
     remote_version = ""
     if info["source"] == "git":
+        ref = f"origin/{branch_name()}"
+        resolved = True
         if fetch:
-            _git(root, "fetch", "--prune", "origin", branch_name(), timeout=90)
-        remote_commit = _local_commit_rev(root, f"origin/{branch_name()}") or _remote_commit()
-        remote_version = _remote_version_git(root) or _remote_version_http()
+            fetched_ref, _ = _fetch_ref(root)
+            resolved = bool(fetched_ref)
+            if fetched_ref:
+                ref = fetched_ref
+        if resolved:
+            remote_commit = _local_commit_rev(root, ref) or _remote_commit()
+            remote_version = _remote_version_git(root, ref) or _remote_version_http()
+        else:
+            remote_commit = _remote_commit()
+            remote_version = _remote_version_http()
     else:
         remote_commit = _remote_commit()
         remote_version = _remote_version_http()
@@ -329,7 +366,9 @@ def _http_download(url: str, target: Path, data_dir: Path) -> None:
             handle.write(chunk)
             done += len(chunk)
             if total:
-                _write_state(data_dir, {"progress": min(95, int(done * 100 / total))})
+                # Keep the download inside the "获取更新包" step (10-38%) so the
+                # bar never jumps backwards when extraction begins.
+                _write_state(data_dir, {"progress": min(38, 10 + int(done * 28 / total))})
 
 
 def _valid_archive(path: Path) -> bool:
@@ -518,7 +557,7 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
             data_dir,
             {
                 "status": "running",
-                "progress": 3,
+                "progress": 5,
                 "message": "准备更新",
                 "logs": [],
                 "error": "",
@@ -529,18 +568,24 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
         )
 
         if info["source"] == "git":
-            _append_log(data_dir, "拉取 Gitee 最新代码")
-            _write_state(data_dir, {"progress": 15})
-            fetch = _git(root, "fetch", "--prune", "origin", branch_name(), timeout=120)
-            if not fetch["ok"]:
-                raise RuntimeError(f"git fetch 失败: {fetch['err'] or fetch['out']}")
-            merge = _git(root, "merge", "--ff-only", f"origin/{branch_name()}", timeout=120)
+            _append_log(data_dir, "拉取 Gitee 最新代码（失败自动切换 GitHub）")
+            _write_state(data_dir, {"progress": 15, "message": "正在拉取最新代码"})
+            ref, fetch = _fetch_ref(root)
+            if not ref:
+                raise RuntimeError(
+                    "git fetch 失败（Gitee 与 GitHub 均不可用）: "
+                    f"{fetch.get('err') or fetch.get('out')}"
+                )
+            if ref.startswith("github/"):
+                _append_log(data_dir, "Gitee 不可用，已切换到 GitHub")
+            merge = _git(root, "merge", "--ff-only", ref, timeout=120)
             if not merge["ok"]:
                 raise RuntimeError(f"git merge 失败: {merge['err'] or merge['out']}")
-            _write_state(data_dir, {"progress": 45})
+            _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
             _pip_install(root / "api", data_dir)
+            _write_state(data_dir, {"progress": 60, "message": "正在构建前端界面"})
             _npm_build(root / "web", data_dir)
-            _write_state(data_dir, {"progress": 82})
+            _write_state(data_dir, {"progress": 90, "message": "正在准备重启服务"})
             engine = root / "api" / "haoyuan_engine.py"
             web_dist = root / "web" / "dist"
             version = _load_version(root)
@@ -549,9 +594,9 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
             staging = data_dir / "updates" / f"engine-{check['latest']['version'] or int(time.time())}"
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
-            _write_state(data_dir, {"progress": 10})
+            _write_state(data_dir, {"progress": 10, "message": "正在下载更新包"})
             archive = _download_archive_sources(data_dir)
-            _write_state(data_dir, {"progress": 35})
+            _write_state(data_dir, {"progress": 40, "message": "正在解压更新包"})
             _append_log(data_dir, "解压更新包")
             try:
                 extracted = _extract_archive(archive, staging)
@@ -561,6 +606,9 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
             new_web = extracted / "web"
             if not (new_api / "haoyuan_engine.py").is_file():
                 raise RuntimeError("更新包缺少 api/haoyuan_engine.py")
+            _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
+            _pip_install(new_api, data_dir)
+            _write_state(data_dir, {"progress": 60, "message": "正在构建前端界面"})
             if not (new_web / "dist" / "index.html").is_file():
                 _npm_build(new_web, data_dir)
             if not (new_web / "dist" / "index.html").is_file():
@@ -569,8 +617,7 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
                 if current_dist.is_dir():
                     shutil.copytree(current_dist, new_web / "dist", dirs_exist_ok=True)
                     _append_log(data_dir, "使用现有前端界面（未构建新界面）")
-            _pip_install(new_api, data_dir)
-            _write_state(data_dir, {"progress": 82})
+            _write_state(data_dir, {"progress": 90, "message": "正在准备重启服务"})
             (data_dir / "updates" / "active.json").write_text(
                 json.dumps(
                     {
