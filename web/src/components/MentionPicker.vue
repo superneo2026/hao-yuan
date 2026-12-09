@@ -13,6 +13,7 @@ const emit = defineEmits(['toggle', 'close'])
 
 const query = ref('')
 const active = ref(0)
+const armed = ref(false)
 const search = ref(null)
 const listEl = ref(null)
 
@@ -34,6 +35,12 @@ const placeholder = computed(() =>
 
 watch(filtered, () => {
   if (active.value >= filtered.value.length) active.value = 0
+  armed.value = false
+})
+
+watch(query, () => {
+  armed.value = false
+  active.value = 0
 })
 
 function pick(option) {
@@ -50,15 +57,23 @@ function onKeydown(event) {
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     active.value = (active.value + 1) % filtered.value.length
+    armed.value = false
     scrollActive()
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
     active.value = (active.value - 1 + filtered.value.length) % filtered.value.length
+    armed.value = false
     scrollActive()
   } else if (event.key === 'Enter') {
     event.preventDefault()
     const option = filtered.value[active.value]
-    if (option) pick(option)
+    if (!option) return
+    if (armed.value || selectedSet.value.has(option.key)) {
+      emit('close')
+      return
+    }
+    pick(option)
+    armed.value = true
   }
 }
 
@@ -116,7 +131,7 @@ defineExpose({ focus: () => search.value?.focus() })
       </button>
     </div>
     <div class="mention-foot">
-      <span class="mention-tip">↑↓ 选择 · Enter 勾选 · Esc 关闭</span>
+      <span class="mention-tip">↑↓ 选择 · Enter 勾选 · 再按 Enter 完成 · Esc 关闭</span>
       <button type="button" class="mention-done" @click="$emit('close')">完成</button>
     </div>
   </div>
