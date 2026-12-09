@@ -43,8 +43,25 @@ const runtimePortWriter = {
   }
 }
 
+const swBuildStamp = {
+  name: 'haoyuan-sw-build-stamp',
+  // Stamp dist/sw.js with a unique id on every build so each deploy ships a new
+  // service worker. The browser then updates it and open tabs reload onto the
+  // new build instead of referencing content-hashed chunks a clean build removed.
+  closeBundle() {
+    try {
+      const sw = path.resolve(here, 'dist', 'sw.js')
+      if (!fs.existsSync(sw)) return
+      const body = fs.readFileSync(sw, 'utf-8').replace(/__HY_BUILD__/g, String(Date.now()))
+      fs.writeFileSync(sw, body)
+    } catch {
+      /* build stamp is best-effort */
+    }
+  }
+}
+
 export default defineConfig({
-  plugins: [vue(), runtimePortWriter],
+  plugins: [vue(), runtimePortWriter, swBuildStamp],
   server: {
     port: webPort,
     strictPort: false,
@@ -61,8 +78,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
-    // Keep previous content-hashed assets so tabs opened before a deploy do not
-    // break when their index.html still references the old chunk names.
-    emptyOutDir: false
+    // Clean stale hashed chunks on every build. Content hashes are deterministic
+    // and the service worker is re-stamped with a build id each build, so open
+    // tabs auto-reload onto the new build instead of hitting removed chunks.
+    emptyOutDir: true
   }
 })

@@ -17,39 +17,58 @@
   <body>
     <div id="app"></div>
     <script>
-      // Self-heal a blank screen caused by a stale index.html/service worker
-      // pointing at hashed assets that a deploy removed. Runs once per tab.
+      // Self-heal a blank screen caused by a stale index.html / service worker
+      // pointing at hashed assets removed by a deploy. It clears the SW + caches
+      // and reloads with a cache-busting query, retrying at most once every 30s;
+      // if it is still blank it shows a manual reload button instead of a blank.
       (function () {
-        var KEY = 'hy.boot.recovery'
+        var KEY = 'hy.boot.recover.at'
+        function reloadBusted() {
+          try { sessionStorage.setItem(KEY, String(Date.now())) } catch (e) {}
+          var q = location.search ? location.search + '&' : '?'
+          var url = location.pathname + q + '__hy=' + Date.now() + location.hash
+          location.replace(url)
+        }
+        function clearAndReload() {
+          var done = function () { reloadBusted() }
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations()
+              .then(function (regs) {
+                return Promise.all(regs.map(function (reg) { return reg.unregister() }))
+              })
+              .then(function () {
+                if (window.caches && window.caches.keys) {
+                  return window.caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (key) { return window.caches.delete(key) }))
+                  })
+                }
+              })
+              .then(done)
+              .catch(done)
+          } else {
+            done()
+          }
+        }
+        function showFallback() {
+          var root = document.getElementById('app')
+          if (!root || root.childElementCount > 0) return
+          root.innerHTML =
+            '<div style="font-family:system-ui,-apple-system,\'Segoe UI\',sans-serif;padding:56px 24px;text-align:center;color:#334155">' +
+            '<h2 style="margin:0 0 10px;font-size:20px">页面未能加载</h2>' +
+            '<p style="margin:0 0 18px;color:#64748b;font-size:14px">可能是版本更新后的缓存问题，点击下方按钮重试。</p>' +
+            '<button onclick="location.reload()" style="padding:10px 22px;border-radius:10px;border:0;background:#5f54e8;color:#fff;font-size:15px;font-weight:600;cursor:pointer">重新加载</button>' +
+            '</div>'
+        }
         window.addEventListener('load', function () {
           setTimeout(function () {
             var root = document.getElementById('app')
             if (root && root.childElementCount > 0) return
-            try {
-              if (sessionStorage.getItem(KEY) === '1') return
-              sessionStorage.setItem(KEY, '1')
-            } catch (e) {
-              return
-            }
-            function reload() { window.location.reload() }
-            if ('serviceWorker' in navigator) {
-              navigator.serviceWorker.getRegistrations()
-                .then(function (regs) {
-                  return Promise.all(regs.map(function (reg) { return reg.unregister() }))
-                })
-                .then(function () {
-                  if (window.caches && window.caches.keys) {
-                    return window.caches.keys().then(function (keys) {
-                      return Promise.all(keys.map(function (key) { return window.caches.delete(key) }))
-                    })
-                  }
-                })
-                .then(reload)
-                .catch(reload)
-            } else {
-              reload()
-            }
-          }, 5000)
+            var last = 0
+            try { last = parseInt(sessionStorage.getItem(KEY) || '0', 10) || 0 } catch (e) {}
+            // Auto-recover at most once every 30s to avoid a reload loop.
+            if (Date.now() - last > 30000) { clearAndReload(); return }
+            showFallback()
+          }, 3000)
         })
       })()
     </script>
