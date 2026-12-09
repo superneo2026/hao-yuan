@@ -1,9 +1,11 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { appendToOrchestration, currentSession, isActive, patchSession, resumeSession, sendMessage, state, stopSession, tokenCount, usableModels } from '../../stores/app'
+import { appendToOrchestration, createOrchestration, createSession, currentSession, isActive, patchSession, planMultiAgent, resumeSession, sendMessage, state, stopSession, tokenCount, usableModels } from '../../stores/app'
 import { skillTitle, t } from '../../i18n'
+import { useMentions } from '../../composables/useMentions'
 import DirPicker from '../../components/DirPicker.vue'
 import Icon from '../../components/Icon.vue'
+import MentionPicker from '../../components/MentionPicker.vue'
 import BottomSheet from './BottomSheet.vue'
 
 const text = ref('')
@@ -61,6 +63,31 @@ const activeTeam = computed(
   () => state.sessionTeams.find((team) => ['planning', 'running', 'merging'].includes(team.status)) || null
 )
 const appendTarget = ref('')
+const {
+  roleMentions,
+  docMentions,
+  pickerKind,
+  roleOptions,
+  docOptions,
+  rolesLoading,
+  docsLoading,
+  selectedRoleKeys,
+  selectedDocKeys,
+  mentionCount,
+  open: openMention,
+  close: closeMention,
+  toggleRole,
+  toggleDoc,
+  removeRole,
+  removeDoc,
+  clear: clearMentions,
+  payload: mentionPayload
+} = useMentions()
+const pickerOptions = computed(() => (pickerKind.value === 'doc' ? docOptions.value : roleOptions.value))
+const pickerSelected = computed(() => (pickerKind.value === 'doc' ? selectedDocKeys.value : selectedRoleKeys.value))
+const pickerLoading = computed(() => (pickerKind.value === 'doc' ? docsLoading.value : rolesLoading.value))
+const pickerBottom = ref(110)
+const planning = ref(false)
 
 watch(
   () => activeTeam.value?.id,
@@ -99,18 +126,61 @@ function onInput() {
   resize()
 }
 
+function pickerBottomFor() {
+  const rect = textarea.value?.getBoundingClientRect?.()
+  const viewport = window.innerHeight || 700
+  if (!rect) return 110
+  return Math.max(70, Math.min(viewport - 40, viewport - rect.top + 8))
+}
+
+function openPicker(kind) {
+  pickerBottom.value = pickerBottomFor()
+  openMention(kind)
+}
+
+function onBeforeInput(event) {
+  if (event.isComposing) return
+  if (event.inputType !== 'insertText') return
+  const char = event.data
+  if (char !== '@' && char !== '#') return
+  const el = event.target
+  const pos = el?.selectionStart ?? 0
+  const before = (el?.value || '').slice(0, pos)
+  if (before && /[A-Za-z0-9_]$/.test(before)) return
+  event.preventDefault()
+  openPicker(char === '@' ? 'role' : 'doc')
+}
+
+function onMentionToggle(option) {
+  if (pickerKind.value === 'doc') toggleDoc(option)
+  else toggleRole(option)
+}
+
+watch(pickerKind, (kind, prev) => {
+  if (!kind && prev) nextTick(() => textarea.value?.focus())
+})
+
+function resetInput() {
+  text.value = ''
+  try { localStorage.removeItem(draftKey.value) } catch { /* ignore */ }
+  clearMentions()
+  resize()
+}
+
 async function send() {
   const content = text.value.trim()
-  if (!content || state.busy.sending) return
+  if (!content || state.busy.sending || planning.value) return
+  const mention = mentionPayload()
+  const mentionedAgents = mention.agents
+  const mentionedDocs = mention.docs
+  const docIds = mentionedDocs.map((item) => item.id)
   if (activeTeam.value) {
     state.busy.sending = true
     try {
       const targetIds = appendTarget.value ? [appendTarget.value] : []
       const result = await appendToOrchestration(activeTeam.value.id, content, targetIds)
       const count = Array.isArray(result?.applied) ? result.applied.length : 0
-      text.value = ''
-      try { localStorage.removeItem(draftKey.value) } catch { /* ignore */ }
-      resize()
+      resetInput()
       toast(t('chat.teamAppended', { n: count }, '已追加到多 Agent 执行中（{n} 个员工）'), 'good', 3200)
     } catch (error) {
       toast(error.message, 'bad', 7000)
@@ -119,10 +189,58 @@ async function send() {
     }
     return
   }
-  text.value = ''
-  try { localStorage.removeItem(draftKey.value) } catch { /* ignore */ }
-  resize()
-  await sendMessage(content)
+  if (mentionedAgents.length >= 2) {
+    planning.value = true
+    try {
+      const names = mentionedAgents.map((item) => item.name)
+      const plan = await planMultiAgent(content, {
+        provider: currentSession.value?.provider || '',
+        model: currentSession.value?.model || '',
+        members: names,
+        lead: names[0]
+      })
+      const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+      if (plan?.mode === 'multi' && tasks.length >= 2) {
+        const workspace = currentSession.value?.workspace || state.settings.default_workspace || ''
+        if (!workspace) {
+          toast(t('chat.teamNeedsWorkspace', {}, '请先选择工作区，再启动专家团'), 'warn')
+          return
+        }
+        let originId = state.currentId
+        if (!originId) {
+          const created = await createSession({ kind: 'auto', workspace })
+          originId = created.id
+        }
+        await createOrchestration({
+          goal: content,
+          workspace,
+          provider: currentSession.value?.provider || '',
+          model: currentSession.value?.model || '',
+          origin_session_id: originId,
+          gate_mode: currentSession.value?.gate_mode || '',
+          gate_allow: [],
+          tasks,
+          doc_ids: docIds
+        })
+        resetInput()
+        toast(t('chat.teamStarted', { n: tasks.length }, '专家团已按名册分工并开始执行（{n} 位成员）'), 'good', 3800)
+      } else {
+        const chosen = plan?.role || names[0]
+        const reason = plan?.reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
+        resetInput()
+        toast(t('chat.mentionFallbackRole', { reason, role: chosen }, '模型判断：{reason}，改用「{role}」执行'), 'info', 4800)
+        await sendMessage(content, { agent: chosen, agents: mentionedAgents, docs: mentionedDocs })
+      }
+    } catch (error) {
+      toast(error.message, 'bad', 7000)
+    } finally {
+      planning.value = false
+    }
+    return
+  }
+  const agent = mentionedAgents.length === 1 ? mentionedAgents[0].name : ''
+  resetInput()
+  await sendMessage(content, { agent, agents: mentionedAgents, docs: mentionedDocs })
 }
 
 function onKeydown(event) {
@@ -207,6 +325,18 @@ async function chooseDir(path) {
         <Icon name="sparkles" :size="11" />
         <span class="truncate">{{ skillNames.join(' · ') }}</span>
       </div>
+      <div v-if="mentionCount" class="m-mention-chips">
+        <span v-for="role in roleMentions" :key="'role-' + role.name" class="m-mention-chip role">
+          <Icon name="user" :size="10" />
+          <span class="truncate">{{ role.label }}</span>
+          <button type="button" @click.stop="removeRole(role.name)"><Icon name="close" :size="9" /></button>
+        </span>
+        <span v-for="doc in docMentions" :key="'doc-' + doc.id" class="m-mention-chip doc">
+          <Icon name="book" :size="10" />
+          <span class="truncate">{{ doc.title }}</span>
+          <button type="button" @click.stop="removeDoc(doc.id)"><Icon name="close" :size="9" /></button>
+        </span>
+      </div>
       <textarea
         ref="textarea"
         v-model="text"
@@ -215,9 +345,18 @@ async function chooseDir(path) {
         enterkeyhint="send"
         :placeholder="isActive ? t('chat.midrunPlaceholder') : t('chat.placeholder')"
         @input="onInput"
+        @beforeinput="onBeforeInput"
         @keydown="onKeydown"
       />
       <div class="m-toolbar">
+        <button type="button" class="m-chip" :title="t('chat.mentionRole', {}, '@ 角色')" @click="openPicker('role')">
+          <Icon name="user" :size="13" />
+          <span>{{ t('chat.mentionRole', {}, '@ 角色') }}</span>
+        </button>
+        <button type="button" class="m-chip" :title="t('chat.mentionDoc', {}, '# 文档')" @click="openPicker('doc')">
+          <Icon name="book" :size="13" />
+          <span>{{ t('chat.mentionDoc', {}, '# 文档') }}</span>
+        </button>
         <button type="button" class="m-chip" :title="currentSession?.workspace || t('chat.noWorkspace')" @click="showDir = true">
           <Icon name="folder" :size="13" />
           <span class="truncate">{{ workspaceLabel }}</span>
@@ -277,6 +416,16 @@ async function chooseDir(path) {
     </BottomSheet>
 
     <DirPicker v-if="showDir" :initial="currentSession?.workspace || ''" @close="showDir = false" @select="chooseDir" />
+    <MentionPicker
+      v-if="pickerKind"
+      :kind="pickerKind"
+      :options="pickerOptions"
+      :selected="pickerSelected"
+      :loading="pickerLoading"
+      :bottom="pickerBottom"
+      @toggle="onMentionToggle"
+      @close="closeMention"
+    />
   </div>
 </template>
 
@@ -312,6 +461,11 @@ async function chooseDir(path) {
 .m-composer::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--agent, var(--brand)) 52%, transparent), color-mix(in srgb, var(--agent-2, var(--brand-2)) 36%, transparent), transparent); opacity: .7; pointer-events: none; }
 .m-composer:focus-within { border-color: color-mix(in srgb, var(--agent, var(--brand)) 60%, var(--line-strong)); box-shadow: 0 0 0 4px var(--agent-soft, var(--brand-soft)), 0 20px 44px color-mix(in srgb, var(--agent, var(--brand)) 15%, transparent), var(--shadow-card); }
 .m-skill-strip { display: flex; align-items: center; gap: 5px; padding: 8px 15px 0; color: var(--agent, var(--brand)); font-size: 10px; min-width: 0; }
+.m-mention-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 12px 0; }
+.m-mention-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 200px; height: 22px; padding: 0 4px 0 7px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 550; }
+.m-mention-chip.role { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.m-mention-chip button { display: grid; place-items: center; width: 15px; height: 15px; flex: 0 0 15px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; opacity: .65; }
+.m-mention-chip button:active { opacity: 1; background: color-mix(in srgb, currentColor 14%, transparent); }
 .m-input { display: block; width: 100%; min-height: 46px; max-height: 160px; padding: 12px 15px 4px; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink); font-size: 16px; line-height: 1.5; }
 .m-input::placeholder { color: var(--faint); font-size: 14px; }
 .m-toolbar { display: flex; align-items: center; gap: 5px; padding: 5px 8px 8px; min-width: 0; }

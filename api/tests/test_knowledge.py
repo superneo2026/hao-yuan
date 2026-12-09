@@ -1,12 +1,29 @@
 from __future__ import annotations
 
-from extensions.knowledge import _plain
+from extensions.knowledge import _plain, format_explicit_docs
 
 
 def test_knowledge_plain_strips_markdown_but_keeps_identifiers():
     assert _plain("## 标题\n\n- 第一项") == "标题 第一项"
     assert "haoyuan_engine.py" in _plain("运行 `haoyuan_engine.py` 启动")
     assert "**粗体**" not in _plain("**粗体** 正常")
+
+
+def test_format_explicit_docs_includes_title_source_and_content():
+    text = format_explicit_docs(
+        [
+            {
+                "id": "d1",
+                "title": "安装指南",
+                "base_name": "产品资料",
+                "tags": ["安装", "指南"],
+                "content": "豪源支持本地部署。",
+            }
+        ]
+    )
+    assert "《安装指南》" in text
+    assert "产品资料" in text
+    assert "豪源支持本地部署。" in text
 
 
 def _ok(response):

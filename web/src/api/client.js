@@ -153,7 +153,7 @@ export const api = {
   purgeAllSessions: () => request('/api/sessions', { method: 'DELETE' }),
   clearSession: (id) => request(`/api/sessions/${id}/clear`, { method: 'POST' }),
   messages: (id, { limit = 0, before = 0 } = {}) => request(`/api/sessions/${id}/messages${qs({ limit, before })}`),
-  sendMessage: (id, content, locale = '') => request(`/api/sessions/${id}/messages`, { method: 'POST', body: JSON.stringify({ content, locale }) }),
+  sendMessage: (id, content, locale = '', extra = {}) => request(`/api/sessions/${id}/messages`, { method: 'POST', body: JSON.stringify({ content, locale, ...extra }) }),
   events: (id, afterId = 0, { limit = 2000, run_id = '', tail = false } = {}) => request(`/api/sessions/${id}/events${qs({ after_id: afterId, limit, run_id, tail: tail ? 1 : '' })}`),
   cancel: (id) => request(`/api/sessions/${id}/cancel`, { method: 'POST' }),
   resume: (id) => request(`/api/sessions/${id}/resume`, { method: 'POST' }),

@@ -110,7 +110,7 @@ class _MessageStorage:
     def __init__(self):
         self.plan_updates = []
 
-    async def add_message(self, session_id, run_id, role, content):
+    async def add_message(self, session_id, run_id, role, content, **kwargs):
         return {"id": "m_test", "role": role, "content": content}
 
     async def update_session(self, session_id, **fields):

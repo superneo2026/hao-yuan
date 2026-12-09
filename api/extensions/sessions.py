@@ -146,9 +146,23 @@ class SessionCreate(BaseModel):
     meta: dict[str, Any] = {}
 
 
+class MentionAgent(BaseModel):
+    name: str
+    label: str = ""
+
+
+class MentionDoc(BaseModel):
+    id: str
+    title: str = ""
+    base_name: str = ""
+
+
 class MessageSend(BaseModel):
     content: str
     locale: str = ""
+    agents: list[MentionAgent] = []
+    docs: list[MentionDoc] = []
+    agent: str = ""
 
 
 class TitleBody(BaseModel):
@@ -549,6 +563,43 @@ async def get_messages(session_id: str, limit: int = 0, before: int = 0):
     return ok(rows)
 
 
+def _mention_meta(body: MessageSend) -> dict[str, Any]:
+    """把前端结构化 @角色 / #文档 选择整理成随消息持久化的元数据。"""
+    agents: list[dict[str, str]] = []
+    seen_agents: set[str] = set()
+    for item in body.agents or []:
+        name = (item.name or "").strip()
+        if not name or name in seen_agents:
+            continue
+        seen_agents.add(name)
+        agents.append({"name": name, "label": (item.label or name).strip()})
+    docs: list[dict[str, str]] = []
+    seen_docs: set[str] = set()
+    for item in body.docs or []:
+        doc_id = (item.id or "").strip()
+        if not doc_id or doc_id in seen_docs:
+            continue
+        seen_docs.add(doc_id)
+        docs.append(
+            {
+                "id": doc_id,
+                "title": (item.title or "").strip(),
+                "base_name": (item.base_name or "").strip(),
+            }
+        )
+    override = (body.agent or "").strip()
+    if not override and len(agents) == 1:
+        override = agents[0]["name"]
+    meta: dict[str, Any] = {}
+    if override:
+        meta["agent"] = override
+    if agents:
+        meta["agent_mentions"] = agents
+    if docs:
+        meta["doc_mentions"] = docs
+    return meta
+
+
 @router.post("/sessions/{session_id}/messages")
 async def send_message(session_id: str, body: MessageSend):
     harness = await get_harness()
@@ -569,7 +620,8 @@ async def send_message(session_id: str, body: MessageSend):
                 await harness.storage.update_session(session_id, plan=json.dumps(plan, ensure_ascii=False))
         except (ValueError, TypeError):
             pass
-    message = await harness.storage.add_message(session_id, "", "user", content)
+    mention_meta = _mention_meta(body)
+    message = await harness.storage.add_message(session_id, "", "user", content, meta=mention_meta)
     await harness.events.emit(
         session_id,
         "message.saved",
@@ -580,6 +632,7 @@ async def send_message(session_id: str, body: MessageSend):
             "appended": active,
             "kind": verdict.kind,
             "priority": verdict.priority,
+            "meta": mention_meta,
         },
     )
     result = {
@@ -588,6 +641,7 @@ async def send_message(session_id: str, body: MessageSend):
         "appended": active,
         "kind": verdict.kind,
         "priority": verdict.priority,
+        "meta": mention_meta,
     }
     if active and verdict.kind != "chatter":
         await harness.events.emit(

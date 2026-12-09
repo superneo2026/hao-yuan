@@ -320,7 +320,8 @@ async def plan_agents(
         note = (
             "\n\n可用团队名册：" + ", ".join(members) + "。"
             "如果你判断需要多 Agent 协作，每个任务的 role 应取自该名册；"
-            "如果你判断单 Agent 就能完成（问候、闲聊、简单问答、单文件修改等），仍然返回 single，不要为了用团队而硬拆任务。"
+            "如果你判断单 Agent 就能完成（问候、闲聊、简单问答、单文件修改等），仍然返回 single，不要为了用团队而硬拆任务；"
+            "返回 single 时请额外给出 role 字段，取值为名册中最适合单独完成该任务的角色。"
         )
         if lead:
             note += f"团队团长为 {lead}，负责整合与最终交付。"
@@ -359,6 +360,11 @@ async def plan_agents(
             "source": "llm",
             "provider": provider,
             "model": model,
+            **(
+                {"role": _map_role_to_member(str(data.get("role") or "").strip(), members, 0)}
+                if members
+                else {}
+            ),
         }
     except Exception as exc:
         return {
@@ -585,6 +591,7 @@ async def create_orchestration(
     origin_session_id: str = "",
     gate_mode: str = "",
     gate_allow: list[str] | None = None,
+    doc_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     goal = (goal or "").strip()
     if not goal:
@@ -601,6 +608,21 @@ async def create_orchestration(
     if not tasks:
         tasks, source = await decompose(harness, goal, provider, model)
     tasks = tasks[:ORCH_MAX_TASKS]
+    if doc_ids:
+        try:
+            from extensions import knowledge
+
+            refs = await knowledge.load_docs_for_context(doc_ids)
+            doc_context = knowledge.format_explicit_docs(refs)
+        except Exception:
+            doc_context = ""
+        if doc_context:
+            for task in tasks:
+                task["instruction"] = (
+                    (task.get("instruction") or "")
+                    + "\n\n## 用户显式引用的资料（请优先依据以下内容）\n"
+                    + doc_context
+                )
     contract = _write_contract(workspace, goal, tasks)
     _write_blackboard(workspace, goal, base_branch or "(non-git shared workspace)")
     orch = await harness.storage.create_orchestration(goal, workspace, contract, origin_session_id)

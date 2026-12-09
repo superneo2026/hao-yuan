@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS messages (
     cached_tokens INTEGER DEFAULT 0,
     reasoning_tokens INTEGER DEFAULT 0,
     cost_est REAL DEFAULT 0,
+    meta TEXT DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
@@ -285,6 +286,14 @@ class Storage:
             return
         if "origin_session_id" not in orch_columns:
             await db.execute("ALTER TABLE orchestrations ADD COLUMN origin_session_id TEXT DEFAULT ''")
+        try:
+            cursor = await db.execute("PRAGMA table_info(messages)")
+            message_columns = {row[1] for row in await cursor.fetchall()}
+            await cursor.close()
+        except Exception:
+            return
+        if "meta" not in message_columns:
+            await db.execute("ALTER TABLE messages ADD COLUMN meta TEXT DEFAULT ''")
 
     @asynccontextmanager
     async def connect(self):
@@ -460,6 +469,7 @@ class Storage:
         tool_name: str = "",
         tool_args: Any = None,
         message_id: str | None = None,
+        meta: Any = None,
     ) -> dict[str, Any]:
         mid = message_id or new_id("m")
         ts = now()
@@ -469,10 +479,12 @@ class Storage:
             tool_args = json.dumps(redact_value(tool_args), ensure_ascii=False)
         elif isinstance(tool_args, str):
             tool_args = redact_text(tool_args)
+        if meta is not None and not isinstance(meta, str):
+            meta = json.dumps(meta, ensure_ascii=False)
         await self._write(
             "INSERT INTO messages(id, session_id, run_id, role, content, reasoning, tool_call_id, tool_name,"
-            " tool_args, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (mid, session_id, run_id, role, content, reasoning, tool_call_id, tool_name, tool_args or "", ts),
+            " tool_args, meta, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (mid, session_id, run_id, role, content, reasoning, tool_call_id, tool_name, tool_args or "", meta or "", ts),
         )
         row = await self._one("SELECT rowid AS seq, * FROM messages WHERE id=?", (mid,))
         return row or {}

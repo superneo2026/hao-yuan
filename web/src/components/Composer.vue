@@ -3,8 +3,10 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { appendToOrchestration, createOrchestration, createSession, currentSession, isActive, patchSession, planMultiAgent, resumeSession, sendMessage, state, stopSession, toast, tokenCount, usableModels, userPrompts } from '../stores/app'
 import { api } from '../api/client'
 import { skillTitle, t } from '../i18n'
+import { useMentions } from '../composables/useMentions'
 import DirPicker from './DirPicker.vue'
 import Icon from './Icon.vue'
+import MentionPicker from './MentionPicker.vue'
 
 const text = ref('')
 const textarea = ref(null)
@@ -28,6 +30,30 @@ const appendToTeam = ref(true)
 const appendTarget = ref('')
 const kbOn = ref(false)
 const kbBases = ref([])
+const {
+  roleMentions,
+  docMentions,
+  pickerKind,
+  roleOptions,
+  docOptions,
+  rolesLoading,
+  docsLoading,
+  selectedRoleKeys,
+  selectedDocKeys,
+  mentionCount,
+  open: openMention,
+  close: closeMention,
+  toggleRole,
+  toggleDoc,
+  removeRole,
+  removeDoc,
+  clear: clearMentions,
+  payload: mentionPayload
+} = useMentions()
+const pickerOptions = computed(() => (pickerKind.value === 'doc' ? docOptions.value : roleOptions.value))
+const pickerSelected = computed(() => (pickerKind.value === 'doc' ? selectedDocKeys.value : selectedRoleKeys.value))
+const pickerLoading = computed(() => (pickerKind.value === 'doc' ? docsLoading.value : rolesLoading.value))
+const pickerBottom = ref(128)
 let historyIndex = -1
 let historyDraft = ''
 
@@ -236,6 +262,40 @@ function onInput() {
   resize()
 }
 
+function pickerBottomFor() {
+  const rect = textarea.value?.getBoundingClientRect?.()
+  const viewport = window.innerHeight || 800
+  if (!rect) return 128
+  return Math.max(90, Math.min(viewport - 40, viewport - rect.top + 8))
+}
+
+function openPicker(kind) {
+  pickerBottom.value = pickerBottomFor()
+  openMention(kind)
+}
+
+function onBeforeInput(event) {
+  if (event.isComposing) return
+  if (event.inputType !== 'insertText') return
+  const char = event.data
+  if (char !== '@' && char !== '#') return
+  const el = event.target
+  const pos = el?.selectionStart ?? 0
+  const before = (el?.value || '').slice(0, pos)
+  if (before && /[A-Za-z0-9_]$/.test(before)) return
+  event.preventDefault()
+  openPicker(char === '@' ? 'role' : 'doc')
+}
+
+function onMentionToggle(option) {
+  if (pickerKind.value === 'doc') toggleDoc(option)
+  else toggleRole(option)
+}
+
+watch(pickerKind, (kind, prev) => {
+  if (!kind && prev) nextTick(() => textarea.value?.focus())
+})
+
 function moveCaretToEnd() {
   nextTick(() => {
     const el = textarea.value
@@ -275,6 +335,7 @@ function clearInput() {
   localStorage.removeItem(draftKey.value)
   historyIndex = -1
   historyDraft = ''
+  clearMentions()
   resize()
 }
 
@@ -311,6 +372,10 @@ async function fallbackToRole(content, reason) {
 async function send() {
   const content = text.value.trim()
   if (!content || state.busy.sending || planning.value) return
+  const mention = mentionPayload()
+  const mentionedAgents = mention.agents
+  const mentionedDocs = mention.docs
+  const docIds = mentionedDocs.map((item) => item.id)
   if (activeTeam.value) {
     if (appendToTeam.value) {
       state.busy.sending = true
@@ -331,7 +396,58 @@ async function send() {
     }
     return
   }
-  if (multiMode.value) {
+  if (mentionedAgents.length >= 2) {
+    planning.value = true
+    try {
+      const names = mentionedAgents.map((item) => item.name)
+      const plan = await planMultiAgent(content, {
+        provider: currentSession.value?.provider || '',
+        model: currentSession.value?.model || '',
+        members: names,
+        lead: names[0]
+      })
+      const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+      if (plan?.mode === 'multi' && tasks.length >= 2) {
+        const workspace = currentSession.value?.workspace || state.settings.default_workspace || ''
+        if (!workspace) {
+          toast(t('chat.teamNeedsWorkspace', {}, '请先选择工作区，再启动专家团'), 'warn')
+          return
+        }
+        let originId = state.currentId
+        if (!originId) {
+          const created = await createSession({ kind: 'auto', workspace })
+          originId = created.id
+        }
+        await createOrchestration({
+          goal: content,
+          workspace,
+          provider: currentSession.value?.provider || '',
+          model: currentSession.value?.model || '',
+          origin_session_id: originId,
+          gate_mode: currentSession.value?.gate_mode || '',
+          gate_allow: gateAllowList(),
+          tasks,
+          doc_ids: docIds
+        })
+        teamId.value = 'multi'
+        saveAgentMode(originId || state.currentId)
+        clearInput()
+        toast(t('chat.teamStarted', { n: tasks.length }, '专家团已按名册分工并开始执行（{n} 位成员）'), 'good', 3800)
+      } else {
+        const chosen = plan?.role || names[0]
+        const reason = plan?.reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
+        clearInput()
+        toast(t('chat.mentionFallbackRole', { reason, role: chosen }, '模型判断：{reason}，改用「{role}」执行'), 'info', 4800)
+        await sendMessage(content, { agent: chosen, agents: mentionedAgents, docs: mentionedDocs })
+      }
+    } catch (error) {
+      toast(error.message, 'bad', 7000)
+    } finally {
+      planning.value = false
+    }
+    return
+  }
+  if (multiMode.value && !mentionedAgents.length) {
     planning.value = true
     try {
       let team = null
@@ -388,7 +504,8 @@ async function send() {
         origin_session_id: originId,
         gate_mode: currentSession.value?.gate_mode || '',
         gate_allow: gateAllowList(),
-        tasks
+        tasks,
+        doc_ids: docIds
       })
       teamId.value = 'multi'
       saveAgentMode(originId || state.currentId)
@@ -405,8 +522,12 @@ async function send() {
     return
   }
   clearInput()
-  await applyExecutor()
-  await sendMessage(content)
+  if (!mentionedAgents.length) await applyExecutor()
+  await sendMessage(content, {
+    agent: mentionedAgents.length === 1 ? mentionedAgents[0].name : '',
+    agents: mentionedAgents,
+    docs: mentionedDocs
+  })
 }
 
 function onKeydown(event) {
@@ -511,6 +632,22 @@ defineExpose({ fill })
       </div>
 
       <div class="composer-box">
+        <div v-if="mentionCount" class="mention-chips">
+          <span v-for="role in roleMentions" :key="'role-' + role.name" class="mention-chip role">
+            <Icon name="user" :size="11" />
+            <span class="truncate">{{ role.label }}</span>
+            <button type="button" :aria-label="'移除 ' + role.label" @click.stop="removeRole(role.name)">
+              <Icon name="close" :size="10" />
+            </button>
+          </span>
+          <span v-for="doc in docMentions" :key="'doc-' + doc.id" class="mention-chip doc">
+            <Icon name="book" :size="11" />
+            <span class="truncate">{{ doc.title }}</span>
+            <button type="button" :aria-label="'移除 ' + doc.title" @click.stop="removeDoc(doc.id)">
+              <Icon name="close" :size="10" />
+            </button>
+          </span>
+        </div>
         <textarea
           ref="textarea"
           v-model="text"
@@ -518,10 +655,19 @@ defineExpose({ fill })
           rows="1"
           :placeholder="isActive ? t('chat.midrunPlaceholder') : t('chat.placeholder')"
           @input="onInput"
+          @beforeinput="onBeforeInput"
           @keydown="onKeydown"
         />
         <div class="composer-toolbar">
           <div class="row" style="gap: 6px; min-width: 0">
+            <button type="button" class="tool-pill mention-pill" :title="t('chat.mentionRole', {}, '@ 角色')" @click="openPicker('role')">
+              <Icon name="user" :size="13" />
+              <span>{{ t('chat.mentionRole', {}, '@ 角色') }}</span>
+            </button>
+            <button type="button" class="tool-pill mention-pill" :title="t('chat.mentionDoc', {}, '# 文档')" @click="openPicker('doc')">
+              <Icon name="book" :size="13" />
+              <span>{{ t('chat.mentionDoc', {}, '# 文档') }}</span>
+            </button>
             <span class="exec-wrap">
               <button ref="execBtn" type="button" class="tool-pill exec-chip" :title="t('chat.execHint', {}, '选择执行者：默认角色 / 专家团')" @click="toggleExecutor">
                 <Icon :name="executorKind === 'smart' ? 'sparkles' : executorKind === 'team' ? 'network' : 'user'" :size="13" />
@@ -629,6 +775,16 @@ defineExpose({ fill })
     </div>
   </div>
   <DirPicker v-if="showDir" :initial="currentSession?.workspace || ''" @close="showDir = false" @select="chooseDir" />
+  <MentionPicker
+    v-if="pickerKind"
+    :kind="pickerKind"
+    :options="pickerOptions"
+    :selected="pickerSelected"
+    :loading="pickerLoading"
+    :bottom="pickerBottom"
+    @toggle="onMentionToggle"
+    @close="closeMention"
+  />
 
 </template>
 
@@ -693,6 +849,40 @@ defineExpose({ fill })
   cursor: pointer;
 }
 .team-append-hint button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.mention-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; }
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  height: 23px;
+  padding: 0 4px 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+.mention-chip.role { color: var(--brand); background: var(--brand-soft); border-color: var(--brand-line); }
+.mention-chip.doc { color: var(--ink-2, var(--ink)); }
+.mention-chip button {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: .6;
+  cursor: pointer;
+}
+.mention-chip button:hover { opacity: 1; background: color-mix(in srgb, currentColor 14%, transparent); }
+.mention-pill { color: var(--muted); }
+.mention-pill:hover { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .composer-box {
   position: relative;
   border: 1px solid color-mix(in srgb, var(--brand) 26%, var(--line-strong));

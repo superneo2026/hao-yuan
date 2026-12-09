@@ -310,6 +310,7 @@ function applyEvent(event) {
             id: msgId,
             role: 'user',
             content: payload.content || '',
+            meta: payload.meta || {},
             created_at: event.time
           })
         }
@@ -1071,9 +1072,20 @@ export async function createSession(payload = {}) {
   return session
 }
 
-export async function sendMessage(content) {
+function buildMentionMeta(agent, agents, docs) {
+  const meta = {}
+  if (agent) meta.agent = agent
+  if (agents.length) meta.agent_mentions = agents.map((item) => ({ name: item.name, label: item.label || item.name }))
+  if (docs.length) meta.doc_mentions = docs.map((item) => ({ id: item.id, title: item.title || '', base_name: item.base_name || '' }))
+  return meta
+}
+
+export async function sendMessage(content, options = {}) {
   const text = (content || '').trim()
   if (!text || state.busy.sending) return
+  const agent = (options.agent || '').trim()
+  const agents = Array.isArray(options.agents) ? options.agents : []
+  const docs = Array.isArray(options.docs) ? options.docs : []
   // A model/thinking switch is applied through a PATCH; wait for it so the very
   // next run uses the newly selected model instead of the previous one.
   await pendingSessionPatch
@@ -1085,7 +1097,7 @@ export async function sendMessage(content) {
   const firstQuestion = !session.first_question
   state.busy.sending = true
   try {
-    const result = await api.sendMessage(session.id, text, i18n.locale)
+    const result = await api.sendMessage(session.id, text, i18n.locale, { agent, agents, docs })
     if (firstQuestion) {
       if (state.session && !state.session.first_question) {
         state.session = { ...state.session, first_question: text }
@@ -1097,7 +1109,7 @@ export async function sendMessage(content) {
     }
     startSessionStream(session.id, streamAfterId)
     if (!state.messages.some((item) => item.id === result.msg_id)) {
-      state.messages.push({ id: result.msg_id, role: 'user', content: text, created_at: new Date().toISOString() })
+      state.messages.push({ id: result.msg_id, role: 'user', content: text, meta: result.meta || buildMentionMeta(agent, agents, docs), created_at: new Date().toISOString() })
     }
     if (!result.appended) {
       state.session = { ...state.session, status: 'queued' }

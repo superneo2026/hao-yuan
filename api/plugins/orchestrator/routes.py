@@ -21,6 +21,7 @@ class OrchestrationBody(BaseModel):
     origin_session_id: str = ""
     gate_mode: str = ""
     gate_allow: list[str] | None = None
+    doc_ids: list[str] | None = None
 
 
 class TaskBody(BaseModel):
@@ -65,6 +66,7 @@ async def create(body: OrchestrationBody):
             body.origin_session_id,
             body.gate_mode,
             body.gate_allow,
+            body.doc_ids,
         )
         return {"code": 200, "data": data}
     except Exception as exc:

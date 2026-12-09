@@ -412,6 +412,71 @@ def format_context(hits: list[dict[str, Any]]) -> str:
     return "\n\n".join(lines)
 
 
+DOC_CONTEXT_BUDGET = 24_000
+DOC_CONTEXT_MIN = 1_500
+DOC_CONTEXT_MAX_PER_DOC = 12_000
+
+
+async def load_docs_for_context(
+    doc_ids: list[str] | None, budget: int = DOC_CONTEXT_BUDGET
+) -> list[dict[str, Any]]:
+    """按文档 id 读取标题与正文，用于聊天中 # 显式引用（按预算截断）。"""
+    ids = [str(item).strip() for item in (doc_ids or []) if str(item).strip()]
+    if not ids:
+        return []
+    harness = await get_harness()
+    storage = harness.storage
+    await _ensure(storage)
+    placeholders = ",".join("?" for _ in ids)
+    async with storage.connect() as db:
+        async with db.execute(
+            "SELECT d.id, d.title, d.content, d.summary, d.tags, b.name AS base_name"
+            f" FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id WHERE d.id IN ({placeholders})",
+            ids,
+        ) as cursor:
+            rows = [dict(row) for row in await cursor.fetchall()]
+    by_id = {row["id"]: row for row in rows}
+    ordered = [by_id[item] for item in ids if item in by_id]
+    if not ordered:
+        return []
+    share = min(DOC_CONTEXT_MAX_PER_DOC, max(DOC_CONTEXT_MIN, int((budget or DOC_CONTEXT_BUDGET) / len(ordered))))
+    out = []
+    for row in ordered:
+        content = row.get("content") or ""
+        truncated = len(content) > share
+        if truncated:
+            content = content[:share].rstrip() + "\n…（内容过长，已截断）"
+        out.append(
+            {
+                "id": row["id"],
+                "title": row.get("title") or "未命名文档",
+                "base_name": row.get("base_name") or "",
+                "tags": _tags_list(row.get("tags") or ""),
+                "content": content,
+                "truncated": truncated,
+            }
+        )
+    return out
+
+
+def format_explicit_docs(docs: list[dict[str, Any]]) -> str:
+    if not docs:
+        return ""
+    lines = [
+        "# 用户显式引用的资料",
+        "请优先依据以下资料作答；引用时注明来源标题，资料不足时如实说明，不要编造资料中没有的内容。",
+    ]
+    for index, doc in enumerate(docs, 1):
+        meta = " / ".join(
+            part for part in [doc.get("base_name") or "", ",".join(doc.get("tags") or [])] if part
+        )
+        head = f"[{index}] 《{doc.get('title') or '未命名文档'}》"
+        if meta:
+            head += f"（{meta}）"
+        lines.append(head + "\n" + (doc.get("content") or ""))
+    return "\n\n".join(lines)
+
+
 def _extract_text(filename: str, data: bytes) -> tuple[str | None, str | None]:
     """把常见文档格式转成纯文本；缺少可选依赖时给出友好提示。"""
     low = (filename or "").lower()

@@ -1073,10 +1073,24 @@ class AgentRuntime:
         first = await self.storage.first_user_message(session_id)
         text = (first or {}).get("content") or ""
         last = await self.storage.list_messages(session_id)
+        last_user: dict[str, Any] = {}
         for row in reversed(last):
             if row["role"] == "user":
+                last_user = row
                 text = row["content"] or ""
                 break
+        try:
+            user_meta = json.loads((last_user or {}).get("meta") or "{}")
+        except (ValueError, TypeError):
+            user_meta = {}
+        if not isinstance(user_meta, dict):
+            user_meta = {}
+        run_agent_override = str(user_meta.get("agent") or "").strip()
+        doc_ids = [
+            str(item.get("id"))
+            for item in (user_meta.get("doc_mentions") or [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        ]
 
         try:
             session_meta = json.loads(session.get("meta") or "{}")
@@ -1093,7 +1107,7 @@ class AgentRuntime:
             requested = "dev"
         elif casual:
             requested = "general"
-        agent = self._choose_agent(session, requested, text)
+        agent = self._choose_agent(session, requested, text, run_agent_override)
         requested_provider = str(
             (session_meta or {}).get("requested_provider") or session.get("provider") or ""
         ).strip()
@@ -1179,6 +1193,7 @@ class AgentRuntime:
                 casual,
                 strict,
                 inspect,
+                doc_ids,
             )
             await self._ensure_task_summary(session_id, run_id, session, state)
         except asyncio.CancelledError:
@@ -1235,7 +1250,13 @@ class AgentRuntime:
             return "dev"
         return kind
 
-    def _choose_agent(self, session: dict[str, Any], kind: str, text: str):
+    def _choose_agent(self, session: dict[str, Any], kind: str, text: str, override: str = ""):
+        # 单条消息里的 @角色：本轮优先按该角色运行，不改变会话长期绑定。
+        override = str(override or "").strip()
+        if override:
+            agent = self.agents.get(override)
+            if agent is not None and agent.name == override:
+                return agent
         # 特权受限的构建会话（技能/插件）通过 meta.agent 固定专用 Agent，
         # 避免意图路由把它切换成拥有 shell / 网络能力的通用 Agent。
         try:
@@ -1377,6 +1398,7 @@ class AgentRuntime:
         casual: bool = False,
         strict: bool = False,
         inspect: bool = False,
+        doc_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         session_id = session["id"]
         workspace = session.get("workspace") or ""
@@ -1475,6 +1497,16 @@ class AgentRuntime:
                 hits = await knowledge.retrieve(user_text, base_ids or None, top_k=4)
                 if hits:
                     messages.insert(1, {"role": "system", "content": knowledge.format_context(hits)})
+        except Exception:
+            pass
+        try:
+            if doc_ids:
+                from extensions import knowledge
+
+                explicit = await knowledge.load_docs_for_context(doc_ids)
+                if explicit:
+                    # 显式 # 引用优先于通用关键词检索，放在系统提示之后。
+                    messages.insert(1, {"role": "system", "content": knowledge.format_explicit_docs(explicit)})
         except Exception:
             pass
         if self.manager and self.manager.consume_interrupt(session_id):

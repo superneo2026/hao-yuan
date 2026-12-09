@@ -30,6 +30,12 @@ function parseJson(text, fallback) {
   }
 }
 
+function normalizeMeta(raw) {
+  if (!raw) return {}
+  if (typeof raw === 'object') return raw
+  return parseJson(raw, {})
+}
+
 function parseToolResult(content) {
   const parsed = parseJson(content, null)
   if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
@@ -76,7 +82,7 @@ const groups = computed(() => {
     }
     if (message.role === 'user') {
       turn = null
-      out.push({ kind: 'user', id: message.id, content: message.content, created_at: message.created_at })
+      out.push({ kind: 'user', id: message.id, content: message.content, meta: normalizeMeta(message.meta), created_at: message.created_at })
       continue
     }
     if (message.role === 'assistant') {
@@ -425,6 +431,14 @@ function timeLabel(value) {
                 <span v-if="timeLabel(group.created_at)" class="log-time">{{ timeLabel(group.created_at) }}</span>
               </div>
               <div class="user-text">{{ group.content }}</div>
+              <div v-if="group.meta?.agent_mentions?.length || group.meta?.doc_mentions?.length" class="user-mentions">
+                <span v-for="agent in group.meta.agent_mentions || []" :key="'a-' + agent.name" class="user-mention role">
+                  <Icon name="user" :size="10" />{{ agent.label || agent.name }}
+                </span>
+                <span v-for="doc in group.meta.doc_mentions || []" :key="'d-' + doc.id" class="user-mention doc">
+                  <Icon name="book" :size="10" />{{ doc.title || doc.id }}
+                </span>
+              </div>
               <div class="user-foot">
                 <button class="ghost-icon" :title="t('common.copy')" @click="copy(group.content, group.id)">
                   <Icon :name="copiedKey === group.id ? 'check' : 'copy'" :size="12" />
@@ -617,6 +631,9 @@ function timeLabel(value) {
   box-shadow: 0 12px 28px var(--user-glow), inset 0 1px 0 rgba(255, 255, 255, .18);
   text-shadow: 0 1px 1px rgba(0, 0, 0, .12);
 }
+.user-mentions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; max-width: min(72%, 580px); }
+.user-mention { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 10.5px; font-weight: 550; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
+.user-mention.role { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .assistant-block {
   position: relative;
   padding: 14px 16px 14px 18px;

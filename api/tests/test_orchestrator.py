@@ -172,6 +172,38 @@ def test_plan_agents_model_can_choose_single_for_smalltalk():
     assert result["reason"] == "greeting"
 
 
+def test_plan_agents_single_from_mentions_returns_chosen_role():
+    payload = {"mode": "single", "reason": "one role is enough", "role": "general"}
+    result = asyncio.run(
+        orchestrator.plan_agents(
+            _PlanHarness(json.dumps(payload)),
+            "Summarise this",
+            "mock",
+            "mock-deterministic",
+            ["coding", "general"],
+            "coding",
+        )
+    )
+    assert result["mode"] == "single"
+    assert result["role"] == "general"
+
+
+def test_plan_agents_single_maps_unknown_role_to_roster():
+    payload = {"mode": "single", "reason": "fallback"}
+    result = asyncio.run(
+        orchestrator.plan_agents(
+            _PlanHarness(json.dumps(payload)),
+            "Summarise this",
+            "mock",
+            "mock-deterministic",
+            ["coding", "general"],
+            "coding",
+        )
+    )
+    assert result["mode"] == "single"
+    assert result["role"] in ("coding", "general")
+
+
 def test_plan_agents_multi_with_one_task_collapses_to_single():
     payload = {
         "mode": "multi",
