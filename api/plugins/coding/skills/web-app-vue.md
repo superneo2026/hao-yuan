@@ -4,7 +4,7 @@ title: Vue3 + FastAPI Full-Stack Site Delivery
 description: Build a premium, deployable Vue3 (Vite) site with an optional FastAPI backend, correctly hosted under an arbitrary sub-path, and verify it end-to-end before finishing.
 kinds: dev
 triggers: vue3,vue,vite,前端,前端开发,单页应用,spa,官网,主站,文档站,站点,页面,落地页,fastapi,全栈,部署,响应式,设计系统,构建,build
-version: 1.0.0
+version: 1.3.0
 ---
 
 ## When this applies
@@ -86,6 +86,37 @@ Then confirm, with evidence:
 2. Screenshots at **1440x900** and **430x900** via `web_screenshot` (use the built page); layout is not broken.
 3. No console errors / no horizontal overflow.
 4. If FastAPI is used: `/api/health` returns 200.
+
+## Visual composition — "designed", not merely "clean" (apply ALL)
+These are the concrete gaps that separate a premium hero from a flat one. A model that only follows the design-system section still tends to produce a flat card + empty space; forbid that.
+
+1. **Layered hero (depth, not one flat mockup).** Put a main product mockup (terminal/dashboard) and **2–3 floating cards that overlap its edges**. Each floating card MUST have: a rounded **icon tile** (tinted bg, 20–40px, consistent stroke icon), a **bold 1-line title**, and ONE muted caption. Do NOT use thin text-only pills for these.
+   - e.g. 「三端实时同步 / 桌面·Web·终端」「私有化部署 / 数据不出内网」「多模型路由 / 自动选择最优」.
+2. **Fill the first viewport — no dead space.** The hero must end with a **value band** (metrics row OR a supported-model/tool logo wall such as Claude·GPT·DeepSeek·Gemini·Qwen·GLM·Llama·Kimi, or a trust strip). Never let the hero bottom be a large empty block.
+3. **Strong metric typography.** Stat numbers are large (`clamp(2rem, 4vw, 3rem)`), accent-colored or gradient, weight 800; the caption below is ONE short line (≤ 6 汉字), muted, no wrapping to two lines. Keep 3–4 metrics evenly spaced.
+4. **ONE primary CTA per area.** Header: a single primary (gradient/solid) button — do not put two equal-weight buttons in the header. Hero: one primary + one ghost. Put a small icon (arrow/download) inside the primary.
+5. **Accent cohesion.** Use ONE accent gradient (≤ 2 hues) across: logo mark, primary CTA, the key H1 word, active nav, stat numbers, icon tiles. If an element is "important", it wears the accent; everything else is neutral.
+6. **Two-tone H1.** Neutral first line + accent/gradient second line (or accent span). `font-size: clamp(2.4rem, 6vw, 4.6rem)`, `line-height:1.05`, `letter-spacing:-0.02em`, weight 800.
+7. **Surface depth.** Panels = rgba surface + 1px border + soft shadow + inner top highlight; background = base + radial spotlight/vignette + very subtle grid/dot texture. Avoid flat pure #000 panels.
+8. **Micro-details.** status chips with a dot, hairline dividers, icon tiles, 8px spacing scale, section padding 96–128px desktop / 56–72px mobile. No internal vertical gaps > 120px.
+
+**Anti-patterns (auto-fail the visual review):** a single flat mockup with no floating cards; hero ending in empty space; two equal primary buttons in the header; text-only floating pills instead of icon cards; wrapped multi-line stat captions; accent used on only one element.
+
+## Robustness: content must be visible without JS (no scroll-gated reveal)
+A page that is blank in the middle because an animation never fired is a **FAILED delivery**. Hard rules:
+
+- **Forbid visibility gating.** Never put `opacity: 0` (or `visibility:hidden`) on sections/cards as a resting or "pre-reveal" state. Never add a `.reveal-ready` / `.is-visible` / `.is-in` gate that hides content until JS or scroll. This is the #1 cause of an empty page.
+- **Allowed motion = transform only, always visible.** Content must be visible at first paint with NO JavaScript. Decorative motion may use a CSS animation that keeps opacity at 1:
+  ```css
+  .card { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    .card { animation: rise .5s ease both; }
+    @keyframes rise { from { transform: translateY(10px); } to { transform: none; } }
+  }
+  ```
+  Do NOT use IntersectionObserver to control visibility. If you want scroll-linked motion, use `animation-timeline: view()` as pure enhancement; content stays visible without it.
+- **Brand lockup (CJK + Latin):** stacked「中文 / Latin」must use `line-height: 1.2–1.3` and a 2–4px gap, letter-spacing ≤ 0.16em; the two lines must never overlap. A single baseline-aligned line is also fine. Verify at 100% and 125% zoom.
+- **Verify with a full-page screenshot** (height ≥ 5000) taken right after load: every section must be visible, with no long empty band between hero and footer. If you cannot run a browser, at minimum confirm the built CSS contains no `opacity: 0` rule on content containers.
 
 ## Definition of done
 A reviewer can open the public sub-path URL and see a polished, responsive, accessible site whose CSS/JS all return 200, with consistent branding across pages, and (if present) a working `/api/health`. Anything less is not delivered.

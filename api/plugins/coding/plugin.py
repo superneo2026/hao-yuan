@@ -31,7 +31,7 @@ def register(ctx) -> None:
                 "client route 200 (SPA fallback), a missing asset 404, `/api/health` 200, and one valid plus one "
                 "invalid POST. When a site is served under a sub-path, set the bundler base to a relative path "
                 "('./') or that exact sub-path so /assets never 404s; verify the built index and one hashed asset "
-                "over HTTP at the real sub-path, not only at the domain root. If the server fails to import or start (for example a missing dependency such as "
+                "over HTTP at the real sub-path, not only at the domain root. For landing/site heroes, apply the visual-composition skill: a layered hero (product mockup + 2-3 floating icon cards), a value band that fills the first viewport (metrics or supported-models logo wall), one accent gradient across logo/CTA/key word/stats, and exactly one primary CTA per area; never end the hero in empty space. If the server fails to import or start (for example a missing dependency such as "
                 "email-validator), install or fix it before finishing. Ship robots.txt and sitemap.xml in the "
                 "built output, remove server logs and scratch files, and never invent competitor benchmark "
                 "numbers — cite only measured or sourced values."
