@@ -74,7 +74,6 @@ export const state = reactive({
   mobileNavOpen: false,
   ideFocus: false,
   homeRequested: false,
-  notesOpen: false,
   paletteOpen: false,
   newTaskOpen: false,
   newTaskKind: '',
@@ -194,13 +193,6 @@ export function openPalette() {
 }
 export function closePalette() {
   state.paletteOpen = false
-}
-
-export function closeNotes() {
-  state.notesOpen = false
-}
-export function toggleNotes() {
-  state.notesOpen = !state.notesOpen
 }
 
 export function toggleCapabilityNav() {

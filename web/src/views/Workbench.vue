@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { closeSessionTab, closeSessionTabs, loadActivity, loadSessionTeams, reorderSessionTabs, renameSession, selectSession, startNewTask, state, toggleNotes } from '../stores/app'
+import { closeSessionTab, closeSessionTabs, loadActivity, loadSessionTeams, reorderSessionTabs, renameSession, selectSession, startNewTask, state } from '../stores/app'
 import { kindLabel, sessionTitle, t } from '../i18n'
 import { agentClass } from '../utils/agent'
 import AccountMenu from '../components/AccountMenu.vue'
@@ -309,7 +309,6 @@ function goConsole() {
         <PwaInstallButton />
         <LanguageSelect />
         <button class="btn sm" :title="t('nav.newTask')" @click="openNew"><Icon name="plus" :size="14" /><span class="hide-sm">{{ t('nav.newTask') }}</span></button>
-        <button class="icon-btn" :class="{ active: state.notesOpen }" :title="`${t('notes.button')} (Ctrl/⌘ + Alt + N)`" @click="toggleNotes"><Icon name="document" :size="17" /></button>
         <button class="icon-btn" :class="{ active: termOpen }" :title="`${t('terminal.title')} (Ctrl + \`)`" @click="toggleTerminal"><Icon name="terminal" :size="17" /></button>
         <button class="icon-btn" :class="{ active: rightOpen }" :title="t('session.planTitle')" @click="toggleRight">
           <Icon name="layers" :size="17" />

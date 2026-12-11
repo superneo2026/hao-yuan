@@ -214,14 +214,14 @@ def test_marketplace_hides_retired_builder_plugin(client, monkeypatch):
     async def fake_resolve(center):
         return center, [
             {"name": "builder", "title": "AI Builder", "version": "1.0.0"},
-            {"name": "notes", "title": "Notes", "version": "1.0.0"},
+            {"name": "coding", "title": "Coding Agent", "version": "1.0.0"},
         ]
 
     monkeypatch.setattr("extensions.marketplace._resolve_catalog", fake_resolve)
     body = client.get("/api/marketplace/plugins").json()
     names = [item["name"] for item in body["data"]["plugins"]]
     assert "builder" not in names
-    assert "notes" in names
+    assert "coding" in names
 
     rejected = client.post("/api/marketplace/install", json={"name": "builder"}).json()
     assert rejected["code"] == 400

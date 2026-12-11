@@ -14,7 +14,6 @@ import {
   state,
   toast,
   toggleCapabilityNav,
-  toggleNotes,
   toggleOpsNav,
   toggleSidebar
 } from './stores/app'
@@ -26,7 +25,6 @@ import CommandPalette from './components/CommandPalette.vue'
 import Icon from './components/Icon.vue'
 import Modal from './components/Modal.vue'
 import NewTaskModal from './components/NewTaskModal.vue'
-import NotesDrawer from './components/NotesDrawer.vue'
 import PullToRefresh from './components/PullToRefresh.vue'
 import SessionList from './components/SessionList.vue'
 import SupervisorDock from './components/SupervisorDock.vue'
@@ -183,9 +181,6 @@ function onGlobalKey(event) {
   if (meta && event.key.toLowerCase() === 'k') {
     event.preventDefault()
     openPalette()
-  } else if (meta && event.altKey && event.key.toLowerCase() === 'n') {
-    event.preventDefault()
-    toggleNotes()
   } else if (meta && event.key.toLowerCase() === 'n') {
     event.preventDefault()
     newTask()
@@ -341,7 +336,6 @@ onBeforeUnmount(() => {
   <CommandPalette v-if="!isMobileRoute" />
   <PullToRefresh />
   <ToastStack />
-  <NotesDrawer v-if="!isMobileRoute && !authBlocked && !state.authSetupOpen" />
   <NewTaskModal v-if="state.newTaskOpen && !isMobileRoute" @close="state.newTaskOpen = false" />
   <Modal v-if="clearConfirmOpen" :title="t('nav.clearHistory')" width="440px" @close="clearConfirmOpen = false">
     <p class="clear-history-desc">

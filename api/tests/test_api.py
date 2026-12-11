@@ -271,7 +271,7 @@ def test_settings_and_usage(client):
 
 def test_plugin_toggle_persists(client):
     plugins = client.get("/api/plugins").json()["data"]
-    name = "embodied" if any(item["name"] == "embodied" for item in plugins) else "notes"
+    name = "embodied" if any(item["name"] == "embodied" for item in plugins) else "coding"
     result = client.post(f"/api/plugins/{name}/toggle", json={"enabled": True}).json()["data"]
     assert result["enabled"] is True
     assert result["restart_required"] is False
