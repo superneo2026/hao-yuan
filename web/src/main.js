@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
 import { initPwa } from './pwa'
+import { tipDirective } from './utils/tooltip'
 import './styles/theme.css'
 
 initPwa()
@@ -22,4 +23,4 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   })
 }
 
-createApp(App).use(router).mount('#app')
+createApp(App).use(router).directive('tip', tipDirective).mount('#app')

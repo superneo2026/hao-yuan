@@ -232,6 +232,30 @@ const modelValue = computed(() => {
   return exists ? `${session.provider}|${session.model}` : ''
 })
 const status = computed(() => currentSession.value?.status || 'idle')
+const selectedModel = computed(
+  () => models.value.find((option) => `${option.provider}|${option.model}` === modelValue.value) || models.value[0]
+)
+const currentModelLabel = computed(() => selectedModel.value?.label || t('session.model'))
+const thinkingLabel = computed(() => {
+  const value = currentSession.value?.thinking || ''
+  const map = {
+    '': t('chat.autoEffort'),
+    off: t('chat.noThinking'),
+    low: t('chat.low'),
+    high: t('chat.high')
+  }
+  return map[value] ?? value ?? t('session.effort')
+})
+const gateLabel = computed(() => {
+  const value = currentSession.value?.gate_mode || ''
+  const map = {
+    '': t('chat.globalGate'),
+    ask: t('chat.ask'),
+    allow_list: t('chat.allowList', {}, '始终放行同类权限'),
+    allow_all: t('chat.allowAll')
+  }
+  return map[value] ?? value ?? t('settings.gate')
+})
 
 watch(
   () => state.currentId,
@@ -659,17 +683,17 @@ defineExpose({ fill })
           @keydown="onKeydown"
         />
         <div class="composer-toolbar">
-          <div class="row" style="gap: 6px; min-width: 0">
-            <button type="button" class="tool-pill mention-pill" :title="t('chat.mentionRole', {}, '@ 角色')" @click="openPicker('role')">
+          <div class="row" style="gap: 5px; min-width: 0">
+            <button type="button" class="tool-pill mention-pill" v-tip="t('chat.mentionRole', {}, '@ 角色')" :aria-label="t('chat.mentionRole', {}, '@ 角色')" @click="openPicker('role')">
               <Icon name="user" :size="13" />
               <span>{{ t('chat.mentionRole', {}, '@ 角色') }}</span>
             </button>
-            <button type="button" class="tool-pill mention-pill" :title="t('chat.mentionDoc', {}, '# 文档')" @click="openPicker('doc')">
+            <button type="button" class="tool-pill mention-pill" v-tip="t('chat.mentionDoc', {}, '# 文档')" :aria-label="t('chat.mentionDoc', {}, '# 文档')" @click="openPicker('doc')">
               <Icon name="book" :size="13" />
               <span>{{ t('chat.mentionDoc', {}, '# 文档') }}</span>
             </button>
             <span class="exec-wrap">
-              <button ref="execBtn" type="button" class="tool-pill exec-chip" :title="t('chat.execHint', {}, '选择执行者：默认角色 / 专家团')" @click="toggleExecutor">
+              <button ref="execBtn" type="button" class="tool-pill exec-chip" v-tip="executorLabel" @click="toggleExecutor">
                 <Icon :name="executorKind === 'smart' ? 'sparkles' : executorKind === 'team' ? 'network' : 'user'" :size="13" />
                 <span class="truncate" style="max-width: 170px">{{ executorLabel }}</span>
                 <Icon name="chevron-down" :size="11" />
@@ -722,30 +746,30 @@ defineExpose({ fill })
                 </div>
               </template>
             </span>
-            <button type="button" class="kb-switch" :class="{ on: kbOn }" role="switch" :aria-checked="kbOn" :aria-label="t('chat.kbLabel', {}, '知识库')" :title="kbOn ? t('chat.kbOnHint', {}, '知识库检索已开启，AI 会检索资料作答；点击关闭') : t('chat.kbOffHint', {}, '知识库检索已关闭，点击开启')" @click="toggleKb">
+            <button type="button" class="kb-switch" :class="{ on: kbOn }" role="switch" :aria-checked="kbOn" :aria-label="t('chat.kbLabel', {}, '知识库')" v-tip="kbOn ? t('chat.kbOnHint', {}, '知识库检索已开启，AI 会检索资料作答；点击关闭') : t('chat.kbOffHint', {}, '知识库检索已关闭，点击开启')" @click="toggleKb">
               <Icon name="database" :size="13" class="kb-ico" />
               <span class="kb-label">{{ t('chat.kbLabel', {}, '知识库') }}</span>
               <span class="kb-track"><span class="kb-knob"></span></span>
             </button>
-            <button class="tool-pill" :title="currentSession?.workspace || t('chat.noWorkspace')" @click="showDir = true">
+            <button class="tool-pill workspace-pill" v-tip="currentSession?.workspace || t('chat.noWorkspace')" :aria-label="t('chat.noWorkspace', {}, '工作区')" @click="showDir = true">
               <Icon name="folder" :size="13" />
               <span class="truncate" style="max-width: 190px">
                 {{ currentSession?.workspace ? currentSession.workspace.split(/[\\/]/).pop() : t('chat.noWorkspace') }}
               </span>
               <Icon name="chevron-down" :size="11" />
             </button>
-            <select class="mini-select" :value="modelValue" :title="t('session.model')" @change="onModelChange">
+            <select class="mini-select" :value="modelValue" v-tip="currentModelLabel" :aria-label="t('session.model')" @change="onModelChange">
               <option v-for="option in models" :key="`${option.provider}|${option.model}`" :value="`${option.provider}|${option.model}`">
                 {{ option.label }}
               </option>
             </select>
-            <select class="mini-select" :value="currentSession?.thinking || ''" :title="t('session.effort')" @change="onThinkingChange">
+            <select class="mini-select" :value="currentSession?.thinking || ''" v-tip="thinkingLabel" :aria-label="t('session.effort')" @change="onThinkingChange">
               <option value="">{{ t('chat.autoEffort') }}</option>
               <option value="off">{{ t('chat.noThinking') }}</option>
               <option value="low">{{ t('chat.low') }}</option>
               <option value="high">{{ t('chat.high') }}</option>
             </select>
-            <select class="mini-select" :value="currentSession?.gate_mode || ''" :title="t('settings.gate')" @change="onGateChange">
+            <select class="mini-select" :value="currentSession?.gate_mode || ''" v-tip="gateLabel" :aria-label="t('settings.gate')" @change="onGateChange">
               <option value="">{{ t('chat.globalGate') }}</option>
               <option value="ask">{{ t('chat.ask') }}</option>
               <option value="allow_list">{{ t('chat.allowList', {}, '始终放行同类权限') }}</option>
@@ -916,12 +940,26 @@ defineExpose({ fill })
 .composer-input { width: 100%; border: none; background: transparent; outline: none; resize: none; padding: 14px 15px 8px; min-height: 44px; max-height: 220px; color: var(--ink); font-size: 14px; line-height: 1.55; }
 .composer-input::placeholder { color: var(--faint); }
 .composer-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; padding: 7px 9px 9px; }
-.composer-toolbar > .row:first-child { flex: 1 1 0; min-width: 0; flex-wrap: wrap; row-gap: 6px; }
+.composer-toolbar > .row:first-child {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.composer-toolbar > .row:first-child::-webkit-scrollbar { display: none; }
 .composer-toolbar > .row:last-child { flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; }
-.tool-pill, .mini-select { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11.5px; white-space: nowrap; flex: 0 0 auto; }
+.tool-pill, .mini-select { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11px; white-space: nowrap; flex: 0 0 auto; min-width: 0; }
+.tool-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tool-pill:hover, .mini-select:hover { color: var(--ink); border-color: var(--line-strong); }
 .tool-pill.team-selected { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
-.exec-wrap { position: relative; display: inline-flex; flex: 0 0 auto; }
+.exec-wrap { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 76px; max-width: 220px; }
+.exec-wrap > .tool-pill { max-width: 100%; }
+.exec-chip .truncate { min-width: 0; }
+.workspace-pill { max-width: 230px; flex: 0 1 auto; }
+.composer-toolbar select.mini-select:nth-of-type(1) { flex: 0 1 auto; }
 .exec-backdrop { position: fixed; inset: 0; z-index: 55; }
 .exec-menu { position: fixed; z-index: 60; width: 260px; max-width: 92vw; max-height: min(70vh, 460px); overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-soft, 0 8px 28px rgba(0,0,0,.3)); padding: 6px; }
 .exec-opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 9px 11px; border: none; border-radius: 9px; background: transparent; color: var(--ink-2); font-size: 13px; cursor: pointer; transition: .15s; white-space: nowrap; overflow: hidden; }
@@ -941,7 +979,7 @@ defineExpose({ fill })
 .exec-div { height: 1px; background: var(--line); margin: 4px 2px; }
 .exec-ai { color: var(--brand); }
 .exec-ai:hover { background: var(--brand-soft); color: var(--brand); }
-.kb-switch { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); cursor: pointer; transition: .18s var(--ease); white-space: nowrap; flex: 0 0 auto; }
+.kb-switch { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11px; cursor: pointer; transition: .18s var(--ease); white-space: nowrap; flex: 0 0 auto; }
 .kb-switch:hover { border-color: var(--line-strong); color: var(--ink); }
 .kb-switch .kb-ico { color: var(--muted); transition: color .18s var(--ease); }
 .kb-switch .kb-label { font-weight: 550; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
@@ -968,6 +1006,10 @@ defineExpose({ fill })
 .foot-note, .foot-skills { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .foot-skills { display: inline-flex; align-items: center; gap: 5px; }
 .token-count { font-family: var(--font-mono); white-space: nowrap; }
+@media (max-width: 1180px) {
+  .mention-pill > span, .kb-switch .kb-label { display: none; }
+  .kb-switch { padding: 0 7px; gap: 5px; }
+}
 @media (max-width: 720px) {
   .composer-wrap { padding: 0 12px 12px; }
   .composer-foot { display: none; }

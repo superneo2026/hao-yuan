@@ -50,10 +50,11 @@ const modelValue = computed(() => {
   return exists ? `${session.provider}|${session.model}` : ''
 })
 const modelLabel = computed(() => {
-  if (autoSelected.value) return autoModelLabel.value
+  if (autoSelected.value) return autoModelName.value || autoModelLabel.value
   const session = currentSession.value || {}
   return session.model || t('session.model')
 })
+const modelTip = computed(() => (autoSelected.value ? autoModelLabel.value : modelLabel.value))
 const workspaceLabel = computed(() => {
   const workspace = currentSession.value?.workspace || ''
   return workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() || workspace : t('chat.noWorkspace')
@@ -349,25 +350,25 @@ async function chooseDir(path) {
         @keydown="onKeydown"
       />
       <div class="m-toolbar">
-        <button type="button" class="m-chip" :title="t('chat.mentionRole', {}, '@ 角色')" @click="openPicker('role')">
-          <Icon name="user" :size="13" />
-          <span>{{ t('chat.mentionRole', {}, '@ 角色') }}</span>
-        </button>
-        <button type="button" class="m-chip" :title="t('chat.mentionDoc', {}, '# 文档')" @click="openPicker('doc')">
-          <Icon name="book" :size="13" />
-          <span>{{ t('chat.mentionDoc', {}, '# 文档') }}</span>
-        </button>
-        <button type="button" class="m-chip" :title="currentSession?.workspace || t('chat.noWorkspace')" @click="showDir = true">
-          <Icon name="folder" :size="13" />
-          <span class="truncate">{{ workspaceLabel }}</span>
-          <Icon name="chevron-down" :size="10" />
-        </button>
-        <button type="button" class="m-chip" :title="t('session.model')" @click="settingsOpen = true">
-          <Icon name="cpu" :size="13" />
-          <span class="truncate">{{ modelLabel }}</span>
-        </button>
-        <span class="spacer" />
-        <span class="m-ctx mono">{{ (tokenCount / 1000).toFixed(1) }}k</span>
+        <div class="m-toolbar-scroll">
+          <button type="button" class="m-chip m-chip-mention" :aria-label="t('chat.mentionRole', {}, '@ 角色')" @click="openPicker('role')">
+            <Icon name="user" :size="13" />
+            <span>{{ t('chat.mentionRole', {}, '@ 角色') }}</span>
+          </button>
+          <button type="button" class="m-chip m-chip-mention" :aria-label="t('chat.mentionDoc', {}, '# 文档')" @click="openPicker('doc')">
+            <Icon name="book" :size="13" />
+            <span>{{ t('chat.mentionDoc', {}, '# 文档') }}</span>
+          </button>
+          <button type="button" class="m-chip" v-tip="currentSession?.workspace || t('chat.noWorkspace')" :aria-label="workspaceLabel" @click="showDir = true">
+            <Icon name="folder" :size="13" />
+            <span class="truncate">{{ workspaceLabel }}</span>
+            <Icon name="chevron-down" :size="10" />
+          </button>
+          <button type="button" class="m-chip" v-tip="modelTip" :aria-label="modelTip" @click="settingsOpen = true">
+            <Icon name="cpu" :size="13" />
+            <span class="truncate">{{ modelLabel }}</span>
+          </button>
+        </div>
         <button
           type="button"
           class="m-send"
@@ -412,6 +413,7 @@ async function chooseDir(path) {
           <span class="truncate mono">{{ currentSession?.workspace || t('chat.noWorkspace') }}</span>
           <Icon name="chevron-right" :size="14" />
         </button>
+        <span class="m-settings-meta mono">{{ t('chat.ctx', { n: (tokenCount / 1000).toFixed(1) }) }}</span>
       </div>
     </BottomSheet>
 
@@ -468,11 +470,26 @@ async function chooseDir(path) {
 .m-mention-chip button:active { opacity: 1; background: color-mix(in srgb, currentColor 14%, transparent); }
 .m-input { display: block; width: 100%; min-height: 46px; max-height: 160px; padding: 12px 15px 4px; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink); font-size: 16px; line-height: 1.5; }
 .m-input::placeholder { color: var(--faint); font-size: 14px; }
-.m-toolbar { display: flex; align-items: center; gap: 5px; padding: 5px 8px 8px; min-width: 0; }
-.m-chip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 38%; height: 30px; padding: 0 9px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface-2) 80%, transparent); color: var(--muted); font-size: 10.5px; }
+.m-toolbar { display: flex; align-items: center; gap: 4px; padding: 5px 8px 8px; min-width: 0; }
+.m-toolbar-scroll {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+.m-toolbar-scroll::-webkit-scrollbar { display: none; }
+.m-chip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: none; height: 32px; padding: 0 7px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface-2) 80%, transparent); color: var(--muted); font-size: 11px; flex: 0 0 auto; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .m-chip:active { background: var(--agent-soft, var(--brand-soft)); border-color: var(--agent-line, var(--brand-line)); color: var(--agent, var(--brand)); }
-.m-chip span { min-width: 0; }
-.m-ctx { font-size: 9px; color: var(--faint); padding: 0 2px; }
+.m-chip span { min-width: 0; white-space: nowrap; }
+.m-chip .truncate { max-width: 64vw; }
+.m-chip.m-chip-mention > svg { display: none; }
 .m-send { position: relative; width: 40px; height: 40px; flex: 0 0 40px; display: grid; place-items: center; border: 0; border-radius: 14px; background: linear-gradient(135deg, var(--agent, var(--brand)), var(--agent-2, var(--brand-2))); color: #fff; box-shadow: 0 10px 24px color-mix(in srgb, var(--agent, var(--brand)) 36%, transparent), inset 0 1px 0 rgba(255,255,255,.28); overflow: hidden; }
 .m-send::before { content: ""; position: absolute; inset: 0; background: linear-gradient(115deg, transparent 28%, rgba(255,255,255,.28) 48%, transparent 68%); transform: translateX(-120%); transition: transform .5s var(--ease); }
 .m-send:not(:disabled):hover::before { transform: translateX(120%); }
@@ -486,4 +503,8 @@ async function chooseDir(path) {
 .m-workspace-row svg:first-child { color: var(--warn); }
 .m-workspace-row span { flex: 1; min-width: 0; font-size: 11.5px; }
 .m-workspace-row svg:last-child { color: var(--faint); }
+.m-settings-meta { margin-top: 6px; color: var(--faint); font-size: 10px; text-align: right; }
+@media (max-width: 400px) {
+  .m-chip > svg { display: none; }
+}
 </style>

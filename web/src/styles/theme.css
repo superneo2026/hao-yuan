@@ -490,3 +490,25 @@ body {
 .markdown.is-streaming > :last-child { min-height: 1em; }
 .markdown.is-streaming p:last-child,
 .markdown.is-streaming li:last-child { padding-right: 2px; }
+
+.hy-tip {
+  position: fixed;
+  z-index: 200;
+  max-width: min(340px, calc(100vw - 20px));
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 92%, transparent);
+  color: var(--surface);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-weight: 500;
+  letter-spacing: .01em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity .12s var(--ease), transform .12s var(--ease);
+}
+.hy-tip.show { opacity: 1; transform: translateY(0); }
