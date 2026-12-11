@@ -26,10 +26,13 @@
     "start.sh",
     "stop.sh",
     "update.sh",
+    "restart.sh",
     "start.bat",
     "stop.bat",
     "update.bat",
+    "restart.bat",
     "dev.bat",
+    "deploy/",
     "README.md",
     "AGENTS.md"
   ],
