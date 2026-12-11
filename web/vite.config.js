@@ -29,6 +29,7 @@ const env = process.env
 const apiPort = Number(env.HAOYUAN_API_PORT || readRuntime().api_port) || 8030
 const webPort = Number(env.HAOYUAN_WEB_PORT || readRuntime().web_port_config) || 8130
 const apiTarget = `http://127.0.0.1:${apiPort}`
+const noOpen = ["1", "true", "yes", "on"].includes(String(env.HAOYUAN_NO_OPEN || "").toLowerCase())
 
 const runtimePortWriter = {
   name: 'haoyuan-runtime-port',
@@ -65,6 +66,10 @@ export default defineConfig({
   server: {
     port: webPort,
     strictPort: false,
+    // Open the browser on the actual (possibly auto-incremented) port so
+    // `dev.bat` / `npm run dev` lands on the product page automatically.
+    // Set HAOYUAN_NO_OPEN=1 to disable (e.g. headless/CI).
+    open: !noOpen,
     proxy: {
       '/api': { target: apiTarget, changeOrigin: true },
       '/docs': { target: apiTarget, changeOrigin: true },
