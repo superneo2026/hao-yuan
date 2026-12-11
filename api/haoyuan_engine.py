@@ -1535,7 +1535,7 @@ def cmd_update(args: argparse.Namespace) -> int:
     from core import updater
 
     data_dir = _resolve_data_dir(args)
-    result = updater.check_update()
+    result = updater.check_update(data_dir=data_dir)
     available = bool(result.get("available"))
     current = result.get("current") or {}
     latest = result.get("latest") or {}

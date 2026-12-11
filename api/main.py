@@ -13,12 +13,14 @@ from configs.configs import (
     APP_VERSION,
     CORS_ORIGIN_REGEX,
     CORS_ORIGINS,
+    DATA_DIR,
     SERVER_HOST,
     SERVER_PORT,
     WEB_DIST_DIR,
 )
 from configs.runtime import resolve_free_port, update_runtime
 from configs.secrets import ensure_config_file
+from core import updater
 from core.harness import harness_instance, init_harness
 from core.plugin_middleware import PluginMiddlewareDispatcher
 from core.telemetry import telemetry
@@ -29,6 +31,9 @@ from extensions.ws import ws_endpoint
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Reaching this point means the server booted from the current on-disk code,
+    # so any pending "code applied, restart needed" marker is now satisfied.
+    updater.clear_applied(DATA_DIR)
     # 首次启动即生成 ~/.config/haoyuan/config.json，方便用户直接编辑模型配置。
     ensure_config_file()
     harness = await init_harness()

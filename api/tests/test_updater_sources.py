@@ -69,3 +69,26 @@ def test_fetch_ref_reports_when_both_sources_fail(monkeypatch, tmp_path):
     ref, result = updater._fetch_ref(tmp_path)
     assert ref == ""
     assert result["ok"] is False
+
+
+def test_is_update_running_clears_stale_marker(tmp_path):
+    updater._write_state(tmp_path, {"status": "running", "progress": 45, "message": "安装前端依赖"})
+
+    assert updater.is_update_running(tmp_path) is False
+
+    state = updater.read_state(tmp_path)
+    assert state["status"] == "idle"
+    assert state["progress"] == 0
+    assert state["restarting"] is False
+
+
+def test_is_update_running_reports_locked_worker(tmp_path):
+    updater._write_state(tmp_path, {"status": "running", "progress": 45})
+
+    assert updater.UPDATE_LOCK.acquire(blocking=False) is True
+    try:
+        assert updater.is_update_running(tmp_path) is True
+        assert updater.read_state(tmp_path)["status"] == "running"
+    finally:
+        updater.UPDATE_LOCK.release()
+

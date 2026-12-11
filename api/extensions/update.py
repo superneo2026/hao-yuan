@@ -29,7 +29,7 @@ def _start_worker() -> None:
 
 @router.get("/update/check")
 async def check_update(force: bool = False):
-    result = await asyncio.to_thread(updater.check_update, True)
+    result = await asyncio.to_thread(updater.check_update, True, DATA_DIR)
     if force:
         result["force"] = True
     return ok(result)
@@ -39,8 +39,7 @@ async def check_update(force: bool = False):
 async def apply_update(body: ApplyBody):
     if not body.confirm:
         return fail("需要确认后才能更新", 400)
-    state = updater.read_state(DATA_DIR)
-    if state.get("status") in ("running", "restarting"):
+    if updater.is_update_running(DATA_DIR):
         return fail("更新正在进行中", 409)
     _start_worker()
     return ok({"started": True, "state": updater.read_state(DATA_DIR)})

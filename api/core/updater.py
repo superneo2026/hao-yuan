@@ -253,7 +253,7 @@ def _runtime_info(root: Path) -> dict[str, Any]:
     }
 
 
-def check_update(fetch: bool = True) -> dict[str, Any]:
+def check_update(fetch: bool = True, data_dir: Path | None = None) -> dict[str, Any]:
     root = current_root()
     info = _runtime_info(root)
     remote_commit = ""
@@ -292,9 +292,15 @@ def check_update(fetch: bool = True) -> dict[str, Any]:
         available = True
         reason = "发现新提交"
 
+    pending = read_applied(data_dir) if data_dir else {}
+    if not available and pending:
+        available = True
+        reason = "更新已就绪，等待重启生效"
+
     return {
         "available": available,
         "reason": reason,
+        "pending_restart": bool(pending),
         "current": info,
         "latest": {
             "version": remote_version,
@@ -341,6 +347,83 @@ def _write_state(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
 
 def read_state(data_dir: Path) -> dict[str, Any]:
     return _read_state(data_dir)
+
+
+def _applied_marker(data_dir: Path) -> Path:
+    return data_dir / "updates" / "applied.json"
+
+
+def read_applied(data_dir: Path) -> dict[str, Any]:
+    """Return the marker written once new code has landed but before restart.
+
+    A source (git) update fast-forwards the checkout first and only then
+    installs deps, builds the web UI and restarts. If any of those steps fails
+    the on-disk version already equals the remote version, so a naive retry
+    would report "已是最新版本" and never finish. This marker keeps the update
+    visible/pending until a server actually boots from the new code.
+    """
+    try:
+        data = json.loads(_applied_marker(data_dir).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_applied(data_dir: Path, version: str, commit: str) -> None:
+    path = _applied_marker(data_dir)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "version": str(version or ""),
+                    "commit": str(commit or ""),
+                    "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def clear_applied(data_dir: Path) -> None:
+    """Drop the pending marker; called once a server boots from the new code."""
+    try:
+        _applied_marker(data_dir).unlink()
+    except OSError:
+        pass
+
+
+def is_update_running(data_dir: Path) -> bool:
+    """Return True only while an update worker is actually active.
+
+    ``update_state.json`` can keep ``status: running``/``restarting`` after the
+    engine is killed or restarted mid-update, because the worker never gets a
+    chance to write a terminal state. The worker holds ``UPDATE_LOCK`` for its
+    whole lifetime, so an unlocked lock means the previous run is gone and its
+    marker is stale. Clear it so the UI can retry instead of being permanently
+    blocked by "更新正在进行中".
+    """
+    if UPDATE_LOCK.locked():
+        return True
+    state = _read_state(data_dir)
+    if state.get("status") in ("running", "restarting"):
+        _write_state(
+            data_dir,
+            {
+                "status": "idle",
+                "progress": 0,
+                "message": "",
+                "error": "",
+                "restarting": False,
+            },
+        )
+        return False
+    return False
 
 
 def _append_log(data_dir: Path, message: str) -> None:
@@ -532,11 +615,16 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
     can be stopped without killing the updater itself.
     """
     if not UPDATE_LOCK.acquire(blocking=False):
+        # Another worker owns the lock; never clobber its running state with a
+        # "busy" marker (that made the UI show a bogus failure).
+        state = _read_state(data_dir)
+        if state.get("status") in ("running", "restarting"):
+            return state
         return _write_state(data_dir, {"status": "busy", "message": "更新正在进行中"})
     try:
         root = current_root()
         info = _runtime_info(root)
-        check = check_update(fetch=info["source"] == "git")
+        check = check_update(fetch=info["source"] == "git", data_dir=data_dir)
         if not check["available"]:
             _write_state(
                 data_dir,
@@ -568,20 +656,35 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
         )
 
         if info["source"] == "git":
-            _append_log(data_dir, "拉取 Gitee 最新代码（失败自动切换 GitHub）")
-            _write_state(data_dir, {"progress": 15, "message": "正在拉取最新代码"})
-            ref, fetch = _fetch_ref(root)
-            if not ref:
-                raise RuntimeError(
-                    "git fetch 失败（Gitee 与 GitHub 均不可用）: "
-                    f"{fetch.get('err') or fetch.get('out')}"
+            applied = read_applied(data_dir) if check.get("pending_restart") else {}
+            already_merged = bool(applied) and applied.get("commit") == _local_commit(root)
+            if already_merged:
+                # A previous run already fast-forwarded the checkout then failed
+                # during deps/build/restart. Skip the network and finish the job.
+                _append_log(data_dir, "检测到已拉取的新代码，跳过拉取，继续构建与重启")
+                _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
+            else:
+                _append_log(data_dir, "拉取 Gitee 最新代码（失败自动切换 GitHub）")
+                _write_state(data_dir, {"progress": 15, "message": "正在拉取最新代码"})
+                ref, fetch = _fetch_ref(root)
+                if not ref:
+                    raise RuntimeError(
+                        "git fetch 失败（Gitee 与 GitHub 均不可用）: "
+                        f"{fetch.get('err') or fetch.get('out')}"
+                    )
+                if ref.startswith("github/"):
+                    _append_log(data_dir, "Gitee 不可用，已切换到 GitHub")
+                merge = _git(root, "merge", "--ff-only", ref, timeout=120)
+                if not merge["ok"]:
+                    raise RuntimeError(f"git merge 失败: {merge['err'] or merge['out']}")
+                # Code is now on disk but deps/build/restart may still fail. Keep a
+                # pending marker so a retry resumes instead of reporting "已是最新".
+                _write_applied(
+                    data_dir,
+                    check["latest"].get("version") or _load_version(root),
+                    check["latest"].get("commit") or _local_commit(root),
                 )
-            if ref.startswith("github/"):
-                _append_log(data_dir, "Gitee 不可用，已切换到 GitHub")
-            merge = _git(root, "merge", "--ff-only", ref, timeout=120)
-            if not merge["ok"]:
-                raise RuntimeError(f"git merge 失败: {merge['err'] or merge['out']}")
-            _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
+                _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
             _pip_install(root / "api", data_dir)
             _write_state(data_dir, {"progress": 60, "message": "正在构建前端界面"})
             _npm_build(root / "web", data_dir)
