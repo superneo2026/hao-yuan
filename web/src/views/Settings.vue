@@ -451,6 +451,7 @@ const updateApplying = ref(false)
 const updateInfo = ref(null)
 const updateState = ref(null)
 const updateError = ref('')
+const updateConfirmDiscard = ref(false)
 const updateLogsOpen = ref(false)
 const updateLogEl = ref(null)
 let updateTimer = null
@@ -556,6 +557,7 @@ async function checkUpdates() {
       return
     }
     updateState.value = null
+    updateConfirmDiscard.value = false
     updateLogsOpen.value = false
     updateOpen.value = true
   } catch (error) {
@@ -568,6 +570,7 @@ async function checkUpdates() {
 
 function closeUpdate() {
   if (updateApplying.value) return
+  updateConfirmDiscard.value = false
   updateOpen.value = false
 }
 
@@ -620,13 +623,18 @@ async function pollUpdate() {
   updateLogsOpen.value = true
 }
 
-async function startUpdate() {
+async function startUpdate(force = false) {
   if (updateApplying.value) return
+  if (updateInfo.value?.current?.dirty && !force) {
+    updateConfirmDiscard.value = true
+    return
+  }
+  updateConfirmDiscard.value = false
   updateApplying.value = true
   updateError.value = ''
   updateState.value = { status: 'running', progress: 0, message: '', logs: [], restarting: false }
   try {
-    await api.updateApply()
+    await api.updateApply(force)
     await pollUpdate()
   } catch (error) {
     updateApplying.value = false
@@ -994,7 +1002,16 @@ onMounted(async () => {
           <span>{{ updateInfo?.latest?.repo }} / {{ updateInfo?.latest?.branch }}</span>
           <span class="mono">{{ String(updateInfo?.latest?.commit || '').slice(0, 10) }}</span>
         </div>
-        <p v-if="updateInfo?.current?.dirty" class="update-warning">{{ t('settings.updateDirty', {}, '检测到本地未提交修改，更新会中止。请先提交或备份。') }}</p>
+        <div v-if="updateInfo?.current?.dirty" class="update-warning-block">
+          <p class="update-warning">{{ t('settings.updateDirty', {}, '检测到本地未提交修改。可先提交或备份，或选择以云端为准覆盖本地修改。') }}</p>
+          <div v-if="updateConfirmDiscard" class="update-confirm">
+            <p>{{ t('settings.updateDiscardConfirm', {}, '以云端为准将放弃本地未提交的修改且不可撤销，确定继续更新？') }}</p>
+            <div class="update-confirm-actions">
+              <button type="button" class="btn" @click="updateConfirmDiscard = false">{{ t('common.cancel', {}, '取消') }}</button>
+              <button type="button" class="btn danger" @click="startUpdate(true)">{{ t('settings.updateDiscardAction', {}, '放弃本地并更新') }}</button>
+            </div>
+          </div>
+        </div>
 
         <div v-if="updateApplying || updateState" class="update-run" :class="updateStatusKind">
           <div class="update-run-head">
@@ -1054,7 +1071,7 @@ onMounted(async () => {
       </div>
       <template #footer>
         <button class="btn" :disabled="updateApplying" @click="closeUpdate">{{ t('common.cancel', {}, '取消') }}</button>
-        <button class="btn primary" :disabled="updateApplying || !updateInfo?.available || updateInfo?.current?.dirty || updateStatusKind === 'done'" @click="startUpdate">
+        <button class="btn primary" :disabled="updateApplying || !updateInfo?.available || updateStatusKind === 'done'" @click="startUpdate()">
           <Icon :name="updateStatusKind === 'error' ? 'rotate-ccw' : 'download'" :size="14" />
           {{ updateActionLabel }}
         </button>
@@ -1128,6 +1145,10 @@ onMounted(async () => {
 .update-versions b { font-size: 14px; }
 .update-meta { display: flex; justify-content: space-between; gap: 10px; font-size: 10.5px; color: var(--faint); }
 .update-warning { margin: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--warn); font-size: 11.5px; }
+.update-warning-block { display: flex; flex-direction: column; gap: 8px; }
+.update-confirm { display: flex; flex-direction: column; gap: 9px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--line)); background: var(--bad-soft); color: var(--bad); font-size: 11.5px; }
+.update-confirm p { margin: 0; }
+.update-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .update-run { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 14px; border: 1px solid var(--line); background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 7%, var(--surface-2)), var(--surface-2)); }
 .update-run.error { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); background: linear-gradient(180deg, var(--bad-soft), var(--surface-2)); }

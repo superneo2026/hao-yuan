@@ -122,19 +122,96 @@ def test_stale_running_state_does_not_block_apply(client, monkeypatch):
     updater._write_state(DATA_DIR, {"status": "running", "progress": 45, "message": "安装前端依赖"})
 
     started = threading.Event()
+    captured: dict = {}
 
-    def fake_apply(data_dir):
+    def fake_apply(data_dir, force=False):
+        captured["force"] = force
         started.set()
 
     monkeypatch.setattr(updater, "apply_update", fake_apply)
 
-    response = client.post("/api/update/apply", json={"confirm": True})
+    response = client.post("/api/update/apply", json={"confirm": True, "force": True})
     body = response.json()
 
     assert body["code"] == 200, body
     assert body["data"]["started"] is True
+    assert body["data"]["force"] is True
     assert started.wait(2.0) is True
+    assert captured["force"] is True
     assert updater.read_state(DATA_DIR).get("status") != "running"
+
+
+def test_apply_update_aborts_on_dirty_without_force(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "api").mkdir(parents=True)
+    (root / "web" / "dist").mkdir(parents=True)
+    (root / "package.json").write_text('{"version": "0.1.20261211-1"}', encoding="utf-8")
+
+    info = _git_info(root)
+    info["dirty"] = True
+    fetched = {"called": False}
+    monkeypatch.setattr(updater, "current_root", lambda: root)
+    monkeypatch.setattr(updater, "_runtime_info", lambda _root: info)
+    monkeypatch.setattr(
+        updater,
+        "check_update",
+        lambda fetch=True, data_dir=None: {
+            "available": True,
+            "latest": {"version": "0.1.20261212-1", "commit": "new-commit"},
+        },
+    )
+
+    def fake_fetch(_root):
+        fetched["called"] = True
+        return "origin/master", {"ok": True}
+
+    monkeypatch.setattr(updater, "_fetch_ref", fake_fetch)
+
+    state = updater.apply_update(tmp_path)
+
+    assert state["status"] == "error"
+    assert "未提交修改" in (state.get("error") or "")
+    assert fetched["called"] is False
+
+
+def test_apply_update_force_overwrites_dirty_tree(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "api").mkdir(parents=True)
+    (root / "web" / "dist").mkdir(parents=True)
+    (root / "package.json").write_text('{"version": "0.1.20261211-1"}', encoding="utf-8")
+
+    info = _git_info(root)
+    info["dirty"] = True
+    git_calls: list[tuple] = []
+
+    def fake_git(_root, *args, timeout=120):
+        git_calls.append(args)
+        return {"ok": True, "code": 0, "out": "", "err": ""}
+
+    monkeypatch.setattr(updater, "current_root", lambda: root)
+    monkeypatch.setattr(updater, "_runtime_info", lambda _root: info)
+    monkeypatch.setattr(
+        updater,
+        "check_update",
+        lambda fetch=True, data_dir=None: {
+            "available": True,
+            "latest": {"version": "0.1.20261212-1", "commit": "new-commit"},
+        },
+    )
+    monkeypatch.setattr(updater, "_fetch_ref", lambda _root: ("origin/master", {"ok": True}))
+    monkeypatch.setattr(updater, "_git", fake_git)
+    monkeypatch.setattr(updater, "_pip_install", lambda *args, **kwargs: None)
+    monkeypatch.setattr(updater, "_npm_build", lambda *args, **kwargs: None)
+    monkeypatch.setattr(updater, "_load_version", lambda _root: "0.1.20261212-1")
+    monkeypatch.setattr(updater, "_local_commit", lambda _root: "new-commit")
+    monkeypatch.setattr(updater, "_restart", lambda *args, **kwargs: None)
+
+    state = updater.apply_update(tmp_path, force=True)
+
+    assert state["status"] == "done"
+    assert ("reset", "--hard", "origin/master") in git_calls
+    assert not any(args[:1] == ("merge",) for args in git_calls)
+
 
 
 def test_applied_marker_roundtrip(tmp_path):

@@ -15,12 +15,13 @@ router = APIRouter(prefix=prefix, tags=["update"])
 
 class ApplyBody(BaseModel):
     confirm: bool = False
+    force: bool = False
 
 
-def _start_worker() -> None:
+def _start_worker(force: bool = False) -> None:
     thread = threading.Thread(
         target=updater.apply_update,
-        args=(DATA_DIR,),
+        args=(DATA_DIR, force),
         name="haoyuan-updater",
         daemon=True,
     )
@@ -41,8 +42,8 @@ async def apply_update(body: ApplyBody):
         return fail("需要确认后才能更新", 400)
     if updater.is_update_running(DATA_DIR):
         return fail("更新正在进行中", 409)
-    _start_worker()
-    return ok({"started": True, "state": updater.read_state(DATA_DIR)})
+    _start_worker(body.force)
+    return ok({"started": True, "force": body.force, "state": updater.read_state(DATA_DIR)})
 
 
 @router.get("/update/status")

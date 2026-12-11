@@ -607,12 +607,16 @@ def _restart(data_dir: Path, engine: Path, web_dist: Path) -> None:
     )
 
 
-def apply_update(data_dir: Path) -> dict[str, Any]:
+def apply_update(data_dir: Path, force: bool = False) -> dict[str, Any]:
     """Download/pull the latest Gitee master, build it and restart the engine.
 
     Runs in a worker thread; the HTTP request returns immediately and the UI
     polls ``update_state.json``. The restart helper is detached so this process
     can be stopped without killing the updater itself.
+
+    ``force`` makes the cloud version authoritative: local uncommitted changes
+    (and any local commits) are discarded with ``git reset --hard`` before the
+    build/restart, instead of aborting on a dirty working tree.
     """
     if not UPDATE_LOCK.acquire(blocking=False):
         # Another worker owns the lock; never clobber its running state with a
@@ -638,7 +642,7 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
                 },
             )
             return _read_state(data_dir)
-        if info["dirty"]:
+        if info["dirty"] and not force:
             raise RuntimeError("工作区有未提交修改，已停止更新。请先提交或备份后再更新。")
 
         _write_state(
@@ -654,6 +658,8 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
                 "latest": check["latest"],
             },
         )
+        if info["dirty"] and force:
+            _append_log(data_dir, "已确认以云端为准，将放弃本地未提交修改")
 
         if info["source"] == "git":
             applied = read_applied(data_dir) if check.get("pending_restart") else {}
@@ -661,6 +667,11 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
             if already_merged:
                 # A previous run already fast-forwarded the checkout then failed
                 # during deps/build/restart. Skip the network and finish the job.
+                if force and info["dirty"]:
+                    discard = _git(root, "reset", "--hard", "HEAD", timeout=120)
+                    if not discard["ok"]:
+                        raise RuntimeError(f"放弃本地修改失败: {discard['err'] or discard['out']}")
+                    _append_log(data_dir, "已放弃本地未提交修改")
                 _append_log(data_dir, "检测到已拉取的新代码，跳过拉取，继续构建与重启")
                 _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
             else:
@@ -674,9 +685,21 @@ def apply_update(data_dir: Path) -> dict[str, Any]:
                     )
                 if ref.startswith("github/"):
                     _append_log(data_dir, "Gitee 不可用，已切换到 GitHub")
-                merge = _git(root, "merge", "--ff-only", ref, timeout=120)
-                if not merge["ok"]:
-                    raise RuntimeError(f"git merge 失败: {merge['err'] or merge['out']}")
+                if force:
+                    # Cloud is authoritative: throw away local commits and
+                    # uncommitted changes instead of only fast-forwarding.
+                    # Keep a backup branch so the discarded commits stay reachable.
+                    backup = f"haoyuan-update-backup-{time.strftime('%Y%m%d-%H%M%S')}"
+                    if _git(root, "branch", "-f", backup, "HEAD", timeout=30)["ok"]:
+                        _append_log(data_dir, f"已将当前提交备份到分支 {backup}")
+                    applied_ref = _git(root, "reset", "--hard", ref, timeout=120)
+                    if not applied_ref["ok"]:
+                        raise RuntimeError(f"放弃本地修改失败: {applied_ref['err'] or applied_ref['out']}")
+                    _append_log(data_dir, "已按云端版本覆盖本地修改")
+                else:
+                    merge = _git(root, "merge", "--ff-only", ref, timeout=120)
+                    if not merge["ok"]:
+                        raise RuntimeError(f"git merge 失败: {merge['err'] or merge['out']}")
                 # Code is now on disk but deps/build/restart may still fail. Keep a
                 # pending marker so a retry resumes instead of reporting "已是最新".
                 _write_applied(
