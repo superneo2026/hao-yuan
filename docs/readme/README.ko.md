@@ -142,7 +142,7 @@ haoyuan web
 ### Windows 원클릭 시작
 
 ```bat
-start.bat
+deploy/start.bat
 ```
 
 스크립트는 자동으로 다음을 수행합니다: 8030 포트의 이전 프로세스 중지 → `api/env1` 생성 → Python 의존성 설치 → (`web/dist`가 없을 때만) 프런트엔드 의존성 설치 및 빌드 → API 시작 및 제품 페이지 열기. npm 패키지에는 이미 빌드된 프런트엔드가 포함되어 있으므로, 인트라넷/오프라인 환경에서도 의존성만 설치되면 바로 시작할 수 있습니다. 이전 `npm install`가 네트워크 중단으로 인해 불완전한 `web/node_modules`를 남긴 경우, 스크립트가 이를 감지해 자동으로 재설치하므로 수동으로 삭제할 필요가 없습니다.
@@ -152,7 +152,7 @@ start.bat
 중지:
 
 ```bat
-stop.bat
+deploy/stop.bat
 ```
 
 ### 데스크톱 콘솔(desktop.exe)
@@ -170,8 +170,8 @@ stop.bat
 ### Linux / macOS
 
 ```bash
-bash start.sh
-bash stop.sh
+bash deploy/start.sh
+bash deploy/stop.sh
 ```
 
 인트라넷 또는 사용자 지정 미러 환경에서는 다운로드 소스를 명시적으로 지정하세요(생략 시 `~/.npmrc` 및 `pip.conf`에 이미 구성된 소스가 사용됩니다):
@@ -179,7 +179,7 @@ bash stop.sh
 ```bash
 export HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 export HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-bash start.sh
+bash deploy/start.sh
 ```
 
 Windows에 해당하는 명령:
@@ -187,10 +187,10 @@ Windows에 해당하는 명령:
 ```bat
 set HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 set HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-start.bat
+deploy/start.bat
 ```
 
-프런트엔드 또는 Python 의존성이 불완전한 경우(예: 이전 설치가 `ECONNRESET`로 중단된 경우), `start.sh` / `start.bat` / `haoyuan setup`가 `web/node_modules`를 자동으로 감지해 정리하고 재설치하며, 누락된 백엔드 패키지를 설치하고, 빌드가 실패하면 기존 `web/dist`로 대체합니다.
+프런트엔드 또는 Python 의존성이 불완전한 경우(예: 이전 설치가 `ECONNRESET`로 중단된 경우), `deploy/start.sh` / `deploy/start.bat` / `haoyuan setup`가 `web/node_modules`를 자동으로 감지해 정리하고 재설치하며, 누락된 백엔드 패키지를 설치하고, 빌드가 실패하면 기존 `web/dist`로 대체합니다.
 
 `web/package-lock.json`는 더 이상 외부 미러를 하드코딩하지 않으며, `web/.npmrc`의 `replace-registry-host=always`가 설치 시 항상 현재 npm 구성의 레지스트리를 사용하도록 보장하므로, lockfile이 설치를 접근 불가능한 외부 미러로 가로챌 수 없습니다.
 
@@ -351,8 +351,7 @@ hao-yuan/
 │   └── data/                      Runtime data (gitignored)
 ├── web/                           Vue 3 + Vite
 ├── docs/screenshots/              UI screenshots
-├── start.bat / stop.bat
-├── start.sh / stop.sh
+├── deploy/                       start/stop/restart/update scripts
 ├── dev.bat
 ├── desktop.exe                    Graphical desktop console (start/stop services / open the web UI)
 └── desktop/                       desktop.exe source and build scripts

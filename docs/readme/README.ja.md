@@ -145,7 +145,7 @@ Web UIはデフォルトで`http://127.0.0.1:8030`を使用し、ポートが使
 ### Windowsワンクリック起動
 
 ```bat
-start.bat
+deploy/start.bat
 ```
 
 スクリプトは自動的に以下を実行します: ポート8030の古いプロセスを停止 → `api/env1`を作成 → Python依存関係をインストール → (`web/dist`が存在しない場合のみ) フロントエンドの依存関係をインストールしてビルド → APIを起動し、プロダクトページを開きます。npmパッケージにはビルド済みのフロントエンドが同梱されているため、イントラネット/オフライン環境でも依存関係をインストールすればすぐに起動できます。以前の`npm install`がネットワーク中断により不完全な`web/node_modules`を残した場合、スクリプトが自動的に検出して再インストールします — 手動での削除は不要です。
@@ -155,7 +155,7 @@ start.bat
 停止:
 
 ```bat
-stop.bat
+deploy/stop.bat
 ```
 
 ### デスクトップコンソール (desktop.exe)
@@ -173,8 +173,8 @@ stop.bat
 ### Linux / macOS
 
 ```bash
-bash start.sh
-bash stop.sh
+bash deploy/start.sh
+bash deploy/stop.sh
 ```
 
 イントラネットまたはカスタムミラー環境では、ダウンロードソースを明示的に指定してください (省略した場合は、`~/.npmrc`および`pip.conf`で既に設定されているソースが使用されます):
@@ -182,7 +182,7 @@ bash stop.sh
 ```bash
 export HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 export HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-bash start.sh
+bash deploy/start.sh
 ```
 
 Windowsの場合:
@@ -190,10 +190,10 @@ Windowsの場合:
 ```bat
 set HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 set HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-start.bat
+deploy/start.bat
 ```
 
-フロントエンドまたはPythonの依存関係が不完全な場合 (例えば、以前のインストールが`ECONNRESET`によって中断された場合)、`start.sh` / `start.bat` / `haoyuan setup`が`web/node_modules`を自動的に検出してクリーンアップし、再インストールし、不足しているバックエンドパッケージをインストールし、ビルドが失敗した場合は既存の`web/dist`にフォールバックします。
+フロントエンドまたはPythonの依存関係が不完全な場合 (例えば、以前のインストールが`ECONNRESET`によって中断された場合)、`deploy/start.sh` / `deploy/start.bat` / `haoyuan setup`が`web/node_modules`を自動的に検出してクリーンアップし、再インストールし、不足しているバックエンドパッケージをインストールし、ビルドが失敗した場合は既存の`web/dist`にフォールバックします。
 
 `web/package-lock.json`は外部ミラーをハードコードしなくなりました。`web/.npmrc`内の`replace-registry-host=always`により、インストールは常に現在のnpm設定のレジストリを使用するため、ロックファイルによって到達不能な外部ミラーにインストールがハイジャックされることはありません。
 
@@ -354,8 +354,7 @@ hao-yuan/
 │   └── data/                      Runtime data (gitignored)
 ├── web/                           Vue 3 + Vite
 ├── docs/screenshots/              UI screenshots
-├── start.bat / stop.bat
-├── start.sh / stop.sh
+├── deploy/                       start/stop/restart/update scripts
 ├── dev.bat
 ├── desktop.exe                    Graphical desktop console (start/stop services / open the web UI)
 └── desktop/                       desktop.exe source and build scripts

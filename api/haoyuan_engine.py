@@ -1157,7 +1157,7 @@ def _serve_multi(args: argparse.Namespace) -> int:
             pid = _lock_owner_pid(lock_file)
             _warn(
                 f"已有豪源引擎（PID {pid}）长时间未就绪，改为启动独立附加实例。"
-                "如需清理旧实例可运行 bash stop.sh。"
+                "如需清理旧实例可运行 bash deploy/stop.sh。"
             )
             return _start_additional_instance(
                 args, host=host, base_port=base_port + 1, base_data_dir=base_data_dir

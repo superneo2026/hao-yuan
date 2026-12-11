@@ -197,31 +197,31 @@ node bin/haoyuan-engine.js doctor
 ### Windows 一键启动
 
 ```bat
-start.bat
+deploy/start.bat
 ```
 
 脚本现在只调用统一引擎：准备 `api/env1` 与 Python 依赖 → 构建前端（缺少 `web/dist` 或前端源码比产物新时）→ 启动 API，并自动打开产品网页；若已有豪源在运行，则自动在下一个空闲端口启动新的独立实例。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，引擎会在构建时识别并重试，无需手动删除目录。
 
 **端口自动顺延**：后端默认 `8030`、前端默认 `8130`；启动时若端口被占用会自动 +1（8031、8032…）直到绑定成功。实际端口写入 `api/data/runtime.json`，启动脚本会读取后直接打开正确地址。也可用环境变量 `HAOYUAN_PORT` / `HAOYUAN_WEB_PORT`（前端）、`HAOYUAN_API_PORT`（前端代理目标）显式指定基准端口。
 
-**多实例部署**：`start.sh` / `start.bat` 默认启用多实例模式（等价于引擎 `serve --multi`）。当 `8030` 上已有豪源在运行时，再次执行 `start.sh` 会自动在下一个空闲端口（`8031`、`8032`…）启动一个**独立实例**：数据写入 `api/data-<端口>`（各自独立的数据库、会话与用户插件），但共享全局配置与模型密钥（`~/.config/haoyuan`）。停止某个附加实例：`python api/haoyuan_engine.py stop --data-dir api/data-8031`；重启主实例：`bash start.sh --restart`（或先 `bash stop.sh` 再 `bash start.sh`）。引擎会校验锁持有者是否为真实豪源进程：进程退出或 PID 被系统复用给无关进程时，残留的 `engine.lock` 会被自动回收，无需手动删除；若旧引擎卡住一直不健康，会在下一个端口启动独立实例保证可用，`bash stop.sh` 可清理卡住的旧引擎。
+**多实例部署**：`deploy/start.sh` / `deploy/start.bat` 默认启用多实例模式（等价于引擎 `serve --multi`）。当 `8030` 上已有豪源在运行时，再次执行 `deploy/start.sh` 会自动在下一个空闲端口（`8031`、`8032`…）启动一个**独立实例**：数据写入 `api/data-<端口>`（各自独立的数据库、会话与用户插件），但共享全局配置与模型密钥（`~/.config/haoyuan`）。停止某个附加实例：`python api/haoyuan_engine.py stop --data-dir api/data-8031`；重启主实例：`bash deploy/start.sh --restart`（或先 `bash deploy/stop.sh` 再 `bash deploy/start.sh`）。引擎会校验锁持有者是否为真实豪源进程：进程退出或 PID 被系统复用给无关进程时，残留的 `engine.lock` 会被自动回收，无需手动删除；若旧引擎卡住一直不健康，会在下一个端口启动独立实例保证可用，`bash deploy/stop.sh` 可清理卡住的旧引擎。
 
 停止：
 
 ```bat
-stop.bat
+deploy/stop.bat
 ```
 
 ### 一键更新并部署最新版本
 
-更新已有部署时使用更新脚本，而不是直接重复双击 `start.bat`。更新脚本会拉取最新代码、重装后端依赖、强制重新构建前端，并停止旧服务后以最新代码重新启动：
+更新已有部署时使用更新脚本，而不是直接重复双击 `deploy/start.bat`。更新脚本会拉取最新代码、重装后端依赖、强制重新构建前端，并停止旧服务后以最新代码重新启动：
 
 ```bat
-update.bat
+deploy/update.bat
 ```
 
 ```bash
-bash update.sh
+bash deploy/update.sh
 ```
 
 可选参数：`--no-pull`（跳过 git 拉取，直接部署当前代码）、`--no-web`（只更新后端）、`--detach`（后台启动后退出）。Linux 服务器通常无需打开浏览器；更新完成后实际地址见 `api/data/runtime.json`。
@@ -233,9 +233,9 @@ bash update.sh
 ### Linux / macOS
 
 ```bash
-bash start.sh
-bash stop.sh
-bash update.sh
+bash deploy/start.sh
+bash deploy/stop.sh
+bash deploy/update.sh
 ```
 
 内网或自定义镜像环境可显式指定下载源（不指定时自动使用 `~/.npmrc`、`pip.conf` 里已配置的源）：
@@ -243,7 +243,7 @@ bash update.sh
 ```bash
 export HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 export HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-bash start.sh
+bash deploy/start.sh
 ```
 
 Windows 对应：
@@ -251,10 +251,10 @@ Windows 对应：
 ```bat
 set HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 set HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-start.bat
+deploy/start.bat
 ```
 
-前端或 Python 依赖残缺（例如上次安装被 `ECONNRESET` 中断）时，`start.sh` / `start.bat` / `haoyuan setup` 会自动检测、清理 `web/node_modules` 并重装，缺少后端包时自动补装；构建失败时也会回退到已有的 `web/dist`。若镜像源尚未同步锁文件中的某个版本（常见报错 `npm error code ETARGET / No matching version found for vite@x.y.z`），脚本会自动忽略 `package-lock.json` 重新解析镜像中可用的版本；也可通过 `HAOYUAN_NPM_REGISTRY` 切换到已同步的源（如 `https://registry.npmjs.org`）。
+前端或 Python 依赖残缺（例如上次安装被 `ECONNRESET` 中断）时，`deploy/start.sh` / `deploy/start.bat` / `haoyuan setup` 会自动检测、清理 `web/node_modules` 并重装，缺少后端包时自动补装；构建失败时也会回退到已有的 `web/dist`。若镜像源尚未同步锁文件中的某个版本（常见报错 `npm error code ETARGET / No matching version found for vite@x.y.z`），脚本会自动忽略 `package-lock.json` 重新解析镜像中可用的版本；也可通过 `HAOYUAN_NPM_REGISTRY` 切换到已同步的源（如 `https://registry.npmjs.org`）。
 
 `web/package-lock.json` 不再写死外网镜像地址；`web/.npmrc` 的 `replace-registry-host=always` 会确保安装始终走当前 npm 配置的 registry，因此不会被锁文件劫持到不可达的外网。
 
@@ -421,8 +421,7 @@ hao-yuan/
 ├── bin/
 │   ├── haoyuan.js                 npm CLI（对话 / 配置 / 升级）
 │   └── haoyuan-engine.js          统一引擎的跨平台 Node 入口
-├── start.bat / stop.bat
-├── start.sh / stop.sh
+├── deploy/                       start/stop/restart/update scripts
 ├── dev.bat
 ```
 

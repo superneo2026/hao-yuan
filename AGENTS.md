@@ -3,7 +3,7 @@
 ## Project commands
 
 - Unified engine: `python api/haoyuan_engine.py serve|status|stop|setup|doctor|deploy|version`
-- Deploy latest: `update.bat` (Windows) / `bash update.sh` (Linux) — pulls, reinstalls deps, rebuilds web, restarts
+- Deploy latest: `deploy\update.bat` (Windows) / `bash deploy/update.sh` (Linux) — pulls, reinstalls deps, rebuilds web, restarts
 - Engine smoke: `python api/haoyuan_engine.py serve --port 8199 --detach --no-web --data-dir <tmp>` then `status --data-dir <tmp>` and `stop --data-dir <tmp>`
 - Cross-platform engine shim: `node bin/haoyuan-engine.js <command>`
 - Backend tests: `cd api && python -m pytest -q` (includes `tests/test_engine.py`)
@@ -19,7 +19,7 @@
 - Client ownership: this repo owns exactly two clients — web (`web/`) and terminal (`bin/`). Desktop and editor-extension clients are maintained externally; never add their code here.
 - Unified heartbeat: `api/core/telemetry.py` is the single heartbeat implementation for web, terminal, desktop and VS Code. It reports to `HAOYUAN_PLUGIN_CENTER_URL` (default `https://extension.hao-yuan.net`) and tags the source with `client=web|terminal|desktop|vscode`. Launchers set `HAOYUAN_CLIENT` (`bin/haoyuan.js` sets terminal/web; packaged shells set desktop/vscode). Do not add separate per-client heartbeat code. Set `HAOYUAN_TELEMETRY=0` to disable.
 - `core/` is the kernel. It must not import from `plugins/`.
-- `api/haoyuan_engine.py` is the only runtime/launcher implementation. npm CLI, `start.*`, `dev.bat`, desktop and VS Code are thin shells; they must delegate venv/pip/npm/port/health/lifecycle to it instead of re-implementing. The stable shell contract is the `HAOYUAN_READY {json}` line plus `runtime.json`.
+- `api/haoyuan_engine.py` is the only runtime/launcher implementation. npm CLI, `deploy/*` launch scripts, `dev.bat`, desktop and VS Code are thin shells; they must delegate venv/pip/npm/port/health/lifecycle to it instead of re-implementing. The stable shell contract is the `HAOYUAN_READY {json}` line plus `runtime.json`.
 - Packaged shells set `HAOYUAN_INSTALL_MODE=desktop|vscode` (or pass `--data-dir`) so data, config and user plugins live in user-writable directories; bundled plugins/skills stay read-only.
 - `HAOYUAN_PORT_STRICT=1` means the API must bind exactly `HAOYUAN_PORT` (the engine has already allocated it). Do not silently fall back to another port in that mode.
 - Business capabilities belong in `plugins/<name>/` and register through `register(ctx)`.

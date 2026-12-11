@@ -145,7 +145,7 @@ L'interfaccia web usa per impostazione predefinita `http://127.0.0.1:8030` e inc
 ### Avvio con un clic su Windows
 
 ```bat
-start.bat
+deploy/start.bat
 ```
 
 Lo script automaticamente: arresta il vecchio processo sulla porta 8030 → crea `api/env1` → installa le dipendenze Python → (solo quando `web/dist` è assente) installa le dipendenze del frontend ed esegue la build → avvia l'API e apre la pagina del prodotto. Il pacchetto npm include già un frontend precompilato, quindi gli ambienti intranet/offline possono avviarsi direttamente una volta installate le dipendenze. Se un precedente `npm install` ha lasciato un `web/node_modules` incompleto a causa di un'interruzione di rete, lo script lo rileva e lo reinstalla automaticamente — non è necessaria alcuna eliminazione manuale.
@@ -155,7 +155,7 @@ Lo script automaticamente: arresta il vecchio processo sulla porta 8030 → crea
 Arresto:
 
 ```bat
-stop.bat
+deploy/stop.bat
 ```
 
 ### Console desktop (desktop.exe)
@@ -173,8 +173,8 @@ La chiusura della finestra della console non arresta i servizi. Per arrestarli, 
 ### Linux / macOS
 
 ```bash
-bash start.sh
-bash stop.sh
+bash deploy/start.sh
+bash deploy/stop.sh
 ```
 
 Per ambienti intranet o con mirror personalizzati, specifica esplicitamente le origini di download (se omesse, vengono utilizzate le origini già configurate in `~/.npmrc` e `pip.conf`):
@@ -182,7 +182,7 @@ Per ambienti intranet o con mirror personalizzati, specifica esplicitamente le o
 ```bash
 export HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 export HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-bash start.sh
+bash deploy/start.sh
 ```
 
 Equivalente per Windows:
@@ -190,10 +190,10 @@ Equivalente per Windows:
 ```bat
 set HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 set HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-start.bat
+deploy/start.bat
 ```
 
-Quando le dipendenze del frontend o di Python sono incomplete (ad esempio, un'installazione precedente è stata interrotta da `ECONNRESET`), `start.sh` / `start.bat` / `haoyuan setup` rilevano e rimuovono automaticamente `web/node_modules`, reinstallano, installano i pacchetti backend mancanti e usano `web/dist` esistente come fallback se la build fallisce.
+Quando le dipendenze del frontend o di Python sono incomplete (ad esempio, un'installazione precedente è stata interrotta da `ECONNRESET`), `deploy/start.sh` / `deploy/start.bat` / `haoyuan setup` rilevano e rimuovono automaticamente `web/node_modules`, reinstallano, installano i pacchetti backend mancanti e usano `web/dist` esistente come fallback se la build fallisce.
 
 `web/package-lock.json` non codifica più in modo fisso un mirror esterno; `replace-registry-host=always` in `web/.npmrc` garantisce che le installazioni usino sempre il registry della configurazione npm corrente, così il lockfile non può dirottare le installazioni verso un mirror esterno irraggiungibile.
 
@@ -354,8 +354,7 @@ hao-yuan/
 │   └── data/                      Runtime data (gitignored)
 ├── web/                           Vue 3 + Vite
 ├── docs/screenshots/              UI screenshots
-├── start.bat / stop.bat
-├── start.sh / stop.sh
+├── deploy/                       start/stop/restart/update scripts
 ├── dev.bat
 ├── desktop.exe                    Graphical desktop console (start/stop services / open the web UI)
 └── desktop/                       desktop.exe source and build scripts

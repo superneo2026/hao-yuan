@@ -145,7 +145,7 @@ haoyuan web
 ### Windows 一鍵啟動
 
 ```bat
-start.bat
+deploy/start.bat
 ```
 
 指令碼會自動：停止 8030 上的舊程序 → 建立 `api/env1` → 安裝 Python 依賴 → （僅當缺少 `web/dist` 時）安裝前端依賴並構建 → 啟動 API，並自動開啟產品網頁。npm 安裝包已內建預構建前端，因此內網/離線環境也能在依賴裝好後直接啟動。若上次 `npm install` 因網路中斷留下了不完整的 `web/node_modules`，指令碼會自動識別並清理重灌，無需手動刪除目錄。
@@ -155,7 +155,7 @@ start.bat
 停止：
 
 ```bat
-stop.bat
+deploy/stop.bat
 ```
 
 ### 桌面控制檯（desktop.exe）
@@ -173,8 +173,8 @@ stop.bat
 ### Linux / macOS
 
 ```bash
-bash start.sh
-bash stop.sh
+bash deploy/start.sh
+bash deploy/stop.sh
 ```
 
 內網或自定義映象環境可顯式指定下載源（不指定時自動使用 `~/.npmrc`、`pip.conf` 裡已配置的源）：
@@ -182,7 +182,7 @@ bash stop.sh
 ```bash
 export HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 export HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-bash start.sh
+bash deploy/start.sh
 ```
 
 Windows 對應：
@@ -190,10 +190,10 @@ Windows 對應：
 ```bat
 set HAOYUAN_NPM_REGISTRY=http://your-intranet/npm/
 set HAOYUAN_PIP_INDEX_URL=http://your-intranet/pypi/simple
-start.bat
+deploy/start.bat
 ```
 
-前端或 Python 依賴殘缺（例如上次安裝被 `ECONNRESET` 中斷）時，`start.sh` / `start.bat` / `haoyuan setup` 會自動檢測、清理 `web/node_modules` 並重灌，缺少後端包時自動補裝；構建失敗時也會回退到已有的 `web/dist`。
+前端或 Python 依賴殘缺（例如上次安裝被 `ECONNRESET` 中斷）時，`deploy/start.sh` / `deploy/start.bat` / `haoyuan setup` 會自動檢測、清理 `web/node_modules` 並重灌，缺少後端包時自動補裝；構建失敗時也會回退到已有的 `web/dist`。
 
 `web/package-lock.json` 不再寫死外網映象地址；`web/.npmrc` 的 `replace-registry-host=always` 會確保安裝始終走當前 npm 配置的 registry，因此不會被鎖檔案劫持到不可達的外網。
 
@@ -354,8 +354,7 @@ hao-yuan/
 │   └── data/                      執行時資料（gitignore）
 ├── web/                           Vue 3 + Vite
 ├── docs/screenshots/              介面截圖
-├── start.bat / stop.bat
-├── start.sh / stop.sh
+├── deploy/                       start/stop/restart/update scripts
 ├── dev.bat
 ├── desktop.exe                    圖形化桌面控制檯（啟停服務 / 開啟網頁）
 └── desktop/                       desktop.exe 原始碼與構建指令碼
