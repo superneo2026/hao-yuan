@@ -46,6 +46,24 @@ async def lifespan(app: FastAPI):
     await harness.shutdown()
 
 
+def _shutdown_grace_seconds() -> int:
+    """Drain window for in-flight requests on SIGTERM.
+
+    Long-lived SSE endpoints such as /api/sessions/<id>/stream never finish on
+    their own, so an unbounded graceful shutdown keeps the process alive until
+    systemd's TimeoutStopSec (90s) SIGKILLs it. That makes every restart or
+    redeploy stall and can cut writes mid-flight, so cap the drain window.
+    """
+    raw = os.getenv("HAOYUAN_SHUTDOWN_GRACE", "").strip()
+    if not raw:
+        return 10
+    try:
+        value = int(raw)
+    except ValueError:
+        return 10
+    return value if value > 0 else 10
+
+
 harness = harness_instance()
 app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
 
@@ -142,4 +160,10 @@ if __name__ == "__main__":
     if port != SERVER_PORT:
         print(f"[HaoYuan] port {SERVER_PORT} is in use, falling back to {port}", flush=True)
     print(f"[HaoYuan] API serving at http://{SERVER_HOST}:{port}", flush=True)
-    uvicorn.run("main:app", host=SERVER_HOST, port=port, reload=False)
+    uvicorn.run(
+        "main:app",
+        host=SERVER_HOST,
+        port=port,
+        reload=False,
+        timeout_graceful_shutdown=_shutdown_grace_seconds(),
+    )
