@@ -37,5 +37,5 @@ python api/haoyuan_engine.py deploy                    # update / deploy
 
 服务以 systemd 托管时，长连接（SSE）会拖住 uvicorn 的优雅关闭。`api/main.py`
 默认把 `timeout_graceful_shutdown` 设为 10 秒，可用环境变量
-`HAOYUAN_SHUTDOWN_GRACE`（秒，`0` 表示立即退出）调整，避免 `systemctl restart`
-被 systemd 默认的 90 秒 `SIGKILL` 超时卡住。
+`HAOYUAN_SHUTDOWN_GRACE`（秒，`0` 表示立即退出，负数或非法值回落到 10 秒）
+调整，避免 `systemctl restart` 被 systemd 默认的 90 秒 `SIGKILL` 超时卡住。

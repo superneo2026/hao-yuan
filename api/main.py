@@ -61,7 +61,10 @@ def _shutdown_grace_seconds() -> int:
         value = int(raw)
     except ValueError:
         return 10
-    return value if value > 0 else 10
+    if value < 0:
+        return 10
+    # 0 is meaningful: stop at once instead of waiting for in-flight SSE streams.
+    return value
 
 
 harness = harness_instance()
