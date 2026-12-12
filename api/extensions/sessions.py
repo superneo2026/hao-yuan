@@ -746,7 +746,7 @@ async def resume_session(session_id: str):
     if not has_user:
         return ok({"resumed": False, "reason": "no user message"})
     harness.manager.mark_resume(session_id)
-    await harness.storage.update_session(session_id, status="idle", error="")
+    await harness.storage.update_session(session_id, status="idle", error="", resume_count=0)
     queued = harness.manager.enqueue(session_id)
     return ok({"resumed": queued})
 

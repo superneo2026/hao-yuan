@@ -119,7 +119,9 @@ AGENT_MAX_TOTAL_STEPS = int(os.getenv("HAOYUAN_MAX_TOTAL_STEPS", "600"))
 # against a model that keeps emitting tool calls but never converges.
 AGENT_MAX_RUN_SEC = float(os.getenv("HAOYUAN_MAX_RUN_SEC", "7200"))
 # Maximum automatic boot-resumes for an interrupted run (crash / restart).
-MAX_AUTO_ROLLOVER = int(os.getenv("HAOYUAN_MAX_ROLLOVER", "100"))
+# Kept small on purpose: a task that keeps dying right after boot is usually a
+# crash or self-restart loop, not worth replaying indefinitely.
+MAX_AUTO_ROLLOVER = int(os.getenv("HAOYUAN_MAX_ROLLOVER", "5"))
 GATE_CONFIRM_TIMEOUT = float(os.getenv("HAOYUAN_GATE_TIMEOUT", "600"))
 AUTO_APPROVE_HIGH_RISK = os.getenv("HAOYUAN_AUTO_APPROVE", "0").strip() in {"1", "true", "yes"}
 

@@ -39,3 +39,10 @@ python api/haoyuan_engine.py deploy                    # update / deploy
 默认把 `timeout_graceful_shutdown` 设为 10 秒，可用环境变量
 `HAOYUAN_SHUTDOWN_GRACE`（秒，`0` 表示立即退出，负数或非法值回落到 10 秒）
 调整，避免 `systemctl restart` 被 systemd 默认的 90 秒 `SIGKILL` 超时卡住。
+
+## 搜索引擎入口
+
+`/robots.txt` 与 `/sitemap.xml` 由后端运行时生成（站点地址取自请求的 Host）。
+部署在 nginx Basic Auth 后面时，这两个精确路径需要在站点配置里 `auth_basic off`，
+否则爬虫只会拿到 401 而放弃收录；站点其余路径（`/`、`/assets/` 等）的
+Basic Auth 保持不变。

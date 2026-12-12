@@ -2214,7 +2214,7 @@ class AgentRuntime:
                             await self.emit(session_id, "session.status", {"status": "done"}, run_id)
                             await self.events.flush()
                             await self._reconcile_plan(session, "done")
-                            await self.storage.update_session(session_id, status="done", error="")
+                            await self.storage.update_session(session_id, status="done", error="", resume_count=0)
                             return state
                         guard_text = (
                             "[system no-progress guard] The requested deliverable already exists at: "
@@ -2358,7 +2358,7 @@ class AgentRuntime:
         await self.emit(session_id, "session.status", {"status": "done"}, run_id)
         await self.events.flush()
         await self._reconcile_plan(session, "done")
-        await self.storage.update_session(session_id, status="done", error="")
+        await self.storage.update_session(session_id, status="done", error="", resume_count=0)
         return state
 
     async def _reconcile_plan(self, session: dict[str, Any], status: str) -> None:
@@ -2489,7 +2489,7 @@ class AgentRuntime:
             await self.emit(session_id, "session.status", {"status": "done"}, run_id)
             await self.events.flush()
             await self._reconcile_plan(session, "done")
-            await self.storage.update_session(session_id, status="done", error="")
+            await self.storage.update_session(session_id, status="done", error="", resume_count=0)
         else:
             await self.emit(
                 session_id, "task.summary", {"status": "error", "text": summary}, run_id

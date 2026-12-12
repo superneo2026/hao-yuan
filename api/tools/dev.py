@@ -39,6 +39,7 @@ from configs.configs import (
     WEB_FETCH_ENABLED,
     WEB_FETCH_TIMEOUT,
 )
+from core import self_restart
 from core.contracts import ToolContext, ToolSpec
 from harness import evidence as evidence_analysis
 from harness import reference as reference_analysis
@@ -777,12 +778,44 @@ def _guard_shell_escape(command: str, root: Path) -> None:
             )
 
 
+def _defer_self_restart(ctx: ToolContext, command: str) -> str | None:
+    """Queue a restart of the hosting service instead of killing the live run.
+
+    See ``core.self_restart``: running ``systemctl restart haoyuan`` inside a
+    task terminates the API that owns the task, and boot auto-resume then keeps
+    replaying the same command forever.
+    """
+    if os.getenv("HAOYUAN_SELF_RESTART_GUARD", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return None
+    if not self_restart.is_self_restart_command(command):
+        return None
+    session_id = str((ctx.session or {}).get("id") or "")
+    self_restart.request_restart(
+        session_id=session_id,
+        command=command,
+        reason="agent requested a restart of the hosting service",
+    )
+    return (
+        "[self-restart guard] This command was not executed because it would restart or stop the "
+        "HaoYuan service that is running this task. Doing that kills the live run and triggers an "
+        "automatic resume loop.\n"
+        "A restart has been queued and will run automatically after this task finishes. Do NOT run "
+        "systemctl/pkill/kill or a deploy restart script again, and do not wait for or verify the "
+        "restart in this task. Run any build/commit steps separately, then finish now with a short "
+        "summary; the service will come back with the new code on its own. If the user really meant "
+        "to stop the service, they should do that from an external shell."
+    )
+
+
 def run_shell(ctx: ToolContext, args: dict[str, Any]) -> str:
     command = args.get("command", "")
     if not command.strip():
         raise ValueError("command is empty")
     if _is_blocked_command(command):
         raise ValueError("command blocked by safety policy: catastrophic pattern detected")
+    deferred = _defer_self_restart(ctx, command)
+    if deferred is not None:
+        return deferred
     workspace = _workspace(ctx)
     _guard_shell_escape(command, workspace.root)
     workdir = str(args.get("workdir") or args.get("cwd") or "").strip()

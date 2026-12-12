@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+from core import self_restart
 from configs.configs import (
     SUPERVISOR_AUTO_CANCEL_SEC,
     SUPERVISOR_AUTO_RESUME,
@@ -303,7 +304,7 @@ async def act(harness, session_id: str, action: str) -> dict[str, Any]:
         if session["status"] != "error" or session.get("error") == "用户取消":
             return {"ok": False, "message": "only interrupted error sessions can resume"}
         harness.manager.mark_resume(session_id)
-        await harness.storage.update_session(session_id, status="idle", error="")
+        await harness.storage.update_session(session_id, status="idle", error="", resume_count=0)
         ok = harness.manager.enqueue(session_id)
         message = "re-queued" if ok else "already active"
     elif action == "ack":
@@ -323,10 +324,53 @@ async def act(harness, session_id: str, action: str) -> dict[str, Any]:
     return {"ok": bool(ok), "message": message}
 
 
+async def _apply_restart_request(harness) -> None:
+    """Restart the host service only after every task has finished.
+
+    The agent cannot restart the service from ``run_shell`` without killing its
+    own run; ``core.self_restart`` turns those commands into this request. We
+    apply it while idle so the restart is not followed by an auto-resume.
+    """
+    request = self_restart.read_request()
+    if not request:
+        return
+    tasks = getattr(getattr(harness, "manager", None), "tasks", {}) or {}
+    if any(task and not task.done() for task in tasks.values()):
+        return
+    jobs = getattr(getattr(harness, "jobs", None), "jobs", {}) or {}
+    if any(getattr(job, "status", "") == "running" for job in jobs.values()):
+        return
+    try:
+        active = await harness.storage._fetch(
+            "SELECT id FROM sessions WHERE status IN ('running','queued','waiting_input') LIMIT 1"
+        )
+    except Exception:
+        return
+    if active:
+        return
+    if not self_restart.spawn_restart(str(request.get("service") or "")):
+        return
+    self_restart.clear_request()
+    try:
+        await harness.events.emit(
+            "*",
+            "system.restart",
+            {
+                "requested_at": request.get("requested_at"),
+                "session_id": request.get("session_id"),
+                "service": request.get("service"),
+            },
+        )
+        await harness.events.flush()
+    except Exception:
+        pass
+
+
 async def watch_loop(harness) -> None:
     while True:
         try:
             await asyncio.sleep(SUPERVISOR_INTERVAL)
+            await _apply_restart_request(harness)
             snap = await snapshot(harness.storage)
             for item in snap["items"]:
                 if item["id"] not in _RESUME_STATE:
