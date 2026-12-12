@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
+from xml.sax.saxutils import escape
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from configs.configs import (
@@ -133,6 +135,47 @@ async def api_root():
 @app.get("/api/ready")
 async def ready():
     return {"code": 200, "data": {"ready": True, "plugins": harness.plugin_status()}}
+
+
+def _public_base_url(request: Request) -> str:
+    """Request origin with control characters stripped.
+
+    robots.txt / sitemap.xml 里的站点地址来自 Host 头，构造纯文本或 XML 前
+    必须去掉换行等控制字符，否则可以注入额外指令。
+    """
+    raw = str(request.base_url).strip()
+    cleaned = "".join(ch for ch in raw if ch.isprintable())
+    return cleaned.rstrip("/")
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt(request: Request):
+    base = _public_base_url(request)
+    return PlainTextResponse(
+        "\n".join(
+            [
+                "User-agent: *",
+                "Allow: /",
+                "Disallow: /api/",
+                "Disallow: /ws",
+                "",
+                f"Sitemap: {base}/sitemap.xml",
+                "",
+            ]
+        )
+    )
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+async def sitemap_xml(request: Request):
+    base = _public_base_url(request)
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"  <url><loc>{escape(base)}/</loc></url>\n"
+        "</urlset>\n"
+    )
+    return Response(body, media_type="application/xml")
 
 
 if (WEB_DIST_DIR / "index.html").is_file():
