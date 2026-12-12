@@ -12,6 +12,7 @@ _FRONT_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.S)
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _WORD_RE = re.compile(r"[a-z0-9_]+")
+_TRUNCATED = "\n…[rest truncated to fit context budget]"
 
 
 def _parse_list(value: str) -> list[str]:
@@ -341,8 +342,34 @@ class SkillLibrary:
     def render(skills: list[Skill], how: str = "", max_chars: int | None = None) -> str:
         if not skills:
             return ""
-        body = "\n\n".join(skill.render() for skill in skills)
-        text = f"\n\n--- Active Skills ({how or 'matched'}) ---\n{body}"
-        if max_chars and len(text) > max_chars:
-            text = text[:max_chars] + "\n...[remaining skill text omitted to save context]"
-        return text
+        header = f"\n\n--- Active Skills ({how or 'matched'}) ---\n"
+        blocks = [skill.render() for skill in skills]
+        text = header + "\n\n".join(blocks)
+        if not max_chars or len(text) <= max_chars:
+            return text
+        # Split the budget across skills so every matched skill keeps its header and
+        # the start of its body; short skills hand their unused room back.
+        budget = max_chars - len(header) - 2 * (len(skills) - 1)
+        allowance = [0] * len(skills)
+        pending = list(range(len(skills)))
+        remaining = budget
+        while pending and remaining > 0:
+            share = remaining // len(pending)
+            short = [i for i in pending if len(blocks[i]) <= share]
+            if not short:
+                for i in pending:
+                    allowance[i] = share
+                break
+            for i in short:
+                allowance[i] = len(blocks[i])
+                remaining -= allowance[i]
+                pending.remove(i)
+        parts: list[str] = []
+        for block, room in zip(blocks, allowance):
+            if len(block) <= room:
+                parts.append(block)
+                continue
+            head, _, body = block.partition("\n")
+            keep = max(0, room - len(head) - 1 - len(_TRUNCATED))
+            parts.append(f"{head}\n{body[:keep].rstrip()}{_TRUNCATED}" if keep else head)
+        return header + "\n\n".join(parts)
