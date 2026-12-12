@@ -5,6 +5,7 @@ import { createSession, recentSessionSettings, state, toast, usableModels } from
 import { sessionTitle, skillTitle, t } from '../i18n'
 import { sessionPath } from '../utils/layout'
 import DirPicker from './DirPicker.vue'
+import { workspaceRecreatedToast } from '../utils/workspace'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
@@ -105,6 +106,7 @@ async function create() {
   submitting.value = true
   try {
     const session = await createSession(form.value)
+    workspaceRecreatedToast(session, toast, t)
     state.newTaskKind = ''
     emit('close')
     router.push(sessionPath(session.id))

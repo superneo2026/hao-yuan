@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import { skillTitle, t } from '../i18n'
 import { useMentions } from '../composables/useMentions'
 import DirPicker from './DirPicker.vue'
+import { workspaceRecreatedToast } from '../utils/workspace'
 import Icon from './Icon.vue'
 import MentionPicker from './MentionPicker.vue'
 
@@ -440,6 +441,7 @@ async function send() {
         let originId = state.currentId
         if (!originId) {
           const created = await createSession({ kind: 'auto', workspace })
+          workspaceRecreatedToast(created, toast, t)
           originId = created.id
         }
         await createOrchestration({
@@ -518,6 +520,7 @@ async function send() {
       let originId = state.currentId
       if (!originId) {
         const created = await createSession({ kind: 'auto', workspace })
+        workspaceRecreatedToast(created, toast, t)
         originId = created.id
       }
       await createOrchestration({
