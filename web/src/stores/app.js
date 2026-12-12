@@ -226,6 +226,55 @@ function dropOpenTab(id) {
   persistOpenTabs()
 }
 
+// In-memory conversation cache keyed by session id. Switching between sessions
+// is the common case in the workbench, yet every switch used to blank the
+// timeline and re-download the whole conversation (the largest sessions are
+// ~500KB of JSON). Keeping the parsed messages lets a revisit paint instantly
+// while a background revalidation overwrites it with fresh rows.
+const SESSION_CACHE_LIMIT = 8
+const sessionCache = new Map()
+
+function cacheGet(id) {
+  if (!id) return null
+  const entry = sessionCache.get(id)
+  if (!entry) return null
+  // Bump recency so the sessions in active rotation survive eviction.
+  sessionCache.delete(id)
+  sessionCache.set(id, entry)
+  return entry
+}
+
+function cacheSet(id, patch) {
+  if (!id) return
+  const entry = { ...(sessionCache.get(id) || {}), ...patch }
+  sessionCache.delete(id)
+  sessionCache.set(id, entry)
+  while (sessionCache.size > SESSION_CACHE_LIMIT) {
+    const oldest = sessionCache.keys().next().value
+    sessionCache.delete(oldest)
+  }
+}
+
+function cacheDrop(id) {
+  if (id) sessionCache.delete(id)
+}
+
+function cacheClear() {
+  sessionCache.clear()
+}
+
+// Warm the cache so the first click on a session is as fast as a revisit.
+// Hovering a session entry/tab fires this; failures are ignored on purpose.
+const prefetching = new Set()
+export function prefetchSession(id) {
+  if (!id || id === state.currentId || sessionCache.has(id) || prefetching.has(id)) return
+  prefetching.add(id)
+  api.messages(id)
+    .then((messages) => cacheSet(id, { messages: messages || [] }))
+    .catch(() => {})
+    .finally(() => prefetching.delete(id))
+}
+
 function updateSessionInList(patch) {
   if (!patch?.id) return
   const index = state.sessions.findIndex((item) => item.id === patch.id)
@@ -527,7 +576,12 @@ function startSessionStream(sessionId, afterId = 0) {
       sessionStream = null
       state.connection = 'connected'
       if (['done', 'error'].includes(event.status)) {
-        scheduleRefresh()
+        // A session that is already terminal ends the stream immediately with
+        // no new events. Refreshing then re-downloaded the whole conversation we
+        // had just fetched, so only refresh when the cursor actually advanced
+        // (the run produced events while we were connected).
+        const advanced = Number(event.last_seq ?? afterId) > Number(afterId || 0)
+        if (advanced) scheduleRefresh()
         loadSessions().catch(() => {})
       }
     }
@@ -788,6 +842,11 @@ export async function boot() {
     return
   }
   try {
+    // Start the (fairly large) session list in parallel with the metadata calls
+    // instead of waiting for them first. The session list and the health/models
+    // payload are independent, so overlapping them saves a full round-trip on
+    // first paint.
+    const sessionsPromise = loadSessions()
     const [health, models, plugins, skills, settings] = await Promise.all([
       api.health(),
       api.models(),
@@ -800,8 +859,10 @@ export async function boot() {
     state.plugins = plugins
     state.skills = skills
     state.settings = { ...state.settings, ...settings }
-    await loadPluginContributions()
-    await loadSessions()
+    // Nav contributions only decorate the sidebar; do not block the conversation
+    // from painting on them.
+    loadPluginContributions().catch(() => {})
+    await sessionsPromise
     const routed = sessionIdFromHash()
     if (routed && state.sessions.some((item) => item.id === routed)) {
       await selectSession(routed, false)
@@ -813,7 +874,9 @@ export async function boot() {
     }
     if (!state.settings.default_workspace) state.workspaceSetupOpen = true
     loadUsage().catch(() => {})
-    loadSupervisor().catch(() => {})
+    // The desktop SupervisorDock loads its own snapshot on mount, so the extra
+    // boot-time overview call only duplicated a heavy request (it scans every
+    // session's health) and competed with the conversation fetch.
     state.connection = 'connected'
     if (!sessionPollTimer) {
       sessionPollTimer = setInterval(() => {
@@ -866,14 +929,13 @@ export async function selectSession(id, navigate = true, options = {}) {
   // previous session's DOM before the network round-trips finish. Long sessions
   // can carry hundreds of messages; keeping them mounted makes switching lag.
   const listed = state.sessions.find((item) => item.id === id)
-  state.session = listed ? { ...listed } : null
-  state.messages = []
-  state.artifacts = []
-  state.snapshots = []
-  state.runs = []
   if (options.skipFetch) {
     // A freshly created session has no messages/artifacts yet. Paint it and
     // open its stream now instead of waiting on three extra round-trips.
+    state.session = listed ? { ...listed } : null
+    state.messages = []
+    state.artifacts = []
+    state.snapshots = []
     state.plan = safeJson(listed?.plan, { title: '', steps: [] })
     state.switching = false
     state.scrollTick++
@@ -884,14 +946,45 @@ export async function selectSession(id, navigate = true, options = {}) {
     state.changes = []
     return
   }
-  state.switching = true
-  try {
-    const [detail, messages, artifacts, snapshotData] = await Promise.all([
-      api.session(id),
-      api.messages(id),
-      api.artifacts(id),
-      api.snapshots(id)
-    ])
+
+  // Instant paint from cache: revisiting a session shows its conversation
+  // right away instead of a loading skeleton, then the network fetch below
+  // silently replaces the cached rows with authoritative ones.
+  const cached = cacheGet(id)
+  if (cached) {
+    state.session = cached.session || (listed ? { ...listed } : null)
+    state.messages = cached.messages || []
+    state.artifacts = cached.artifacts || []
+    state.snapshots = cached.snapshots || []
+    state.runs = cached.runs || []
+    state.plan = cached.plan || safeJson(cached.session?.plan || listed?.plan, { title: '', steps: [] })
+    state.switching = false
+    state.scrollTick++
+  } else {
+    state.session = listed ? { ...listed } : null
+    state.messages = []
+    state.artifacts = []
+    state.snapshots = []
+    state.plan = safeJson(listed?.plan, { title: '', steps: [] })
+    state.switching = true
+  }
+  state.tree = []
+  state.changes = []
+
+  // Fetch each slice independently. The conversation text is the only thing the
+  // reader waits on, so paint messages the moment they land instead of blocking
+  // them on artifacts/snapshots/session detail. requestToken guards against a
+  // slower response from a session we have already navigated away from.
+  const messagesPromise = api.messages(id).then((messages) => {
+    if (token !== requestToken) return
+    const rows = messages || []
+    state.messages = rows
+    state.switching = false
+    state.scrollTick++
+    cacheSet(id, { messages: rows })
+  })
+
+  const sessionPromise = api.session(id).then((detail) => {
     if (token !== requestToken) return
     state.session = detail.session
     state.session.pending = detail.session.pending
@@ -902,20 +995,25 @@ export async function selectSession(id, navigate = true, options = {}) {
     state.plan = safeJson(detail.session.plan, { title: '', steps: [] })
     if (detail.session.pending) state.live.approvals = [detail.session.pending]
     updateSessionInList(detail.session)
-    state.snapshots = snapshotData?.snapshots || []
-    const rows = messages || []
-    state.messages = rows
-    state.artifacts = artifacts
-    state.switching = false
-    state.scrollTick++
+    cacheSet(id, { session: state.session, runs: state.runs, plan: state.plan })
     startSessionStream(id, detail.session.last_event_id || 0)
-    state.tree = []
-    state.changes = []
-    if (state.rightPanelOpen) {
-      loadActivity(id).catch(() => {})
-    } else {
-      state.activity = { tools: {}, steps: 0, startedAt: 0, endedAt: 0 }
-    }
+    if (state.rightPanelOpen) loadActivity(id).catch(() => {})
+  })
+
+  const artifactsPromise = api.artifacts(id).then((artifacts) => {
+    if (token !== requestToken) return
+    state.artifacts = artifacts
+    cacheSet(id, { artifacts })
+  })
+
+  const snapshotsPromise = api.snapshots(id).then((snapshotData) => {
+    if (token !== requestToken) return
+    state.snapshots = snapshotData?.snapshots || []
+    cacheSet(id, { snapshots: state.snapshots })
+  })
+
+  try {
+    await Promise.all([messagesPromise, sessionPromise, artifactsPromise, snapshotsPromise])
   } catch (error) {
     if (token !== requestToken) return
     state.switching = false
@@ -968,20 +1066,31 @@ export function reorderSessionTabs(fromId, toId, edge = 'before') {
 }
 
 export async function refreshCurrent() {
-  if (!state.currentId) return
+  const id = state.currentId
+  if (!id) return
   try {
-    const detail = await api.session(state.currentId)
+    const detail = await api.session(id)
+    if (state.currentId !== id) return
     state.session = detail.session
     updateSessionInList(detail.session)
     state.plan = safeJson(detail.session.plan, { title: '', steps: [] })
     const [messages, artifacts, snapshotData] = await Promise.all([
-      api.messages(state.currentId),
-      api.artifacts(state.currentId),
-      api.snapshots(state.currentId)
+      api.messages(id),
+      api.artifacts(id),
+      api.snapshots(id)
     ])
+    if (state.currentId !== id) return
     state.messages = messages
     state.artifacts = artifacts
     state.snapshots = snapshotData?.snapshots || []
+    cacheSet(id, {
+      session: detail.session,
+      plan: state.plan,
+      messages: state.messages,
+      artifacts,
+      snapshots: state.snapshots,
+      runs: state.runs
+    })
     if (['done', 'error', 'idle'].includes(detail.session.status)) {
       state.live.streams = {}
       state.live.reasoning = {}
@@ -1179,6 +1288,7 @@ export async function hideSession(id) {
   const target = id || state.currentId
   if (!target) return
   await api.hideSession(target)
+  cacheDrop(target)
   dropOpenTab(target)
   await loadSessions()
   if (state.currentId !== target) return
@@ -1193,6 +1303,7 @@ export async function purgeSession(id) {
   if (!target) return
   await api.purgeSession(target)
   toast(t('toast.sessionDeleted'), 'good')
+  cacheDrop(target)
   dropOpenTab(target)
   await loadSessions()
   if (state.currentId !== target) return
@@ -1207,11 +1318,13 @@ export async function clearMessages() {
   state.messages = []
   state.artifacts = []
   state.snapshots = []
+  cacheSet(state.currentId, { messages: [], artifacts: [], snapshots: [] })
   toast(t('toast.conversationCleared'), 'good')
 }
 
 export async function purgeAllSessions() {
   const result = await api.purgeAllSessions()
+  cacheClear()
   state.openSessionIds = []
   persistOpenTabs()
   clearCurrentSession()

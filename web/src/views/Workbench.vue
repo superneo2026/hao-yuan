@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { closeSessionTab, closeSessionTabs, loadActivity, loadSessionTeams, reorderSessionTabs, renameSession, selectSession, startNewTask, state } from '../stores/app'
+import { closeSessionTab, closeSessionTabs, loadActivity, loadSessionTeams, prefetchSession, reorderSessionTabs, renameSession, selectSession, startNewTask, state } from '../stores/app'
 import { kindLabel, sessionTitle, t } from '../i18n'
 import { agentClass } from '../utils/agent'
 import AccountMenu from '../components/AccountMenu.vue'
@@ -334,6 +334,8 @@ function goConsole() {
         :data-tab-id="tab.id"
         :title="sessionTitle(tab)"
         draggable="true"
+        @mouseenter="prefetchSession(tab.id)"
+        @focus="prefetchSession(tab.id)"
         @click="openTab(tab)"
         @keydown.enter.prevent="openTab(tab)"
         @keydown.space.prevent="openTab(tab)"

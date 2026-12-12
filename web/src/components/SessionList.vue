@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { state, selectSession, hideSession, purgeSession } from '../stores/app'
+import { state, selectSession, prefetchSession, hideSession, purgeSession } from '../stores/app'
 import { formatRelativeTime, kindLabel, sessionTitle, t } from '../i18n'
 import { agentClass, agentIcon } from '../utils/agent'
 import Icon from './Icon.vue'
@@ -164,6 +164,8 @@ async function hide(session) {
         :key="session.id"
         class="session-item"
         :class="{ active: state.currentId === session.id, hidden: session.hidden }"
+        @mouseenter="prefetchSession(session.id)"
+        @focus="prefetchSession(session.id)"
         @click="open(session)"
       >
         <span class="session-icon" :class="[agentClass(session.kind), { running: ['running','queued'].includes(session.status) }]">
