@@ -6,12 +6,14 @@ import AiOrb from '../../components/AiOrb.vue'
 import ExecutionTrace from '../../components/ExecutionTrace.vue'
 import Icon from '../../components/Icon.vue'
 import Markdown from '../../components/Markdown.vue'
+import SentPromptModal from '../../components/SentPromptModal.vue'
 
 const scroller = ref(null)
 const autoScroll = ref(true)
 const activityOpen = reactive({})
 const liveActivityOpen = ref(false)
 const now = ref(Date.now())
+const sentPreview = ref(null)
 let ticking = null
 let scrollScheduled = false
 
@@ -59,7 +61,8 @@ const groups = computed(() => {
     }
     if (message.role === 'user') {
       turn = null
-      out.push({ kind: 'user', id: message.id, content: message.content, created_at: message.created_at })
+      const meta = typeof message.meta === 'object' && message.meta ? message.meta : parseJson(message.meta, {})
+      out.push({ kind: 'user', id: message.id, content: message.content, created_at: message.created_at, meta })
       continue
     }
     if (message.role === 'assistant') {
@@ -208,6 +211,21 @@ function timeLabel(value) {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+function mentionCount(meta) {
+  if (!meta) return 0
+  return (
+    (meta.agent_mentions?.length || 0) +
+    (meta.team_mentions?.length || 0) +
+    (meta.doc_mentions?.length || 0) +
+    (meta.skill_mentions?.length || 0) +
+    (meta.connector_mentions?.length || 0)
+  )
+}
+
+function openSentPreview(group) {
+  sentPreview.value = { content: group.content || '', meta: group.meta || {} }
+}
+
 watch(
   [() => state.scrollTick, liveText, liveReasoning, liveTools, () => state.messages.length],
   () => {
@@ -273,6 +291,12 @@ onBeforeUnmount(() => {
         <template v-for="group in groups" :key="group.id">
           <div v-if="group.kind === 'user'" class="m-user-row">
             <div class="m-user-bubble">{{ group.content }}</div>
+            <button v-if="mentionCount(group.meta)" type="button" class="m-sent-btn" @click="openSentPreview(group)">
+              <Icon name="layers" :size="11" />
+              {{ t('chat.viewSent', {}, '查看发送内容') }}
+              <span class="m-sent-count">{{ mentionCount(group.meta) }}</span>
+              <Icon name="chevron-right" :size="11" />
+            </button>
             <span v-if="timeLabel(group.created_at)" class="m-time">{{ timeLabel(group.created_at) }}</span>
           </div>
 
@@ -368,6 +392,13 @@ onBeforeUnmount(() => {
       <Icon name="chevron-down" :size="14" /> {{ t('chat.latest') }}
     </button>
   </div>
+
+  <SentPromptModal
+    v-if="sentPreview"
+    :content="sentPreview.content"
+    :meta="sentPreview.meta"
+    @close="sentPreview = null"
+  />
 </template>
 
 <style scoped>
@@ -380,6 +411,9 @@ onBeforeUnmount(() => {
 .m-empty h2 { margin: 0; font-size: 24px; letter-spacing: -.045em; background: linear-gradient(120deg, var(--ink) 26%, color-mix(in srgb, var(--agent, var(--brand)) 72%, var(--ink)) 78%, var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .m-workspace { display: inline-block; max-width: 84%; margin-top: 14px; padding: 5px 10px; border-radius: 9px; background: color-mix(in srgb, var(--surface) 72%, transparent); border: 1px solid var(--line); color: var(--faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.m-sent-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border-radius: 999px; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); font-size: 11px; font-weight: 550; }
+.m-sent-btn:active { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.m-sent-count { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); font-size: 9.5px; font-weight: 700; }
 .m-user-bubble { position: relative; max-width: 86%; padding: 10px 13px; border-radius: 18px 18px 6px 18px; background: var(--user-bubble); color: var(--user-bubble-ink); border: 1px solid var(--user-border); box-shadow: 0 12px 30px var(--user-glow), inset 0 1px 0 rgba(255,255,255,.20); font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 .m-time { font-size: 9.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .m-system-notice { border: 1px dashed color-mix(in srgb, var(--brand) 26%, var(--line)); border-radius: 13px; background: color-mix(in srgb, var(--surface-2) 55%, transparent); padding: 10px 12px 11px; color: var(--ink-2); font-size: 12.5px; line-height: 1.68; }

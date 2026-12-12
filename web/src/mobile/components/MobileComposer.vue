@@ -66,27 +66,22 @@ const activeTeam = computed(
 const appendTarget = ref('')
 const {
   roleMentions,
+  teamMentions,
   docMentions,
-  pickerKind,
-  roleOptions,
-  docOptions,
-  rolesLoading,
-  docsLoading,
-  selectedRoleKeys,
-  selectedDocKeys,
+  skillMentions,
+  connectorMentions,
+  pickerOpen,
+  loading: mentionLoading,
+  options: mentionOptions,
+  selectedKeys: mentionSelectedKeys,
   mentionCount,
   open: openMention,
   close: closeMention,
-  toggleRole,
-  toggleDoc,
-  removeRole,
-  removeDoc,
+  toggle: toggleMention,
+  removeKind,
   clear: clearMentions,
   payload: mentionPayload
 } = useMentions()
-const pickerOptions = computed(() => (pickerKind.value === 'doc' ? docOptions.value : roleOptions.value))
-const pickerSelected = computed(() => (pickerKind.value === 'doc' ? selectedDocKeys.value : selectedRoleKeys.value))
-const pickerLoading = computed(() => (pickerKind.value === 'doc' ? docsLoading.value : rolesLoading.value))
 const pickerBottom = ref(110)
 const planning = ref(false)
 
@@ -134,9 +129,9 @@ function pickerBottomFor() {
   return Math.max(70, Math.min(viewport - 40, viewport - rect.top + 8))
 }
 
-function openPicker(kind) {
+function openPicker() {
   pickerBottom.value = pickerBottomFor()
-  openMention(kind)
+  openMention()
 }
 
 function onBeforeInput(event) {
@@ -149,16 +144,15 @@ function onBeforeInput(event) {
   const before = (el?.value || '').slice(0, pos)
   if (before && /[A-Za-z0-9_]$/.test(before)) return
   event.preventDefault()
-  openPicker(char === '@' ? 'role' : 'doc')
+  openPicker()
 }
 
 function onMentionToggle(option) {
-  if (pickerKind.value === 'doc') toggleDoc(option)
-  else toggleRole(option)
+  toggleMention(option)
 }
 
-watch(pickerKind, (kind, prev) => {
-  if (!kind && prev) nextTick(() => textarea.value?.focus())
+watch(pickerOpen, (open, prev) => {
+  if (!open && prev) nextTick(() => textarea.value?.focus())
 })
 
 function resetInput() {
@@ -173,7 +167,15 @@ async function send() {
   if (!content || state.busy.sending || planning.value) return
   const mention = mentionPayload()
   const mentionedAgents = mention.agents
+  const planAgents = mention.planAgents
   const mentionedDocs = mention.docs
+  const mentionExtra = {
+    agents: mentionedAgents,
+    docs: mentionedDocs,
+    skills: mention.skills,
+    connectors: mention.connectors,
+    teams: mention.teams
+  }
   const docIds = mentionedDocs.map((item) => item.id)
   if (activeTeam.value) {
     state.busy.sending = true
@@ -190,10 +192,10 @@ async function send() {
     }
     return
   }
-  if (mentionedAgents.length >= 2) {
+  if (planAgents.length >= 2) {
     planning.value = true
     try {
-      const names = mentionedAgents.map((item) => item.name)
+      const names = planAgents.map((item) => item.name)
       const plan = await planMultiAgent(content, {
         provider: currentSession.value?.provider || '',
         model: currentSession.value?.model || '',
@@ -230,7 +232,7 @@ async function send() {
         const reason = plan?.reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
         resetInput()
         toast(t('chat.mentionFallbackRole', { reason, role: chosen }, '模型判断：{reason}，改用「{role}」执行'), 'info', 4800)
-        await sendMessage(content, { agent: chosen, agents: mentionedAgents, docs: mentionedDocs })
+        await sendMessage(content, { ...mentionExtra, agent: chosen })
       }
     } catch (error) {
       toast(error.message, 'bad', 7000)
@@ -239,9 +241,9 @@ async function send() {
     }
     return
   }
-  const agent = mentionedAgents.length === 1 ? mentionedAgents[0].name : ''
+  const agent = planAgents.length === 1 ? planAgents[0].name : ''
   resetInput()
-  await sendMessage(content, { agent, agents: mentionedAgents, docs: mentionedDocs })
+  await sendMessage(content, { ...mentionExtra, agent })
 }
 
 function onKeydown(event) {
@@ -330,12 +332,27 @@ async function chooseDir(path) {
         <span v-for="role in roleMentions" :key="'role-' + role.name" class="m-mention-chip role">
           <Icon name="user" :size="10" />
           <span class="truncate">{{ role.label }}</span>
-          <button type="button" @click.stop="removeRole(role.name)"><Icon name="close" :size="9" /></button>
+          <button type="button" @click.stop="removeKind('role', role.name)"><Icon name="close" :size="9" /></button>
+        </span>
+        <span v-for="team in teamMentions" :key="'team-' + team.name" class="m-mention-chip team">
+          <Icon name="network" :size="10" />
+          <span class="truncate">{{ team.label }}</span>
+          <button type="button" @click.stop="removeKind('team', team.name)"><Icon name="close" :size="9" /></button>
         </span>
         <span v-for="doc in docMentions" :key="'doc-' + doc.id" class="m-mention-chip doc">
           <Icon name="book" :size="10" />
           <span class="truncate">{{ doc.title }}</span>
-          <button type="button" @click.stop="removeDoc(doc.id)"><Icon name="close" :size="9" /></button>
+          <button type="button" @click.stop="removeKind('doc', doc.id)"><Icon name="close" :size="9" /></button>
+        </span>
+        <span v-for="skill in skillMentions" :key="'skill-' + skill.name" class="m-mention-chip skill">
+          <Icon name="sparkles" :size="10" />
+          <span class="truncate">{{ skill.label }}</span>
+          <button type="button" @click.stop="removeKind('skill', skill.name)"><Icon name="close" :size="9" /></button>
+        </span>
+        <span v-for="connector in connectorMentions" :key="'connector-' + connector.name" class="m-mention-chip connector">
+          <Icon name="puzzle" :size="10" />
+          <span class="truncate">{{ connector.label }}</span>
+          <button type="button" @click.stop="removeKind('connector', connector.name)"><Icon name="close" :size="9" /></button>
         </span>
       </div>
       <textarea
@@ -351,13 +368,9 @@ async function chooseDir(path) {
       />
       <div class="m-toolbar">
         <div class="m-toolbar-scroll">
-          <button type="button" class="m-chip m-chip-mention" :aria-label="t('chat.mentionRole', {}, '@ 角色')" @click="openPicker('role')">
-            <Icon name="user" :size="13" />
-            <span>{{ t('chat.mentionRole', {}, '@ 角色') }}</span>
-          </button>
-          <button type="button" class="m-chip m-chip-mention" :aria-label="t('chat.mentionDoc', {}, '# 文档')" @click="openPicker('doc')">
-            <Icon name="book" :size="13" />
-            <span>{{ t('chat.mentionDoc', {}, '# 文档') }}</span>
+          <button type="button" class="m-chip m-chip-mention" :aria-label="t('chat.mentionRef', {}, '@ 引用')" @click="openPicker">
+            <Icon name="layers" :size="13" />
+            <span>{{ t('chat.mentionRef', {}, '@ 引用') }}</span>
           </button>
           <button type="button" class="m-chip" v-tip="currentSession?.workspace || t('chat.noWorkspace')" :aria-label="workspaceLabel" @click="showDir = true">
             <Icon name="folder" :size="13" />
@@ -419,11 +432,10 @@ async function chooseDir(path) {
 
     <DirPicker v-if="showDir" :initial="currentSession?.workspace || ''" @close="showDir = false" @select="chooseDir" />
     <MentionPicker
-      v-if="pickerKind"
-      :kind="pickerKind"
-      :options="pickerOptions"
-      :selected="pickerSelected"
-      :loading="pickerLoading"
+      v-if="pickerOpen"
+      :options="mentionOptions"
+      :selected="mentionSelectedKeys"
+      :loading="mentionLoading"
       :bottom="pickerBottom"
       @toggle="onMentionToggle"
       @close="closeMention"
@@ -466,6 +478,8 @@ async function chooseDir(path) {
 .m-mention-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 12px 0; }
 .m-mention-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 200px; height: 22px; padding: 0 4px 0 7px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 550; }
 .m-mention-chip.role { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.m-mention-chip.team, .m-mention-chip.skill { color: var(--brand-2, #a78bfa); border-color: color-mix(in srgb, var(--brand-2, #a78bfa) 30%, transparent); background: color-mix(in srgb, var(--brand-2, #a78bfa) 12%, transparent); }
+.m-mention-chip.connector { color: var(--warn, #f59e0b); border-color: color-mix(in srgb, var(--warn, #f59e0b) 30%, transparent); background: color-mix(in srgb, var(--warn, #f59e0b) 12%, transparent); }
 .m-mention-chip button { display: grid; place-items: center; width: 15px; height: 15px; flex: 0 0 15px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; opacity: .65; }
 .m-mention-chip button:active { opacity: 1; background: color-mix(in srgb, currentColor 14%, transparent); }
 .m-input { display: block; width: 100%; min-height: 46px; max-height: 160px; padding: 12px 15px 4px; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink); font-size: 16px; line-height: 1.5; }

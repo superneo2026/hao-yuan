@@ -9,6 +9,7 @@ import TeamSummaryCard from './TeamSummaryCard.vue'
 import ExecutionTrace from './ExecutionTrace.vue'
 import Icon from './Icon.vue'
 import Markdown from './Markdown.vue'
+import SentPromptModal from './SentPromptModal.vue'
 
 const scroller = ref(null)
 const autoScroll = ref(true)
@@ -17,6 +18,7 @@ const liveActivityOpen = ref(true)
 const activeQuestionId = ref('')
 const now = ref(Date.now())
 const copiedKey = ref('')
+const sentPreview = ref(null)
 let ticking = null
 let scrollScheduled = false
 let copiedTimer = null
@@ -397,6 +399,24 @@ function timeLabel(value) {
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
+
+function hasMentions(meta) {
+  return Boolean(
+    meta?.agent_mentions?.length ||
+      meta?.team_mentions?.length ||
+      meta?.doc_mentions?.length ||
+      meta?.skill_mentions?.length ||
+      meta?.connector_mentions?.length
+  )
+}
+
+function openSentPreview(group) {
+  sentPreview.value = {
+    id: group.id,
+    content: group.content || '',
+    meta: normalizeMeta(group.meta)
+  }
+}
 </script>
 
 <template>
@@ -431,13 +451,25 @@ function timeLabel(value) {
                 <span v-if="timeLabel(group.created_at)" class="log-time">{{ timeLabel(group.created_at) }}</span>
               </div>
               <div class="user-text">{{ group.content }}</div>
-              <div v-if="group.meta?.agent_mentions?.length || group.meta?.doc_mentions?.length" class="user-mentions">
+              <div v-if="hasMentions(group.meta)" class="user-mentions">
                 <span v-for="agent in group.meta.agent_mentions || []" :key="'a-' + agent.name" class="user-mention role">
                   <Icon name="user" :size="10" />{{ agent.label || agent.name }}
+                </span>
+                <span v-for="team in group.meta.team_mentions || []" :key="'t-' + team.name" class="user-mention team">
+                  <Icon name="network" :size="10" />{{ team.label || team.name }}
                 </span>
                 <span v-for="doc in group.meta.doc_mentions || []" :key="'d-' + doc.id" class="user-mention doc">
                   <Icon name="book" :size="10" />{{ doc.title || doc.id }}
                 </span>
+                <span v-for="skill in group.meta.skill_mentions || []" :key="'s-' + skill.name" class="user-mention skill">
+                  <Icon name="sparkles" :size="10" />{{ skill.label || skill.name }}
+                </span>
+                <span v-for="connector in group.meta.connector_mentions || []" :key="'c-' + connector.name" class="user-mention connector">
+                  <Icon name="puzzle" :size="10" />{{ connector.label || connector.name }}
+                </span>
+                <button type="button" class="user-mention-more" @click="openSentPreview(group)">
+                  <Icon name="eye" :size="10" />{{ t('chat.viewSent', {}, '查看发送内容') }}
+                </button>
               </div>
               <div class="user-foot">
                 <button class="ghost-icon" :title="t('common.copy')" @click="copy(group.content, group.id)">
@@ -587,6 +619,12 @@ function timeLabel(value) {
       </button>
     </div>
   </div>
+  <SentPromptModal
+    v-if="sentPreview"
+    :content="sentPreview.content"
+    :meta="sentPreview.meta"
+    @close="sentPreview = null"
+  />
 </template>
 
 <style scoped>
@@ -634,6 +672,11 @@ function timeLabel(value) {
 .user-mentions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; max-width: min(72%, 580px); }
 .user-mention { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 10.5px; font-weight: 550; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
 .user-mention.role { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.user-mention.team { color: var(--brand-2, #a78bfa); border-color: color-mix(in srgb, var(--brand-2, #a78bfa) 30%, transparent); background: color-mix(in srgb, var(--brand-2, #a78bfa) 12%, transparent); }
+.user-mention.skill { color: var(--brand-2, #a78bfa); border-color: color-mix(in srgb, var(--brand-2, #a78bfa) 30%, transparent); background: color-mix(in srgb, var(--brand-2, #a78bfa) 12%, transparent); }
+.user-mention.connector { color: var(--warn, #f59e0b); border-color: color-mix(in srgb, var(--warn, #f59e0b) 30%, transparent); background: color-mix(in srgb, var(--warn, #f59e0b) 12%, transparent); }
+.user-mention-more { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 10.5px; font-weight: 600; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); cursor: pointer; transition: .14s var(--ease, ease); }
+.user-mention-more:hover { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .assistant-block {
   position: relative;
   padding: 14px 16px 14px 18px;

@@ -157,11 +157,25 @@ class MentionDoc(BaseModel):
     base_name: str = ""
 
 
+class MentionRef(BaseModel):
+    name: str
+    label: str = ""
+
+
+class MentionTeam(BaseModel):
+    name: str
+    label: str = ""
+    members: list[str] = []
+
+
 class MessageSend(BaseModel):
     content: str
     locale: str = ""
     agents: list[MentionAgent] = []
     docs: list[MentionDoc] = []
+    skills: list[MentionRef] = []
+    connectors: list[MentionRef] = []
+    teams: list[MentionTeam] = []
     agent: str = ""
 
 
@@ -586,8 +600,19 @@ async def get_messages(session_id: str, limit: int = 0, before: int = 0):
     return ok(rows)
 
 
+def _mention_refs(items: list[MentionRef], seen: set[str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in items:
+        name = (item.name or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append({"name": name, "label": (item.label or name).strip()})
+    return out
+
+
 def _mention_meta(body: MessageSend) -> dict[str, Any]:
-    """把前端结构化 @角色 / #文档 选择整理成随消息持久化的元数据。"""
+    """把前端结构化 @ 选择（角色/团队/文档/技能/连接器）整理成随消息持久化的元数据。"""
     agents: list[dict[str, str]] = []
     seen_agents: set[str] = set()
     for item in body.agents or []:
@@ -610,6 +635,22 @@ def _mention_meta(body: MessageSend) -> dict[str, Any]:
                 "base_name": (item.base_name or "").strip(),
             }
         )
+    skills = _mention_refs(body.skills or [], set())
+    connectors = _mention_refs(body.connectors or [], set())
+    teams: list[dict[str, Any]] = []
+    seen_teams: set[str] = set()
+    for item in body.teams or []:
+        name = (item.name or "").strip()
+        if not name or name in seen_teams:
+            continue
+        seen_teams.add(name)
+        teams.append(
+            {
+                "name": name,
+                "label": (item.label or name).strip(),
+                "members": [str(member).strip() for member in (item.members or []) if str(member).strip()],
+            }
+        )
     override = (body.agent or "").strip()
     if not override and len(agents) == 1:
         override = agents[0]["name"]
@@ -618,8 +659,14 @@ def _mention_meta(body: MessageSend) -> dict[str, Any]:
         meta["agent"] = override
     if agents:
         meta["agent_mentions"] = agents
+    if teams:
+        meta["team_mentions"] = teams
     if docs:
         meta["doc_mentions"] = docs
+    if skills:
+        meta["skill_mentions"] = skills
+    if connectors:
+        meta["connector_mentions"] = connectors
     return meta
 
 

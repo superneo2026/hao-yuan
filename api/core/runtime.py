@@ -1091,6 +1091,11 @@ class AgentRuntime:
             for item in (user_meta.get("doc_mentions") or [])
             if isinstance(item, dict) and str(item.get("id") or "").strip()
         ]
+        mention_skills = [
+            str(item.get("name")).strip()
+            for item in (user_meta.get("skill_mentions") or [])
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        ]
 
         try:
             session_meta = json.loads(session.get("meta") or "{}")
@@ -1145,8 +1150,9 @@ class AgentRuntime:
         run = await self.storage.create_run(session_id, provider, model, text)
         run_id = run["id"]
 
-        matched, skill_how = ([], "no skills") if (qa or casual or inspect) and not session.get("skills") else self.skills.match(
-            requested, text, self._selected_skills(session)
+        selected_skills = list(dict.fromkeys([*self._selected_skills(session), *mention_skills]))
+        matched, skill_how = ([], "no skills") if (qa or casual or inspect) and not selected_skills else self.skills.match(
+            requested, text, selected_skills
         )
         matched = relevant_skills(matched, text)
         payload_skills = [{"name": skill.name, "title": skill.title, "source": skill.source} for skill in matched]
