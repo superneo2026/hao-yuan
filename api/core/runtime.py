@@ -673,6 +673,85 @@ def budget_contract(text: str) -> str:
 
 _DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
+_DATE_PLACEHOLDER_TOKEN_RE = re.compile(r"\{([^{}]*)\}")
+_DATE_MARKER_RE = re.compile(r"年|月|日|yyyy|yy|mm|dd", re.I)
+_DATE_MARKERS = {
+    "年": "%Y", "yyyy": "%Y", "yy": "%y",
+    "月": "%m", "mm": "%m",
+    "日": "%d", "dd": "%d",
+}
+_DATE_SEP_CHARS = set("-_./\\ ")
+_DATE_WORD_TOKENS = {"date", "today", "当前日期", "今天", "日期", "当日", "年月日"}
+_PERCENT_DATE_RUN_RE = re.compile(r"(?:%[Yymd])+(?:[\-_./\\](?:%[Yymd])+)*")
+
+
+def _format_date_placeholder(body: str, now: datetime) -> str | None:
+    """Render a date template such as ``年-月-日`` / ``YYYY-MM-DD`` to the date.
+
+    Returns ``None`` when the token is not a pure date template, so unrelated
+    ``{...}`` text in a path is left untouched.
+    """
+    text = (body or "").strip()
+    if not text:
+        return None
+    if text.lower() in _DATE_WORD_TOKENS:
+        return now.strftime("%Y-%m-%d")
+    rendered: list[str] = []
+    index = 0
+    found = False
+    while index < len(text):
+        match = _DATE_MARKER_RE.match(text, index)
+        if match:
+            rendered.append(_DATE_MARKERS[match.group(0).lower()])
+            found = True
+            index = match.end()
+            continue
+        char = text[index]
+        if char in _DATE_SEP_CHARS:
+            rendered.append(char)
+            index += 1
+            continue
+        return None
+    return now.strftime("".join(rendered)) if found else None
+
+
+def _expand_date_placeholders(value: str, now: datetime | None = None) -> str:
+    """Expand ``{年-月-日}`` / ``{YYYY-MM-DD}`` / ``%Y-%m-%d`` to the current date.
+
+    Users name an output directory like ``D:\\out\\{年-月-日}\\`` meaning "today's
+    date". Reading the braces literally made a run fail: the agent created
+    ``D:\\out\\2026-12-14\\index.html`` but the readiness check still looked for
+    the literal ``D:\\out\\{年-月-日}`` folder and reported the deliverable as
+    missing.
+    """
+    if not value or ("{" not in value and "%" not in value):
+        return value
+    moment = now or datetime.now()
+
+    def render_token(match: re.Match[str]) -> str:
+        rendered = _format_date_placeholder(match.group(1), moment)
+        return rendered if rendered is not None else match.group(0)
+
+    expanded = _DATE_PLACEHOLDER_TOKEN_RE.sub(render_token, value)
+
+    def render_percent(match: re.Match[str]) -> str:
+        rendered = match.group(0)
+        for token, fmt in (("%Y", "%Y"), ("%y", "%y"), ("%m", "%m"), ("%d", "%d")):
+            rendered = rendered.replace(token, moment.strftime(fmt))
+        return rendered
+
+    return _PERCENT_DATE_RUN_RE.sub(render_percent, expanded)
+
+
+def _contains_date_placeholder(text: str) -> bool:
+    if not text or ("{" not in text and "%" not in text):
+        return False
+    moment = datetime.now()
+    for match in _DATE_PLACEHOLDER_TOKEN_RE.finditer(text):
+        if _format_date_placeholder(match.group(1), moment) is not None:
+            return True
+    return bool(_PERCENT_DATE_RUN_RE.search(text))
+
 
 def _normalize_output_target(raw: str) -> str | None:
     """Turn a matched path/URI into an absolute local path.
@@ -680,9 +759,13 @@ def _normalize_output_target(raw: str) -> str | None:
     Handles ``file:///D:/...`` and the ``e:///D:/...`` corruption produced when
     the ``e`` of ``file`` is mistaken for a drive letter. Windows drive paths
     are recognised explicitly because ``os.path.isabs`` does not treat them as
-    absolute on POSIX.
+    absolute on POSIX. Date placeholders are expanded before the surrounding
+    punctuation is trimmed so a trailing ``\\{年-月-日}`` still matches.
     """
-    value = (raw or "").strip().strip("'\"<>()[]{}，。；;、）】")
+    value = (raw or "").strip()
+    if not value:
+        return None
+    value = _expand_date_placeholders(value).strip("'\"<>()[]{}，。；;、）】")
     if not value:
         return None
     if value.lower().startswith("file:///"):
@@ -1478,6 +1561,14 @@ class AgentRuntime:
         contract = budget_contract(user_text)
         if contract:
             system += contract
+        if output_targets and _contains_date_placeholder(user_text):
+            system += (
+                "\n\n# Resolved delivery paths (date placeholders expanded)\n"
+                + "\n".join(f"- {target}" for target in output_targets)
+                + "\nThe requested path used a date placeholder such as {年-月-日}; it is resolved to the current "
+                "date above. Write the deliverable to these exact paths. Create the directory and any missing "
+                "parent directories if they do not exist yet."
+            )
         if orch_role in ("research", "reviewer"):
             system += (
                 "\n\n# Orchestration role\n"
