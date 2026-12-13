@@ -24,6 +24,7 @@ const menu = [
   { path: '/m/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
   { path: '/m/connectors', labelKey: 'connectors.title', icon: 'key' },
   { path: '/m/usage', labelKey: 'nav.usage', icon: 'chart' },
+  { path: '/m/data', labelKey: 'nav.data', icon: 'database' },
   { path: '/m/settings', labelKey: 'nav.settings', icon: 'settings' }
 ]
 

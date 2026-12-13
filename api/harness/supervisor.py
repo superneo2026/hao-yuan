@@ -392,7 +392,8 @@ async def watch_loop(harness) -> None:
                     item = {**item, "health": "error", "error": reason}
                 if item["health"] == "error":
                     await _auto_resume(harness, item)
-            await harness.events.emit("*", "supervisor.snapshot", snap)
+            # 快照只需实时推送给前端，落库会在 events 表里堆积成 GB 级，改为只广播。
+            await harness.events.emit("*", "supervisor.snapshot", snap, persist=False)
         except asyncio.CancelledError:
             raise
         except Exception:

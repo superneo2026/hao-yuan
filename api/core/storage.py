@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,20 @@ import aiosqlite
 
 from core.pricing import estimate_cost
 from core.redact import redact_text, redact_value
+
+# SQLITE_BUSY 是并发写的正常现象（不是数据损坏），重试而不是直接失败。
+_BUSY_ATTEMPTS = 3
+_BUSY_BACKOFF_SEC = 0.5
+
+
+def _is_busy_error(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return (
+        "database is locked" in text
+        or "database table is locked" in text
+        or "is busy" in text
+        or "sqlite_busy" in text
+    )
 
 
 def now() -> str:
@@ -299,7 +315,7 @@ class Storage:
     async def connect(self):
         db = await aiosqlite.connect(self.db_path)
         db.row_factory = aiosqlite.Row
-        await db.execute("PRAGMA busy_timeout=8000")
+        await db.execute("PRAGMA busy_timeout=10000")
         # WAL + NORMAL 在保证崩溃安全的前提下显著降低每步事件/消息落盘延迟。
         await db.execute("PRAGMA synchronous=NORMAL")
         await db.execute("PRAGMA temp_store=MEMORY")
@@ -309,23 +325,47 @@ class Storage:
         finally:
             await db.close()
 
+    async def _retry_busy(self, operation):
+        """Retry a short DB operation when SQLite reports BUSY/LOCKED.
+
+        ``busy_timeout`` already waits inside SQLite, but concurrent writers can
+        still exhaust it under bursts (checkpoint, batch flush, subagents). A
+        transient lock must not turn into a failed task, so we reopen and retry
+        with exponential backoff before giving up.
+        """
+        attempt = 0
+        while True:
+            try:
+                return await operation()
+            except sqlite3.OperationalError as exc:
+                if attempt >= _BUSY_ATTEMPTS - 1 or not _is_busy_error(exc):
+                    raise
+                await asyncio.sleep(_BUSY_BACKOFF_SEC * (2 ** attempt))
+                attempt += 1
+
     async def _fetch(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
-        async with self.connect() as db:
-            async with db.execute(sql, params) as cur:
-                rows = await cur.fetchall()
-        return [dict(r) for r in rows]
+        async def run() -> list[dict[str, Any]]:
+            async with self.connect() as db:
+                async with db.execute(sql, params) as cur:
+                    rows = await cur.fetchall()
+            return [dict(r) for r in rows]
+
+        return await self._retry_busy(run)
 
     async def _one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
         rows = await self._fetch(sql, params)
         return rows[0] if rows else None
 
     async def _write(self, sql: str, params: tuple = ()) -> int:
-        async with self.connect() as db:
-            cur = await db.execute(sql, params)
-            last = cur.lastrowid or 0
-            await cur.close()
-            await db.commit()
-        return last
+        async def run() -> int:
+            async with self.connect() as db:
+                cur = await db.execute(sql, params)
+                last = cur.lastrowid or 0
+                await cur.close()
+                await db.commit()
+            return last
+
+        return await self._retry_busy(run)
 
     async def create_session(
         self,
@@ -554,21 +594,25 @@ class Storage:
     async def append_events_batch(self, items: list[dict[str, Any]]) -> None:
         if not items:
             return
-        async with self.connect() as db:
-            await db.executemany(
-                "INSERT INTO events(session_id, run_id, type, payload, created_at) VALUES (?,?,?,?,?)",
-                [
-                    (
-                        item["session_id"],
-                        item.get("run_id", ""),
-                        item["type"],
-                        json.dumps(item.get("payload") or {}, ensure_ascii=False),
-                        item.get("created_at") or now(),
-                    )
-                    for item in items
-                ],
-            )
-            await db.commit()
+
+        async def run() -> None:
+            async with self.connect() as db:
+                await db.executemany(
+                    "INSERT INTO events(session_id, run_id, type, payload, created_at) VALUES (?,?,?,?,?)",
+                    [
+                        (
+                            item["session_id"],
+                            item.get("run_id", ""),
+                            item["type"],
+                            json.dumps(item.get("payload") or {}, ensure_ascii=False),
+                            item.get("created_at") or now(),
+                        )
+                        for item in items
+                    ],
+                )
+                await db.commit()
+
+        await self._retry_busy(run)
 
     async def list_events(
         self,
@@ -1006,7 +1050,23 @@ class Storage:
                 await cur.close()
             await db.commit()
 
-    async def maintenance(self, vacuum: bool = False) -> dict[str, Any]:
+    async def prune_events(self, days: int) -> int:
+        """Drop event rows older than ``days`` while keeping active sessions intact."""
+        if not days or days <= 0:
+            return 0
+        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        async with self.connect() as db:
+            cur = await db.execute(
+                "DELETE FROM events WHERE created_at < ? AND session_id NOT IN"
+                " (SELECT id FROM sessions WHERE status IN ('running','queued','waiting_input'))",
+                (cutoff,),
+            )
+            deleted = cur.rowcount or 0
+            await cur.close()
+            await db.commit()
+        return max(0, deleted)
+
+    async def maintenance(self, vacuum: bool = False, prune_days: int = 0) -> dict[str, Any]:
         """Cheap periodic upkeep: fold the WAL back into the DB and refresh
         SQLite's query planner. ``VACUUM`` is opt-in because it takes an
         exclusive lock and is slow on large databases (ours is 100s of MB)."""
@@ -1015,6 +1075,11 @@ class Storage:
                 cur = await db.execute(statement)
                 await cur.close()
             await db.commit()
+        pruned = 0
+        try:
+            pruned = await self.prune_events(prune_days)
+        except Exception:
+            pruned = 0
         if vacuum:
             await self.vacuum()
-        return {"vacuum": bool(vacuum)}
+        return {"vacuum": bool(vacuum), "events_pruned": pruned}

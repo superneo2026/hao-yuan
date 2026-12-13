@@ -11,6 +11,7 @@ from configs.configs import (
     DATA_DIR,
     DB_PATH,
     DEFAULT_AGENT,
+    EVENTS_RETENTION_DAYS,
     GITIGNORE_PLUGINS_DIR,
     MAINTENANCE_INTERVAL,
     MAINTENANCE_VACUUM,
@@ -109,8 +110,14 @@ class Harness:
         await asyncio.sleep(min(300.0, max(30.0, MAINTENANCE_INTERVAL)))
         while True:
             try:
-                await self.storage.maintenance(vacuum=MAINTENANCE_VACUUM)
-                await self.events.emit("*", "maintenance.compacted", {"vacuum": MAINTENANCE_VACUUM})
+                result = await self.storage.maintenance(
+                    vacuum=MAINTENANCE_VACUUM, prune_days=EVENTS_RETENTION_DAYS
+                )
+                await self.events.emit(
+                    "*",
+                    "maintenance.compacted",
+                    {"vacuum": result.get("vacuum"), "events_pruned": result.get("events_pruned", 0)},
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

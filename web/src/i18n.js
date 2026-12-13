@@ -129,6 +129,7 @@ const connectorMessages = {
 // 角色/知识库等新增能力的补充翻译（不在主 messages 大表内，避免逐块改动）
 const EXTRA_I18N = {
   'nav.knowledge': { 'zh-CN': '知识库', 'zh-TW': '知識庫', en: 'Knowledge', ja: 'ナレッジ', de: 'Wissen', ko: '지식 베이스', fr: 'Connaissances', es: 'Conocimiento', 'pt-BR': 'Conhecimento', it: 'Conoscenza', pl: 'Wiedza' },
+  'nav.data': { 'zh-CN': '数据管理', 'zh-TW': '資料管理', en: 'Data', ja: 'データ管理', de: 'Daten', ko: '데이터 관리', fr: 'Données', es: 'Datos', 'pt-BR': 'Dados', it: 'Dati', pl: 'Dane' },
   'chat.kbLabel': { 'zh-CN': '知识库', 'zh-TW': '知識庫', en: 'Knowledge', ja: 'ナレッジ', de: 'Wissen', ko: '지식 베이스', fr: 'Connaissances', es: 'Conocimiento', 'pt-BR': 'Conhecimento', it: 'Conoscenza', pl: 'Wiedza' },
   'chat.exec': { 'zh-CN': '执行者', 'zh-TW': '執行者', en: 'Executor', ja: '実行者', de: 'Ausführender', ko: '실행자', fr: 'Exécutant', es: 'Ejecutor', 'pt-BR': 'Executor', it: 'Esecutore', pl: 'Wykonawca' },
   'chat.execAuto': { 'zh-CN': '智能选择', 'zh-TW': '智慧選擇', en: 'Smart', ja: 'スマート選択', de: 'Intelligent', ko: '스마트 선택', fr: 'Intelligent', es: 'Inteligente', 'pt-BR': 'Inteligente', it: 'Intelligente', pl: 'Inteligentny' },

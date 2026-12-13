@@ -144,6 +144,10 @@ SHELL_LIMIT_CPU_SEC = int(os.getenv("HAOYUAN_SHELL_CPU_SEC", "0"))
 # Periodic SQLite maintenance: WAL checkpoint + PRAGMA optimize every 6h.
 MAINTENANCE_INTERVAL = float(os.getenv("HAOYUAN_MAINTENANCE_INTERVAL", "21600"))
 MAINTENANCE_VACUUM = os.getenv("HAOYUAN_MAINTENANCE_VACUUM", "0").strip() not in {"0", "false"}
+# Append-only event log retention. Events (reasoning/deltas/tool traces) dominate
+# long-running installs; older rows are not needed by the UI, which reads messages
+# for history. 0 disables pruning.
+EVENTS_RETENTION_DAYS = int(os.getenv("HAOYUAN_EVENTS_RETENTION_DAYS", "7"))
 
 TOOL_RESULT_MAX_BYTES = int(os.getenv("HAOYUAN_TOOL_RESULT_MAX_BYTES", str(64 * 1024)))
 # Tool output kept in the model context. The old 2000-char cap starved the model:
@@ -374,6 +378,9 @@ SUPERVISOR_RESUME_MAX_BACKOFF_SEC = float(os.getenv("HAOYUAN_SUPERVISOR_RESUME_M
 SUPERVISOR_RESUME_KEYWORDS = (
     "max steps",
     "stale",
+    # 本地库瞬时争用不应让任务永久失败；auto-resume 再跑一次通常就恢复。
+    "database is locked",
+    "database table is locked",
 )
 
 ORCH_ISOLATION = os.getenv("HAOYUAN_ORCH_ISOLATION", "worktree")

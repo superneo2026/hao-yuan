@@ -16,6 +16,7 @@ const routes = [
   { path: '/m/connectors', name: 'mobile-connectors', component: () => import('../views/Connectors.vue'), meta: { mobileTitle: 'connectors.title', mobileBack: '/m/me' } },
   { path: '/m/connectors/center', name: 'mobile-connector-center', component: () => import('../views/Connectors.vue'), meta: { mobileTitle: 'connectors.tabCenter', mobileBack: '/m/connectors' } },
   { path: '/m/usage', name: 'mobile-usage', component: () => import('../views/Usage.vue'), meta: { mobileTitle: 'nav.usage', mobileBack: '/m/me' } },
+  { path: '/m/data', name: 'mobile-data', component: () => import('../views/DataManagement.vue'), meta: { mobileTitle: 'nav.data', mobileBack: '/m/me' } },
 
   { path: '/', name: 'workbench', component: () => import('../views/Workbench.vue') },
   { path: '/s/:id', name: 'session', component: () => import('../views/Workbench.vue') },
@@ -30,6 +31,7 @@ const routes = [
   { path: '/connectors/center', name: 'connector-center', component: () => import('../views/Connectors.vue') },
   { path: '/settings', name: 'settings', component: () => import('../views/Settings.vue') },
   { path: '/usage', name: 'usage', component: () => import('../views/Usage.vue') },
+  { path: '/data', name: 'data', component: () => import('../views/DataManagement.vue') },
   { path: '/plugin/:name', name: 'plugin-app', component: () => import('../views/PluginAppView.vue') }
 ]
 
@@ -46,6 +48,7 @@ function mobilePathFor(to) {
   if (to.name === 'connectors') return '/m/connectors'
   if (to.name === 'connector-center') return '/m/connectors/center'
   if (to.name === 'usage') return '/m/usage'
+  if (to.name === 'data') return '/m/data'
   return '/m'
 }
 
@@ -66,6 +69,7 @@ function desktopPathFor(to) {
   if (to.name === 'mobile-connectors') return '/connectors'
   if (to.name === 'mobile-connector-center') return '/connectors/center'
   if (to.name === 'mobile-usage') return '/usage'
+  if (to.name === 'mobile-data') return '/data'
   return '/'
 }
 

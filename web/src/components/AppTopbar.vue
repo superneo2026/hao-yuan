@@ -16,6 +16,7 @@ const titleKeys = {
   skills: 'nav.skills',
   settings: 'nav.settings',
   usage: 'nav.usage',
+  data: 'nav.data',
   console: 'nav.console',
   orchestrator: 'nav.orchestrator'
 }

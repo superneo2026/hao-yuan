@@ -336,6 +336,15 @@ export const api = {
   usageDaily: (days = 14) => request(`/api/usage/daily${qs({ days })}`),
   usageByModel: () => request('/api/usage/by-model'),
 
+  dataOverview: () => request('/api/data/overview'),
+  dataRows: (table, page = 1, pageSize = 50) =>
+    request(`/api/data/rows${qs({ table, page, page_size: pageSize })}`),
+  dataConversations: (params = {}) => request(`/api/data/conversations${qs(params)}`),
+  dataConversationMessages: (id, params = {}) =>
+    request(`/api/data/conversations/${encodeURIComponent(id)}/messages${qs(params)}`),
+  dataCleanup: (body) => request('/api/data/cleanup', { method: 'POST', body: JSON.stringify(body) }),
+  dataVacuum: () => request('/api/data/vacuum', { method: 'POST', body: JSON.stringify({ confirm: true }) }),
+
   supervisorOverview: () => request('/api/supervisor/overview'),
   supervisorConsole: (page = 1) => request(`/api/supervisor/console${qs({ page })}`),
   supervisorAct: (sessionId, action) => request('/api/supervisor/act', { method: 'POST', body: JSON.stringify({ session_id: sessionId, action }) }),

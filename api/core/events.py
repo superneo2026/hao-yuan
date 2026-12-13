@@ -123,6 +123,7 @@ class EventBus:
         event_type: str,
         payload: dict[str, Any] | None = None,
         run_id: str = "",
+        persist: bool = True,
     ) -> None:
         payload = redact_value(payload or {})
         ts = now()
@@ -139,26 +140,27 @@ class EventBus:
             default=str,
         )
         self._broadcast(frame)
-        self.start()
-        key = None
-        if event_type in TOKEN_EVENTS:
-            key = (session_id, event_type, payload.get("msg_id") or "", run_id)
-        if key is not None and key in self._merge_index:
-            self._pending[self._merge_index[key]]["payload"]["text"] = (
-                self._pending[self._merge_index[key]]["payload"].get("text", "")
-                + str(payload.get("text") or "")
-            )
-        elif len(self._pending) < 5000:
-            item = {
-                "session_id": session_id,
-                "run_id": run_id,
-                "type": event_type,
-                "payload": dict(payload),
-                "created_at": ts,
-            }
-            self._pending.append(item)
-            if key is not None:
-                self._merge_index[key] = len(self._pending) - 1
+        if persist:
+            self.start()
+            key = None
+            if event_type in TOKEN_EVENTS:
+                key = (session_id, event_type, payload.get("msg_id") or "", run_id)
+            if key is not None and key in self._merge_index:
+                self._pending[self._merge_index[key]]["payload"]["text"] = (
+                    self._pending[self._merge_index[key]]["payload"].get("text", "")
+                    + str(payload.get("text") or "")
+                )
+            elif len(self._pending) < 5000:
+                item = {
+                    "session_id": session_id,
+                    "run_id": run_id,
+                    "type": event_type,
+                    "payload": dict(payload),
+                    "created_at": ts,
+                }
+                self._pending.append(item)
+                if key is not None:
+                    self._merge_index[key] = len(self._pending) - 1
         for sink in list(self._sinks):
             try:
                 asyncio.get_running_loop().create_task(self._safe_sink(sink, session_id, event_type, payload))

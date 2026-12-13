@@ -88,6 +88,7 @@ const baseNavItems = [
     icon: 'activity',
     children: [
       { path: '/console', labelKey: 'nav.console', icon: 'activity' },
+      { path: '/data', labelKey: 'nav.data', label: '数据管理', icon: 'database' },
       { path: '/usage', labelKey: 'nav.usage', icon: 'chart' }
     ]
   }
@@ -114,7 +115,7 @@ const navItems = computed(() => {
 
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
 const capabilityGroupActive = computed(() => ['ide', 'skills', 'roles', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/'))
-const opsGroupActive = computed(() => ['console', 'usage'].includes(route.name))
+const opsGroupActive = computed(() => ['console', 'data', 'usage'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus)
 
 function isGroupActive(item) {

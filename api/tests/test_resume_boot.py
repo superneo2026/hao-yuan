@@ -8,7 +8,8 @@ from core import session_manager as sm
 
 def test_storage_maintenance_checkpoints_wal(client):
     result = asyncio.run(main.harness.storage.maintenance())
-    assert result == {"vacuum": False}
+    assert result["vacuum"] is False
+    assert result["events_pruned"] == 0
 
 
 def test_resume_interrupted_requires_checkpoint_and_closes_stale_run(client, monkeypatch):
