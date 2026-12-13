@@ -67,6 +67,7 @@ from configs.configs import (
     VERIFY_MAX_NUDGE,
 )
 from configs.models import PROVIDERS, THINKING_OFF_PROVIDERS, effective_default_model, resolve
+from core import outcome as outcome_mod
 from core.context import compress_tool_output
 from core.contracts import ToolCall, ToolContext, ToolResult
 from core.diagnostics import collect as collect_diagnostics
@@ -1583,6 +1584,8 @@ class AgentRuntime:
             "last_prompt_tokens": 0,
             "text_prefixes": [],
             "written_paths": [],
+            "shell_calls": [],
+            "strategy_switched": False,
             "explore_budget_hit": False,
             "strict_route": strict,
         }
@@ -2122,14 +2125,17 @@ class AgentRuntime:
                             if target not in state["reference_outputs"]:
                                 state["reference_outputs"].append(target)
                     await self._register_change_artifact(session_id, call, result)
-                if call.name == "run_shell" and result.ok:
+                if call.name == "run_shell":
                     command = str(call.arguments.get("command") or "")
-                    # A shell redirect/heredoc/script is a real workspace write.
-                    if shell_wrote_files(command):
-                        state["last_write_step"] = state["total_steps"]
-                    # Running the script or tests is a real verification step.
-                    if looks_like_verification(command) and "[exit 0]" in str(result.result):
-                        state["last_verify_step"] = state["total_steps"]
+                    if command:
+                        state["shell_calls"].append(command)
+                    if result.ok:
+                        # A shell redirect/heredoc/script is a real workspace write.
+                        if shell_wrote_files(command):
+                            state["last_write_step"] = state["total_steps"]
+                        # Running the script or tests is a real verification step.
+                        if looks_like_verification(command) and "[exit 0]" in str(result.result):
+                            state["last_verify_step"] = state["total_steps"]
                 await self._register_generated_artifact(session_id, call, result)
 
             wrote = state["last_write_step"] == state["total_steps"]
@@ -2280,6 +2286,22 @@ class AgentRuntime:
                         )
                     messages.append({"role": "user", "content": guard_text})
                     if not has_deliverable and state["no_progress_nudges"] > NO_PROGRESS_MAX:
+                        # HY-01/02: a package-install loop against the system
+                        # interpreter is not a dead end. Switch strategy once
+                        # (project venv / mirror / lighter path) before giving up.
+                        if not state.get("strategy_switched") and outcome_mod.install_loop(state.get("shell_calls") or []):
+                            state["strategy_switched"] = True
+                            state["no_progress_nudges"] = 0
+                            state["stuck_streak"] = 0
+                            hint = outcome_mod.strategy_switch_hint(state.get("shell_calls") or [], workspace)
+                            await self.emit(
+                                session_id,
+                                "no_progress.strategy_switch",
+                                {"hint": hint, "step": state["total_steps"]},
+                                run_id,
+                            )
+                            messages.append({"role": "user", "content": hint})
+                            continue
                         if missing:
                             reason = f"no progress: deliverable not created at {target_hint} after repeated retries"
                         else:
@@ -2359,6 +2381,7 @@ class AgentRuntime:
 
         if CHECKPOINT_ENABLED:
             await durability.clear_checkpoints(self.storage, session_id)
+        await self._emit_done_manifest(session, session_id, run_id, state, "done", "turn complete")
         await self.storage.finish_run(run_id, "done", output=state["final_text"], step_count=state["total_steps"])
         await self.emit(session_id, "done", {"summary": "turn complete", "text": state["final_text"]}, run_id)
         await self.emit(session_id, "session.status", {"status": "done"}, run_id)
@@ -2421,6 +2444,74 @@ class AgentRuntime:
         except Exception:
             pass
 
+    async def _emit_done_manifest(
+        self,
+        session: dict[str, Any],
+        session_id: str,
+        run_id: str,
+        state: dict[str, Any],
+        status: str,
+        reason: str,
+    ) -> list[str]:
+        """Write the machine-readable manifest and surface access URLs (HY-10/15).
+
+        Used on clean completion so *every* finished run leaves a manifest and a
+        real, clickable access link when it started a server. Never raises: a
+        manifest problem must not turn a good run into a failure.
+        """
+        workspace = session.get("workspace") or ""
+        try:
+            since = float(state.get("delivery_since") or state["started_at"])
+        except (KeyError, TypeError, ValueError):
+            since = 0.0
+        produced: list[str] = []
+        for target in state.get("output_targets") or []:
+            try:
+                if output_target_ready(target, since):
+                    produced.append(str(target))
+            except OSError:
+                continue
+        if not produced:
+            for path in state.get("written_paths") or []:
+                name = os.path.basename(str(path))
+                if deliverable_check.is_temp_file(name):
+                    continue
+                full = path if os.path.isabs(str(path)) else os.path.join(workspace, str(path))
+                if os.path.isfile(full):
+                    produced.append(str(full))
+        try:
+            urls = outcome_mod.collect_served_urls(state.get("shell_calls") or [], workspace)
+            manifest = outcome_mod.build_manifest(
+                session_id=session_id,
+                run_id=str(state.get("run_id") or ""),
+                status=status,
+                reason=reason,
+                steps=int(state.get("total_steps") or 0),
+                workspace=workspace,
+                produced=produced,
+                missing=missing_deliverables(state),
+                served_urls=urls,
+                out_of_workspace=outcome_mod.out_of_workspace_writes(state.get("written_paths") or [], workspace),
+                shell_calls=state.get("shell_calls") or [],
+            )
+            path = outcome_mod.write_manifest(workspace, session_id, manifest)
+            if path:
+                manifest["manifest_path"] = path
+                await self.emit(
+                    session_id,
+                    "task.manifest",
+                    {"path": path, "status": status, "access": urls},
+                    run_id,
+                )
+        except Exception:
+            return []
+        if urls:
+            text = state.get("final_text") or ""
+            extra = [url for url in urls if url not in text]
+            if extra:
+                state["final_text"] = (text + "\n\n访问链接：" + " / ".join(extra)).strip()
+        return urls
+
     async def _finalize_partial(
         self,
         session: dict[str, Any],
@@ -2458,6 +2549,36 @@ class AgentRuntime:
                 if os.path.isfile(full):
                     ready.append(str(full))
         missing = missing_deliverables(state)
+
+        # HY-10/15/16: always emit a machine-readable manifest and surface the
+        # real access URL(s) the run started, so a finished site ships its link
+        # and a failed run still records the blocker + minimal next step.
+        served_urls = outcome_mod.collect_served_urls(state.get("shell_calls") or [], workspace)
+        out_of_workspace = outcome_mod.out_of_workspace_writes(state.get("written_paths") or [], workspace)
+        manifest_status = "partial" if ready else "error"
+        manifest = outcome_mod.build_manifest(
+            session_id=session_id,
+            run_id=str(state.get("run_id") or ""),
+            status=manifest_status,
+            reason=reason,
+            steps=int(state.get("total_steps") or 0),
+            workspace=workspace,
+            produced=ready,
+            missing=missing,
+            served_urls=served_urls,
+            out_of_workspace=out_of_workspace,
+            shell_calls=state.get("shell_calls") or [],
+        )
+        manifest_path = outcome_mod.write_manifest(workspace, session_id, manifest)
+        if manifest_path:
+            manifest["manifest_path"] = manifest_path
+            await self.emit(
+                session_id,
+                "task.manifest",
+                {"path": manifest_path, "status": manifest_status, "access": served_urls},
+                run_id,
+            )
+
         lines = [
             "## 任务已完成（预算/循环保护收尾）" if ready else "## 任务未完成（预算/循环保护）",
             f"- 原因：{reason}",
@@ -2469,6 +2590,7 @@ class AgentRuntime:
         if missing:
             lines.append("- 仍缺失：")
             lines.extend(f"  - `{item}`" for item in missing[:8])
+        lines.extend(outcome_mod.summary_lines(manifest))
         lines.append("- 可以回复“继续”沿用当前会话与检查点继续；已完成的文件不会被删除。")
         summary = "\n".join(lines)
         state["final_text"] = summary
@@ -2487,7 +2609,10 @@ class AgentRuntime:
                 run_id, "done", output=summary, step_count=state["total_steps"]
             )
             await self.emit(
-                session_id, "task.summary", {"status": "partial", "text": summary}, run_id
+                session_id,
+                "task.summary",
+                {"status": "partial", "text": summary, "manifest": manifest.get("manifest_path") or "", "access": served_urls},
+                run_id,
             )
             await self.emit(
                 session_id, "done", {"summary": f"partial: {reason}", "text": summary}, run_id
@@ -2498,7 +2623,10 @@ class AgentRuntime:
             await self.storage.update_session(session_id, status="done", error="", resume_count=0)
         else:
             await self.emit(
-                session_id, "task.summary", {"status": "error", "text": summary}, run_id
+                session_id,
+                "task.summary",
+                {"status": "error", "text": summary, "manifest": manifest.get("manifest_path") or "", "access": served_urls},
+                run_id,
             )
             await self.emit(session_id, "error", {"message": summary}, run_id)
             await self._reconcile_plan(session, "error")
