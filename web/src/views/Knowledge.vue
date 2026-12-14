@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { api } from '../api/client'
@@ -11,6 +11,7 @@ import Icon from '../components/Icon.vue'
 marked.setOptions({ gfm: true, breaks: true })
 
 const route = useRoute()
+const router = useRouter()
 
 const palette = ['#7c6cff', '#3dd6f5', '#3ad9a2', '#f2b968', '#f47787', '#ff78be', '#5f9cf0', '#b18cff']
 
@@ -46,7 +47,6 @@ const templates = [
   }
 ]
 
-const config = ref({ enabled: false, base_ids: [] })
 const stats = ref({ ...emptyStats })
 const bases = ref([])
 const loading = ref(false)
@@ -143,6 +143,8 @@ let searchTimer = null
 let docsTimer = null
 let searchSeq = 0
 let tocObserver = null
+let routeSyncing = false
+let applyingRoute = false
 
 const currentBase = computed(() => bases.value.find((b) => b.id === activeBaseId.value) || null)
 const currentTree = computed(() => trees[activeBaseId.value] || { folders: [], docs: [] })
@@ -191,6 +193,75 @@ const crumbs = computed(() => {
   if (nav.value === 'search') return ['检索结果']
   return ['知识库']
 })
+
+function knowledgeLocation() {
+  if (nav.value === 'doc' && doc.value?.id) {
+    return { name: 'knowledge-doc', params: { docId: String(doc.value.id) } }
+  }
+  if (nav.value === 'base' && activeBaseId.value) {
+    return {
+      name: 'knowledge-base',
+      params: { baseId: String(activeBaseId.value) },
+      query: activeFolderId.value ? { folder: String(activeFolderId.value) } : {}
+    }
+  }
+  return { name: 'knowledge' }
+}
+
+function sameKnowledgeLocation(location) {
+  if (route.name !== location.name) return false
+  if (location.name === 'knowledge-base') {
+    if (String(route.params.baseId || '') !== String(location.params.baseId || '')) return false
+    return String(route.query.folder || '') === String(location.query?.folder || '')
+  }
+  if (location.name === 'knowledge-doc') {
+    return String(route.params.docId || '') === String(location.params.docId || '')
+  }
+  return true
+}
+
+function syncUrl() {
+  const location = knowledgeLocation()
+  if (sameKnowledgeLocation(location)) return
+  routeSyncing = true
+  const method = applyingRoute ? 'replace' : 'push'
+  router[method](location).catch(() => {}).finally(() => { routeSyncing = false })
+}
+
+async function applyRoute() {
+  applyingRoute = true
+  try {
+    if (route.name === 'knowledge-doc' && route.params.docId) {
+      const id = String(route.params.docId)
+      if (nav.value === 'doc' && doc.value?.id === id) return
+      await openDoc(id)
+      return
+    }
+    if (route.name === 'knowledge-base' && route.params.baseId) {
+      const id = String(route.params.baseId)
+      const folder = typeof route.query.folder === 'string' && route.query.folder ? route.query.folder : null
+      if (nav.value === 'base' && activeBaseId.value === id && (activeFolderId.value || null) === folder) return
+      if (!bases.value.some((b) => b.id === id)) {
+        goHome()
+        return
+      }
+      await openBase(id, folder)
+      return
+    }
+    const legacyDoc = typeof route.query.doc === 'string' ? route.query.doc : ''
+    if (legacyDoc) {
+      await openDoc(legacyDoc)
+      return
+    }
+    if (nav.value === 'doc' || nav.value === 'base') goHome()
+  } finally {
+    applyingRoute = false
+  }
+}
+
+function absoluteLink(location) {
+  return `${window.location.origin}${window.location.pathname}${router.resolve(location).href}`
+}
 
 function baseColor(base) {
   if (!base) return palette[0]
@@ -501,21 +572,6 @@ async function applyMove(drag, baseId, parentId, parentDocId, position) {
   }
 }
 
-async function loadConfig() {
-  try {
-    config.value = await api.knowledgeConfig()
-  } catch {
-    /* knowledge is optional */
-  }
-}
-async function toggleAI() {
-  try {
-    config.value = await api.setKnowledgeConfig({ enabled: !config.value.enabled, base_ids: config.value.base_ids || [] })
-    toast(config.value.enabled ? '已开启 AI 检索' : '已关闭 AI 检索', 'good', 2600)
-  } catch (error) {
-    toast(error.message, 'bad', 5000)
-  }
-}
 async function loadStats() {
   try {
     stats.value = { ...emptyStats, ...(await api.knowledgeStats()) }
@@ -591,6 +647,14 @@ function expandSidebar() {
   sideCollapsed.value = false
   persistSideCollapsed(false)
 }
+function toggleKnowledgeSidebar() {
+  if (isDesktopSidebar()) {
+    if (sideCollapsed.value) expandSidebar()
+    else closeSidebar()
+  } else {
+    sidebarOpen.value = true
+  }
+}
 
 function goHome() {
   nav.value = 'home'
@@ -598,6 +662,7 @@ function goHome() {
   activeFolderId.value = null
   sidebarOpen.value = false
   if (scrollRef.value) scrollRef.value.scrollTop = 0
+  syncUrl()
 }
 
 async function openBase(id, folderId = null) {
@@ -611,10 +676,16 @@ async function openBase(id, folderId = null) {
   if (folderId) revealFolder(id, folderId)
   await loadBaseDocs()
   if (scrollRef.value) scrollRef.value.scrollTop = 0
+  syncUrl()
 }
 
 async function openFolder(baseId, folderId) {
   await openBase(baseId, folderId)
+}
+
+function selectFolder(folderId) {
+  activeFolderId.value = folderId
+  syncUrl()
 }
 
 async function loadBaseDocs() {
@@ -662,6 +733,7 @@ async function doSearch() {
   lastQuery.value = q
   sidebarOpen.value = false
   if (scrollRef.value) scrollRef.value.scrollTop = 0
+  syncUrl()
   try {
     const res = await api.searchKnowledge({ query: q, limit: 40 })
     if (seq !== searchSeq) return
@@ -698,6 +770,7 @@ async function openStarred() {
   sidebarOpen.value = false
   await loadGlobal({ starred: true })
   if (scrollRef.value) scrollRef.value.scrollTop = 0
+  syncUrl()
 }
 async function openLibrary() {
   nav.value = 'library'
@@ -706,11 +779,13 @@ async function openLibrary() {
   sidebarOpen.value = false
   await loadGlobal({})
   if (scrollRef.value) scrollRef.value.scrollTop = 0
+  syncUrl()
 }
 function goTags() {
   nav.value = 'tags'
   activeTag.value = ''
   sidebarOpen.value = false
+  syncUrl()
 }
 async function openTag(tag) {
   nav.value = 'tags'
@@ -718,6 +793,7 @@ async function openTag(tag) {
   sidebarOpen.value = false
   await loadGlobal({ tag })
   if (scrollRef.value) scrollRef.value.scrollTop = 0
+  syncUrl()
 }
 async function loadGlobal(params) {
   globalLoading.value = true
@@ -750,6 +826,7 @@ async function openDoc(id) {
     if (scrollRef.value) scrollRef.value.scrollTop = 0
     api.viewKnowledgeDoc(id).catch(() => {})
     api.relatedKnowledgeDocs(id).then((res) => { related.value = res.docs || [] }).catch(() => { related.value = [] })
+    syncUrl()
   } catch (error) {
     toast(error.message, 'bad', 5000)
     goHome()
@@ -1176,14 +1253,24 @@ async function downloadDoc(target) {
     toast(error.message || '导出失败', 'bad', 5000)
   }
 }
-async function copyLink(id) {
-  const link = `${window.location.origin}${window.location.pathname}#/knowledge?doc=${encodeURIComponent(id)}`
+async function copyText(text) {
   try {
-    await navigator.clipboard.writeText(link)
+    await navigator.clipboard.writeText(text)
     toast('链接已复制', 'good', 2000)
   } catch {
     toast('复制失败，请手动复制', 'warn', 3000)
   }
+}
+async function copyLink(id) {
+  await copyText(absoluteLink({ name: 'knowledge-doc', params: { docId: String(id) } }))
+}
+async function copyBaseLink(id) {
+  await copyText(absoluteLink({ name: 'knowledge-base', params: { baseId: String(id) } }))
+}
+
+function closeMenu(event) {
+  const menu = event.currentTarget.closest('details')
+  if (menu) menu.open = false
 }
 
 function askDeleteDoc(target) {
@@ -1373,13 +1460,17 @@ async function uploadFile(event) {
   }
 }
 
-onMounted(async () => {
-  await loadConfig()
-  await refresh()
-  const deepDoc = typeof route.query.doc === 'string' ? route.query.doc : ''
-  if (deepDoc) {
-    await openDoc(deepDoc)
+watch(
+  () => route.fullPath,
+  () => {
+    if (routeSyncing) return
+    applyRoute()
   }
+)
+
+onMounted(async () => {
+  await refresh()
+  await applyRoute()
 })
 </script>
 
@@ -1503,17 +1594,12 @@ onMounted(async () => {
           </div>
         </div>
       </div>
-
-      <div class="side-foot">
-        <span class="status-dot" :class="config.enabled ? 'done' : ''"></span>
-        <span class="foot-label">{{ config.enabled ? 'AI 检索已开启' : 'AI 检索未开启' }}</span>
-        <button class="foot-toggle" :class="{ on: config.enabled }" @click="toggleAI"></button>
-      </div>
     </aside>
 
     <section class="kb-body">
-      <header class="kb-toolbar">
+      <header v-if="!editorOpen && nav !== 'doc'" class="kb-toolbar">
         <button class="icon-btn menu-btn" title="菜单" @click="sidebarOpen = true"><Icon name="menu" :size="17" /></button>
+        <button v-if="sideCollapsed" class="icon-btn side-open-btn" title="展开知识树" @click="expandSidebar"><Icon name="panel" :size="17" /></button>
         <div class="crumbs">
           <template v-for="(crumb, index) in crumbs" :key="index">
             <span class="crumb-sep" v-if="index">/</span>
@@ -1534,65 +1620,44 @@ onMounted(async () => {
           <button class="btn ghost sm hide-sm" :disabled="loading" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
           <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建</button>
         </div>
-        <button v-if="sideCollapsed" class="icon-btn side-open-btn" title="显示侧栏" @click="expandSidebar"><Icon name="panel" :size="17" /></button>
       </header>
 
-      <div ref="scrollRef" class="kb-scroll">
+      <div v-if="!editorOpen" ref="scrollRef" class="kb-scroll">
         <!-- ============ HOME ============ -->
         <div v-if="nav === 'home'" class="home">
           <section class="hero">
             <div class="hero-bg" aria-hidden="true"></div>
-            <div class="hero-grid">
-              <div class="hero-main">
-                <span class="hero-kicker"><Icon name="sparkles" :size="13" /> 豪源知识库</span>
-                <h1>让知识沉淀，<br />让团队随取随用</h1>
-                <p>集中管理文档、操作手册与经验沉淀，支持智能检索与 AI 问答，随时随地高效协作。</p>
-                <form class="hero-search" @submit.prevent="doSearch">
-                  <Icon name="search" :size="20" />
-                  <input v-model="query" placeholder="搜索文档、手册、经验…" @input="onQueryInput" />
-                  <button type="submit" class="hero-search-btn"><Icon name="arrow-right" :size="16" /> 搜索</button>
-                </form>
-                <div class="hero-quick">
-                  <span>试试：</span>
-                  <button v-for="s in suggestions" :key="s" @click="quickSearch(s)">{{ s }}</button>
+            <div class="hero-head">
+              <div class="hero-brand">
+                <span class="hero-logo"><Icon name="book" :size="22" /></span>
+                <div class="hero-brand-text">
+                  <h1>豪源知识库</h1>
+                  <p>让知识沉淀，让团队随取随用 · 集中管理文档、手册与经验，支持智能检索与 AI 问答。</p>
                 </div>
               </div>
-              <div class="hero-side">
-                <button class="hero-cta" @click="openCreateDoc()">
-                  <span class="cta-ico"><Icon name="plus" :size="18" /></span>
-                  <span class="cta-text"><b>新建文档</b><small>记录此刻的想法</small></span>
-                  <Icon name="arrow-right" :size="16" class="cta-arrow" />
-                </button>
-                <button class="hero-cta alt" @click="openBaseModal()">
-                  <span class="cta-ico"><Icon name="database" :size="18" /></span>
-                  <span class="cta-text"><b>创建知识库</b><small>按主题组织资料</small></span>
-                  <Icon name="arrow-right" :size="16" class="cta-arrow" />
-                </button>
-                <button class="hero-ai" :class="{ on: config.enabled }" @click="toggleAI">
-                  <Icon name="brain" :size="16" />
-                  <span>{{ config.enabled ? 'AI 检索已开启' : '开启 AI 检索' }}</span>
-                  <span class="ai-switch" :class="{ on: config.enabled }"></span>
-                </button>
+              <div class="hero-actions">
+                <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建文档</button>
+                <button class="btn ghost sm" @click="openBaseModal()"><Icon name="database" :size="14" /> 创建知识库</button>
               </div>
             </div>
-          </section>
 
-          <section class="stat-row">
-            <div class="stat">
-              <span class="stat-ico"><Icon name="database" :size="18" /></span>
-              <div><b>{{ fmtNum(stats.bases) }}</b><span>知识库</span></div>
-            </div>
-            <div class="stat">
-              <span class="stat-ico c2"><Icon name="file" :size="18" /></span>
-              <div><b>{{ fmtNum(stats.docs) }}</b><span>文档</span></div>
-            </div>
-            <div class="stat">
-              <span class="stat-ico c3"><Icon name="layers" :size="18" /></span>
-              <div><b>{{ fmtNum(stats.chars) }}</b><span>知识字数</span></div>
-            </div>
-            <div class="stat">
-              <span class="stat-ico c4"><Icon name="eye" :size="18" /></span>
-              <div><b>{{ fmtNum(stats.views) }}</b><span>累计阅读</span></div>
+            <form class="hero-search" @submit.prevent="doSearch">
+              <Icon name="search" :size="18" />
+              <input v-model="query" placeholder="搜索文档、手册、经验…" @input="onQueryInput" />
+              <button type="submit" class="hero-search-btn"><Icon name="arrow-right" :size="15" /> 搜索</button>
+            </form>
+
+            <div class="hero-foot">
+              <div class="hero-quick">
+                <span>试试：</span>
+                <button v-for="s in suggestions" :key="s" @click="quickSearch(s)">{{ s }}</button>
+              </div>
+              <div class="hero-stats">
+                <span><b>{{ fmtNum(stats.bases) }}</b> 知识库</span>
+                <span><b>{{ fmtNum(stats.docs) }}</b> 文档</span>
+                <span><b>{{ fmtNum(stats.chars) }}</b> 字</span>
+                <span><b>{{ fmtNum(stats.views) }}</b> 阅读</span>
+              </div>
             </div>
           </section>
 
@@ -1703,16 +1768,17 @@ onMounted(async () => {
                 </div>
               </div>
               <div class="base-banner-actions">
-                <button class="btn ghost sm" @click="openBaseModal(currentBase)"><Icon name="edit" :size="14" /> 编辑</button>
-                <button class="btn ghost sm" @click="openFolderModal()"><Icon name="folder" :size="14" /> 文件夹</button>
-                <button class="btn ghost sm" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
                 <button class="btn primary sm" @click="openCreateDoc(currentBase.id)"><Icon name="plus" :size="14" /> 新建文档</button>
+                <button class="btn ghost sm" @click="copyBaseLink(currentBase.id)"><Icon name="link" :size="14" /> 复制链接</button>
+                <button class="icon-btn banner-icon" title="编辑知识库" @click="openBaseModal(currentBase)"><Icon name="edit" :size="16" /></button>
+                <button class="icon-btn banner-icon" title="新建文件夹" @click="openFolderModal()"><Icon name="folder" :size="16" /></button>
+                <button class="icon-btn banner-icon" title="导入文档" @click="pickFile"><Icon name="upload" :size="16" /></button>
               </div>
             </section>
 
             <div class="base-toolbar">
               <div class="filter-tabs">
-                <button :class="{ active: activeFolderId === null }" @click="activeFolderId = null">
+                <button :class="{ active: activeFolderId === null }" @click="selectFolder(null)">
                   <Icon name="layers" :size="14" /> 全部
                 </button>
                 <button
@@ -1720,7 +1786,7 @@ onMounted(async () => {
                   :key="f.id"
                   :class="{ active: activeFolderId === f.id }"
                   :style="{ paddingLeft: activeFolderId === f.id ? undefined : undefined }"
-                  @click="activeFolderId = f.id"
+                  @click="selectFolder(f.id)"
                 >
                   <Icon name="folder" :size="13" /> {{ f.name }}
                 </button>
@@ -1792,39 +1858,45 @@ onMounted(async () => {
           <div v-if="docLoading" class="loading-block"><span class="spin"><Icon name="refresh" :size="20" /></span> 正在打开文档…</div>
           <template v-else-if="doc">
             <div class="reader-bar">
-              <button class="back-btn" @click="doc.base_id ? openBase(doc.base_id, doc.folder_id || null) : goHome()">
-                <Icon name="chevron-left" :size="16" /> 返回
-              </button>
+              <div class="reader-bar-left">
+                <button class="icon-btn reader-menu" title="知识库目录" @click="toggleKnowledgeSidebar"><Icon name="menu" :size="17" /></button>
+                <button class="icon-btn back-btn" title="返回知识库" @click="doc.base_id ? openBase(doc.base_id, doc.folder_id || null) : goHome()">
+                  <Icon name="chevron-left" :size="18" />
+                </button>
+                <nav class="reader-crumbs">
+                  <button class="rc-link" @click="doc.base_id ? openBase(doc.base_id) : goHome()">{{ doc.base_name || '知识库' }}</button>
+                  <Icon name="chevron-right" :size="12" class="rc-sep" />
+                  <span class="rc-title">{{ doc.title }}</span>
+                </nav>
+              </div>
               <div class="reader-bar-actions">
                 <button class="icon-btn" :class="{ 'active-star': doc.starred }" :title="doc.starred ? '取消收藏' : '收藏'" @click="toggleStarDoc(doc.id)">
                   <Icon name="star" :size="17" />
                 </button>
-                <button class="icon-btn" title="导出 Markdown" @click="downloadDoc(doc)"><Icon name="download" :size="17" /></button>
                 <button class="icon-btn" title="复制链接" @click="copyLink(doc.id)"><Icon name="link" :size="17" /></button>
-                <button class="icon-btn" title="复制文档" @click="copyDoc(doc.id)"><Icon name="copy" :size="17" /></button>
-                <button class="icon-btn" title="历史版本" @click="openVersions"><Icon name="rotate-ccw" :size="17" /></button>
-                <span class="bar-divider"></span>
                 <button class="btn primary sm" @click="openEditDoc(doc)"><Icon name="edit" :size="14" /> 编辑</button>
-                <button class="icon-btn danger" title="删除" @click="askDeleteDoc(doc)"><Icon name="trash" :size="16" /></button>
+                <details class="more-menu">
+                  <summary class="icon-btn" title="更多"><Icon name="more" :size="18" /></summary>
+                  <div class="more-pop" @click="closeMenu">
+                    <button @click="downloadDoc(doc)"><Icon name="download" :size="14" /> 导出 Markdown</button>
+                    <button @click="copyDoc(doc.id)"><Icon name="copy" :size="14" /> 复制文档</button>
+                    <button @click="openVersions"><Icon name="rotate-ccw" :size="14" /> 历史版本</button>
+                    <span class="more-sep"></span>
+                    <button class="danger" @click="askDeleteDoc(doc)"><Icon name="trash" :size="14" /> 删除文档</button>
+                  </div>
+                </details>
               </div>
             </div>
 
             <div class="reader-grid" :class="{ 'no-toc': !hasToc }">
               <article class="reader-card">
                 <div class="reader-head">
-                  <div class="reader-head-tags">
-                    <button class="base-pill" @click="openBase(doc.base_id)">
-                      <span class="cdot" :style="{ background: baseColorBy(doc.base_id, doc.base_name) }"></span>
-                      {{ doc.base_name || '未分组' }}
-                    </button>
-                    <span v-if="doc.folder_name" class="folder-pill"><Icon name="folder" :size="12" /> {{ doc.folder_name }}</span>
-                  </div>
                   <h1 class="reader-title">{{ doc.title }}</h1>
                   <div class="reader-meta">
-                    <span><Icon name="clock" :size="13" /> 更新于 {{ timeAgo(doc.updated_at) }}</span>
-                    <span><Icon name="eye" :size="13" /> {{ doc.views || 0 }} 次阅读</span>
-                    <span><Icon name="file" :size="13" /> {{ fmtNum(wordCount(doc.content)) }} 字</span>
-                    <span><Icon name="clock" :size="13" /> 约 {{ readingMinutes(doc.content) }} 分钟</span>
+                    <span>更新于 {{ timeAgo(doc.updated_at) }}</span>
+                    <span>{{ doc.views || 0 }} 次阅读</span>
+                    <span>{{ fmtNum(wordCount(doc.content)) }} 字</span>
+                    <span>约 {{ readingMinutes(doc.content) }} 分钟</span>
                   </div>
                   <div v-if="doc.tags && doc.tags.length" class="reader-tags">
                     <button v-for="tag in doc.tags" :key="tag" class="tag" @click="openTag(tag)">#{{ tag }}</button>
@@ -1836,7 +1908,7 @@ onMounted(async () => {
                 <div class="reader-foot">
                   <span class="muted">创建于 {{ fmtDate(doc.created_at) }}</span>
                   <span class="sp"></span>
-                  <button class="pill-btn danger" @click="askDeleteDoc(doc)"><Icon name="trash" :size="14" /> 删除文档</button>
+                  <button v-if="doc.base_id" class="pill-btn" @click="openBase(doc.base_id)"><Icon name="book" :size="13" /> 所在知识库</button>
                 </div>
 
                 <section v-if="related.length" class="related">
@@ -1943,10 +2015,9 @@ onMounted(async () => {
           </template>
         </div>
       </div>
-    </section>
 
-    <!-- ============ EDITOR PAGE ============ -->
-    <div v-if="editorOpen" class="editor-page">
+      <!-- ============ EDITOR PAGE ============ -->
+      <div v-if="editorOpen" class="editor-page">
       <div class="editor-shell">
         <header class="editor-head">
           <button class="icon-btn editor-back" title="返回知识库" @click="closeEditor"><Icon name="chevron-left" :size="18" /></button>
@@ -2084,6 +2155,7 @@ onMounted(async () => {
         </footer>
       </div>
     </div>
+    </section>
 
     <!-- ============ BASE MODAL ============ -->
     <div v-if="baseModal" class="overlay" @click.self="baseModal = false">
@@ -2289,13 +2361,6 @@ onMounted(async () => {
 .side-tags button:hover { border-color: var(--brand-line); color: var(--brand); }
 .side-tags em { font-style: normal; font-size: 10px; color: var(--faint); }
 
-.side-foot { border-top: 1px solid var(--line); padding: 11px 16px; display: flex; align-items: center; gap: 9px; font-size: 11.5px; color: var(--muted); }
-.foot-label { flex: 1; }
-.foot-toggle { width: 34px; height: 19px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface-3); cursor: pointer; position: relative; transition: .18s; flex-shrink: 0; }
-.foot-toggle::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--muted); transition: .18s; }
-.foot-toggle.on { background: var(--brand-soft); border-color: var(--brand-line); }
-.foot-toggle.on::after { left: 17px; background: var(--brand); }
-
 .kb-scrim { display: none; }
 
 /* ---------- Body / toolbar ---------- */
@@ -2330,7 +2395,7 @@ onMounted(async () => {
 .icon-btn:hover { background: var(--surface-3); color: var(--ink); }
 .icon-btn.danger:hover { background: var(--bad-soft); color: var(--bad); }
 .icon-btn.active-star { color: var(--warn); }
-.link-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: var(--brand); font-size: 12.5px; font-weight: 550; cursor: pointer; padding: 4px 6px; border-radius: 7px; font-family: inherit; }
+.link-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: var(--brand); font-size: 12.5px; font-weight: 550; cursor: pointer; padding: 4px 6px; border-radius: 7px; font-family: inherit; white-space: nowrap; }
 .link-btn:hover { background: var(--brand-soft); }
 .link-btn.danger-link { color: var(--bad); }
 .link-btn.danger-link:hover { background: var(--bad-soft); }
@@ -2339,55 +2404,36 @@ onMounted(async () => {
 .prop-btn { border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); cursor: pointer; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-family: inherit; }
 
 /* ---------- Home ---------- */
-.home { display: flex; flex-direction: column; gap: 20px; max-width: 1200px; margin: 0 auto; }
-.hero { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 24px; padding: 34px 36px; background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 12%, var(--surface)), var(--surface) 62%); }
-.hero-bg { position: absolute; inset: -40% -8% auto auto; width: 520px; height: 520px; background: var(--brand-gradient-vivid); filter: blur(110px); opacity: .18; pointer-events: none; }
-.hero-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(280px, .8fr); gap: 32px; align-items: center; }
-.hero-kicker { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; font-weight: 700; color: var(--brand); margin-bottom: 14px; }
-.hero h1 { margin: 0 0 12px; font-size: clamp(28px, 3vw, 40px); line-height: 1.14; letter-spacing: -.04em; background: var(--brand-gradient, none); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
-.hero p { margin: 0 0 22px; color: var(--muted); font-size: 13.5px; line-height: 1.7; max-width: 520px; }
-.hero-search { display: flex; align-items: center; gap: 10px; padding: 7px 7px 7px 16px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-card); max-width: 560px; }
+.home { display: flex; flex-direction: column; gap: 16px; max-width: 1200px; margin: 0 auto; }
+.hero { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 20px; padding: 20px 24px; background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 11%, var(--surface)), var(--surface) 58%); display: flex; flex-direction: column; gap: 14px; }
+.hero-bg { position: absolute; inset: -70% -6% auto auto; width: 420px; height: 420px; background: var(--brand-gradient-vivid); filter: blur(100px); opacity: .16; pointer-events: none; }
+.hero-head { position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: nowrap; }
+.hero-brand { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 auto; }
+.hero-logo { width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center; background: var(--brand-gradient, var(--brand)); color: #fff; box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 30%, transparent); flex-shrink: 0; }
+.hero-brand-text { min-width: 0; }
+.hero-brand-text h1 { margin: 0; font-size: clamp(20px, 2.2vw, 25px); line-height: 1.18; letter-spacing: -.03em; }
+.hero-brand-text p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+
+.hero-search { position: relative; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 15px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-card); width: 100%; max-width: 720px; }
 .hero-search:focus-within { border-color: var(--brand); box-shadow: 0 0 0 4px var(--brand-soft); }
 .hero-search > svg { color: var(--muted); flex-shrink: 0; }
 .hero-search input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink); font-size: 14.5px; padding: 8px 0; }
 .hero-search input:focus { outline: none; }
 .hero-search-btn { display: inline-flex; align-items: center; gap: 6px; border: none; background: var(--brand-gradient, var(--brand)); color: #fff; padding: 9px 18px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; flex-shrink: 0; }
 .hero-search-btn:hover { filter: brightness(1.07); }
-.hero-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 14px; font-size: 12px; color: var(--muted); }
+
+.hero-foot { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.hero-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
 .hero-quick button { border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 62%, transparent); color: var(--ink-2); padding: 4px 11px; border-radius: 999px; font-size: 12px; cursor: pointer; font-family: inherit; }
 .hero-quick button:hover { border-color: var(--brand-line); color: var(--brand); }
-
-.hero-side { display: flex; flex-direction: column; gap: 10px; }
-.hero-cta { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 78%, transparent); padding: 13px 15px; border-radius: 14px; cursor: pointer; font-family: inherit; color: var(--ink); transition: .16s; }
-.hero-cta:hover { border-color: var(--brand-line); transform: translateY(-1px); box-shadow: var(--shadow-card); }
-.cta-ico { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); flex-shrink: 0; }
-.hero-cta.alt .cta-ico { background: color-mix(in srgb, var(--brand-2) 16%, transparent); color: var(--brand-2); }
-.cta-text { display: flex; flex-direction: column; line-height: 1.35; flex: 1; }
-.cta-text b { font-size: 13.5px; }
-.cta-text small { font-size: 11.5px; color: var(--muted); }
-.cta-arrow { color: var(--muted); transition: .16s; }
-.hero-cta:hover .cta-arrow { color: var(--brand); transform: translateX(2px); }
-.hero-ai { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); background: transparent; color: var(--muted); padding: 10px 15px; border-radius: 12px; font-size: 12.5px; cursor: pointer; font-family: inherit; }
-.hero-ai.on { color: var(--ink); border-color: var(--brand-line); background: var(--brand-soft); }
-.hero-ai span:not(.ai-switch) { flex: 1; text-align: left; }
-.ai-switch { width: 30px; height: 17px; border-radius: 999px; background: var(--surface-3); position: relative; flex-shrink: 0; transition: .18s; }
-.ai-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--muted); transition: .18s; }
-.ai-switch.on { background: var(--brand-soft); }
-.ai-switch.on::after { left: 15px; background: var(--brand); }
-
-.stat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-.stat { display: flex; align-items: center; gap: 12px; padding: 15px 17px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
-.stat-ico { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); flex-shrink: 0; }
-.stat-ico.c2 { background: color-mix(in srgb, var(--brand-2) 16%, transparent); color: var(--brand-2); }
-.stat-ico.c3 { background: var(--good-soft); color: var(--good); }
-.stat-ico.c4 { background: var(--warn-soft); color: var(--warn); }
-.stat > div { display: flex; flex-direction: column; line-height: 1.25; }
-.stat b { font-size: 20px; letter-spacing: -.02em; }
-.stat span { color: var(--muted); font-size: 12px; }
+.hero-stats { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hero-stats span { display: inline-flex; align-items: baseline; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 62%, transparent); font-size: 11.5px; color: var(--muted); }
+.hero-stats b { font-size: 12px; color: var(--ink); font-weight: 700; }
 
 .panel-block { border: 1px solid var(--line); border-radius: 18px; background: var(--surface); padding: 18px 20px; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
-.section-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14.5px; letter-spacing: -.01em; }
+.section-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14.5px; letter-spacing: -.01em; white-space: nowrap; }
 .section-head h2 svg { color: var(--brand); }
 .result-count { font-size: 12px; color: var(--muted); }
 
@@ -2430,15 +2476,17 @@ onMounted(async () => {
 
 /* ---------- Base view ---------- */
 .base-view { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-.base-banner { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 20px; padding: 24px 26px; background: linear-gradient(135deg, color-mix(in srgb, var(--tint) 14%, var(--surface)), var(--surface) 60%); display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
-.base-banner-glow { position: absolute; top: -80px; right: -40px; width: 260px; height: 260px; border-radius: 50%; filter: blur(80px); opacity: .25; pointer-events: none; }
-.base-banner-main { display: flex; align-items: center; gap: 16px; min-width: 0; position: relative; }
+.base-banner { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; background: color-mix(in srgb, var(--tint) 6%, var(--surface)); display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.base-banner-glow { position: absolute; top: -90px; right: -50px; width: 220px; height: 220px; border-radius: 50%; filter: blur(80px); opacity: .12; pointer-events: none; }
+.base-banner-main { display: flex; align-items: center; gap: 14px; min-width: 0; position: relative; }
 .base-banner-id { min-width: 0; }
-.base-banner-id h1 { margin: 0 0 5px; font-size: 23px; letter-spacing: -.03em; }
-.base-banner-id p { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; max-width: 560px; }
+.base-banner-id h1 { margin: 0 0 4px; font-size: 21px; letter-spacing: -.025em; }
+.base-banner-id p { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; max-width: 560px; }
 .base-banner-meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11.5px; color: var(--muted); }
 .base-banner-meta span { display: inline-flex; align-items: center; gap: 5px; }
-.base-banner-actions { display: flex; flex-wrap: wrap; gap: 8px; position: relative; }
+.base-banner-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; position: relative; }
+.banner-icon { border: 1px solid var(--line); background: var(--surface-2); width: 34px; height: 34px; border-radius: 9px; }
+.banner-icon:hover { border-color: var(--brand-line); color: var(--brand); }
 
 .base-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .filter-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; flex: 1; min-width: 0; }
@@ -2457,9 +2505,19 @@ onMounted(async () => {
 .folder-note svg { color: var(--brand); }
 .folder-note .sp { flex: 1; }
 
-.doc-list { display: flex; flex-direction: column; gap: 8px; }
+.doc-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.doc-list .doc-card { border: none; border-radius: 0; padding: 11px 14px; align-items: center; background: transparent; }
+.doc-list .doc-card + .doc-card { border-top: 1px solid var(--line); }
+.doc-list .doc-card:hover { background: var(--surface-2); transform: none; box-shadow: none; }
+.doc-list .doc-card-ico { width: 30px; height: 30px; border-radius: 8px; }
+.doc-list .doc-card-body { gap: 2px; }
+.doc-list .doc-card-title b { font-size: 13.5px; }
+.doc-list .doc-card-desc { display: none; }
+.doc-list .doc-card-meta { gap: 10px; }
+.doc-list .doc-card-actions { opacity: 0; transition: opacity .14s; }
+.doc-list .doc-card:hover .doc-card-actions { opacity: 1; }
 .doc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-.doc-card { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); cursor: pointer; transition: .16s; }
+.doc-card { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); cursor: pointer; transition: .16s; }
 .doc-card:hover { border-color: var(--brand-line); box-shadow: var(--shadow-card); transform: translateY(-1px); }
 .doc-card.grid { flex-direction: column; align-items: stretch; gap: 10px; min-height: 150px; position: relative; }
 .doc-card.grid .doc-card-actions { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity .14s; }
@@ -2478,38 +2536,53 @@ onMounted(async () => {
 button.tag { border: none; cursor: pointer; font-family: inherit; }
 
 /* ---------- Reader ---------- */
-.reader { max-width: 1140px; margin: 0 auto; }
-.reader-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0 16px; flex-wrap: wrap; }
-.back-btn { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); padding: 6px 12px 6px 8px; border-radius: 999px; font-size: 12.5px; cursor: pointer; font-family: inherit; }
+.reader { max-width: 1180px; margin: 0 auto; }
+.reader-bar { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0 12px; margin-bottom: 10px; flex-wrap: wrap; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+.reader-bar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.back-btn { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); border-radius: 9px; cursor: pointer; flex-shrink: 0; }
 .back-btn:hover { border-color: var(--brand-line); color: var(--brand); }
-.reader-bar-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
-.bar-divider { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
-.reader-grid { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 26px; align-items: start; }
-.reader-grid.no-toc { grid-template-columns: minmax(0, 1fr); max-width: 860px; margin: 0 auto; }
-.reader-card { border: 1px solid var(--line); border-radius: 20px; background: var(--surface); padding: 34px 42px; min-width: 0; }
-.reader-head { padding-bottom: 20px; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
-.reader-head-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.reader-crumbs { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12.5px; color: var(--faint); }
+.rc-link { border: none; background: transparent; color: var(--muted); font-family: inherit; font-size: 12.5px; cursor: pointer; padding: 2px 4px; border-radius: 6px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-link:hover { color: var(--brand); background: var(--brand-soft); }
+.rc-sep { flex-shrink: 0; }
+.rc-title { color: var(--ink); font-weight: 600; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-bar-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.more-menu { position: relative; }
+.more-menu > summary { list-style: none; cursor: pointer; }
+.more-menu > summary::-webkit-details-marker { display: none; }
+.more-menu[open] > summary { color: var(--brand); background: var(--brand-soft); }
+.more-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 172px; display: flex; flex-direction: column; gap: 1px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-soft); }
+.more-pop button { display: flex; align-items: center; gap: 9px; width: 100%; border: none; background: transparent; color: var(--ink-2); padding: 8px 10px; border-radius: 7px; font-size: 12.5px; font-family: inherit; text-align: left; cursor: pointer; }
+.more-pop button:hover { background: var(--surface-2); color: var(--ink); }
+.more-pop button.danger { color: var(--bad); }
+.more-pop button.danger:hover { background: var(--bad-soft); }
+.more-sep { height: 1px; background: var(--line); margin: 4px 2px; }
+.reader-grid { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 32px; justify-content: center; align-items: start; }
+.reader-grid.no-toc { grid-template-columns: minmax(0, 860px); }
+.reader-card { min-width: 0; padding: 6px 0 40px; }
+.reader-head { padding-bottom: 18px; border-bottom: 1px solid var(--line); margin-bottom: 26px; }
 .base-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); padding: 3px 10px; border-radius: 999px; cursor: pointer; font-family: inherit; }
 .base-pill:hover { border-color: var(--brand-line); color: var(--brand); }
 .cdot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .folder-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); }
-.reader-title { margin: 0 0 14px; font-size: clamp(26px, 3vw, 34px); line-height: 1.22; letter-spacing: -.035em; }
-.reader-meta { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--muted); }
-.reader-meta span { display: inline-flex; align-items: center; gap: 5px; }
+.reader-title { margin: 0 0 12px; font-size: clamp(28px, 3vw, 36px); line-height: 1.2; letter-spacing: -.03em; font-weight: 700; }
+.reader-meta { display: flex; flex-wrap: wrap; align-items: center; font-size: 12.5px; color: var(--muted); }
+.reader-meta span + span::before { content: '·'; margin: 0 10px; color: var(--faint); }
 .reader-tags { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
 .reader-body { min-height: 120px; }
-.reader-foot { display: flex; align-items: center; gap: 10px; margin-top: 34px; padding-top: 18px; border-top: 1px solid var(--line); }
+.reader-body.markdown-body { font-size: 15px; line-height: 1.82; }
+.reader-foot { display: flex; align-items: center; gap: 10px; margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); }
 .reader-foot .sp { flex: 1; }
-.related { margin-top: 30px; }
+.related { margin-top: 36px; }
 .related-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-.related-card { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); cursor: pointer; font-family: inherit; text-align: left; color: var(--ink); transition: .14s; }
-.related-card:hover { border-color: var(--brand-line); }
+.related-card { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); cursor: pointer; font-family: inherit; text-align: left; color: var(--ink); transition: .14s; }
+.related-card:hover { border-color: var(--brand-line); background: var(--surface); }
 .related-ico { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--surface-3); color: var(--muted); flex-shrink: 0; }
 .related-main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
 .related-main b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .related-main small { font-size: 11px; color: var(--muted); }
 
-.toc { position: sticky; top: 8px; }
+.toc { position: sticky; top: 64px; }
 .toc-title { display: flex; align-items: center; gap: 6px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); font-weight: 650; margin-bottom: 10px; }
 .toc-list { display: flex; flex-direction: column; gap: 1px; border-left: 1px solid var(--line); }
 .toc-item { border: none; background: transparent; color: var(--muted); text-align: left; padding: 6px 10px; font-size: 12.5px; cursor: pointer; border-left: 2px solid transparent; margin-left: -1px; font-family: inherit; line-height: 1.4; border-radius: 0 7px 7px 0; transition: .12s; }
@@ -2565,7 +2638,7 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .segmented.mini button.active { background: var(--brand-gradient, var(--brand)); color: #fff; }
 
 /* Editor page */
-.editor-page { position: fixed; inset: 0; z-index: 95; display: flex; flex-direction: column; background: var(--bg); }
+.editor-page { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; }
 .editor-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; background: radial-gradient(1100px 520px at 82% -12%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 60%); }
 .editor-head { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 86%, transparent); backdrop-filter: blur(14px); flex-shrink: 0; }
 .editor-back { flex-shrink: 0; }
@@ -2680,25 +2753,20 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .swatch:hover { transform: scale(1.08); }
 .swatch.active { border-color: var(--ink); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--brand-line); }
 
-/* ---------- Desktop: sidebar on the right, collapsible ---------- */
+/* ---------- Desktop: left tree, collapsible ---------- */
 @media (min-width: 961px) {
-  .kb { grid-template-columns: minmax(0, 1fr) 286px; }
-  .kb-side { order: 2; border-right: none; border-left: 1px solid var(--line); }
-  .kb-body { order: 1; }
+  .kb { grid-template-columns: 280px minmax(0, 1fr); }
   .side-close { display: grid; }
   .kb-toolbar .side-open-btn { display: grid; }
-  .kb.side-collapsed { grid-template-columns: minmax(0, 1fr) 0px; }
+  .kb.side-collapsed { grid-template-columns: minmax(0, 1fr); }
   .kb.side-collapsed .kb-side { display: none; }
 }
 
 /* ---------- Responsive ---------- */
 @media (max-width: 1120px) {
   .editor-outline { display: none; }
-  .hero-grid { grid-template-columns: 1fr; }
-  .hero-side { flex-direction: row; flex-wrap: wrap; }
-  .hero-cta { flex: 1; min-width: 220px; }
-  .reader-grid { grid-template-columns: minmax(0, 1fr) 190px; gap: 18px; }
-  .reader-card { padding: 28px 30px; }
+  .reader-grid { grid-template-columns: minmax(0, 1fr) 190px; gap: 28px; }
+  .reader-card { padding: 4px 0 32px; }
 }
 @media (max-width: 960px) {
   .kb { grid-template-columns: minmax(0, 1fr); }
@@ -2709,9 +2777,9 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .kb-toolbar .menu-btn { display: grid; }
   .kb-toolbar .side-open-btn { display: none; }
   .home-cols { grid-template-columns: 1fr; }
-  .reader-grid { grid-template-columns: minmax(0, 1fr); }
+  .reader-grid, .reader-grid.no-toc { grid-template-columns: minmax(0, 860px); }
   .toc { display: none; }
-  .reader-card { padding: 24px 22px; }
+  .reader-card { padding: 0 0 28px; }
   .editor-main { padding: 0; }
   .editor-canvas { border-radius: 0; border-left: none; border-right: none; }
   .ec-base, .ec-status { display: none; }
@@ -2725,13 +2793,23 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .crumb { max-width: 40vw; }
   .crumb.last { max-width: 60vw; }
   .kb-scroll { padding: 16px 14px 72px; }
-  .hero { padding: 24px 20px; border-radius: 18px; }
-  .hero h1 { font-size: 27px; }
-  .hero-search { flex-wrap: wrap; border-radius: 16px; padding: 8px 10px; }
-  .hero-search input { flex-basis: calc(100% - 22px); }
-  .hero-search-btn { flex: 1; justify-content: center; }
-  .hero-side { flex-direction: column; }
-  .stat-row { grid-template-columns: repeat(2, 1fr); }
+  .hero { padding: 16px; border-radius: 16px; gap: 12px; }
+  .hero-head { gap: 12px; flex-wrap: wrap; }
+  .hero-brand { flex: 1 1 100%; }
+  .hero-brand-text h1 { font-size: 20px; }
+  .hero-brand-text p { font-size: 12px; white-space: normal; overflow: visible; }
+  .hero-logo { width: 38px; height: 38px; border-radius: 11px; }
+  .hero-actions { width: 100%; flex-wrap: nowrap; }
+  .hero-actions .btn { flex: 1; min-width: 0; }
+  .hero-search { flex-wrap: nowrap; border-radius: 999px; padding: 6px 6px 6px 14px; max-width: none; }
+  .hero-search input { flex-basis: auto; font-size: 14px; }
+  .hero-search-btn { flex: 0 0 auto; padding: 9px 14px; }
+  .hero-foot { flex-direction: column; align-items: stretch; gap: 8px; }
+  .hero-quick { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+  .hero-quick::-webkit-scrollbar { display: none; }
+  .hero-quick span { display: none; }
+  .hero-quick button { flex-shrink: 0; }
+  .hero-stats { width: 100%; }
   .base-grid { grid-template-columns: 1fr; }
   .base-banner { padding: 20px; }
   .base-banner-id h1 { font-size: 20px; }
@@ -2742,9 +2820,11 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .search-sm { flex: 1; width: auto; }
   .doc-grid { grid-template-columns: 1fr; }
   .doc-card.grid .doc-card-actions { opacity: 1; }
+  .doc-list .doc-card-actions { opacity: 1; }
   .reader-bar-actions { width: 100%; justify-content: flex-start; }
-  .reader-title { font-size: 25px; }
-  .reader-meta { gap: 10px; }
+  .reader-title { font-size: 26px; }
+  .reader-meta { gap: 0; }
+  .rc-title { max-width: 52vw; }
   .editor-modal { height: 94vh; width: 100%; }
   .editor-head { padding: 8px 12px; gap: 8px; }
   .editor-head-actions { gap: 6px; }
@@ -2762,9 +2842,6 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .hide-sm { display: none; }
 }
 @media (max-width: 460px) {
-  .stat { padding: 12px; }
-  .stat-ico { width: 36px; height: 36px; }
-  .stat b { font-size: 17px; }
   .hero-quick span { display: none; }
   .home-cols { gap: 14px; }
   .panel-block { padding: 15px; }
