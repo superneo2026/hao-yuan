@@ -170,6 +170,7 @@ h1, h2, h3 { letter-spacing: -.03em; }
 .app-shell.ide-focus .app-topbar { display: none; }
 .app-shell.knowledge-focus { grid-template-columns: minmax(0, 1fr); }
 .app-shell.knowledge-focus .sidebar { display: none; }
+.app-shell.knowledge-focus .app-topbar { background: var(--surface); backdrop-filter: none; }
 
 .sidebar {
   min-width: 0;

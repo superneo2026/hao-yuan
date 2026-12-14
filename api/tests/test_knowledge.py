@@ -59,8 +59,20 @@ def test_knowledge_crud_search_and_files(client):
             )
         )
 
+        child = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "安装子页面", "content": "子页面内容", "parent_doc_id": install["id"]},
+            )
+        )
+        assert child["parent_doc_id"] == install["id"]
+        tree_after_child = _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))
+        assert any(
+            d["id"] == child["id"] and d["parent_doc_id"] == install["id"] for d in tree_after_child["docs"]
+        )
+
         listed = _ok(client.get(f"/api/knowledge/bases/{base_id}/docs"))
-        assert listed["total"] == 2
+        assert listed["total"] == 3
         assert listed["docs"][0]["id"] == install["id"]  # pinned first
         assert listed["docs"][0]["tags"] == ["安装", "指南"]
 
@@ -310,5 +322,30 @@ def test_knowledge_nest_documents_hierarchy(client):
         by_id = {d["id"]: d for d in tree["docs"]}
         assert doc_b["id"] not in by_id
         assert by_id[doc_c["id"]]["parent_doc_id"] == doc_a["id"]
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_id}")
+
+
+def test_knowledge_allows_empty_page_and_nested_child(client):
+    base = _ok(client.post("/api/knowledge/bases", json={"name": "测试-空白页面"}))
+    base_id = base["id"]
+    try:
+        parent = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "空白父页", "content": ""},
+            )
+        )
+        child = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "空白子页", "content": "", "parent_doc_id": parent["id"]},
+            )
+        )
+        assert parent["title"] == "空白父页"
+        assert child["parent_doc_id"] == parent["id"]
+        detail = _ok(client.get(f"/api/knowledge/docs/{child['id']}"))
+        assert detail["content"] == ""
+        assert detail["parent_doc_title"] == "空白父页"
     finally:
         client.delete(f"/api/knowledge/bases/{base_id}")

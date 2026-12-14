@@ -698,6 +698,7 @@ class DocTextBody(BaseModel):
     pinned: bool = False
     starred: bool = False
     folder_id: str = ""
+    parent_doc_id: str = ""
 
 
 class DocUpdateBody(BaseModel):
@@ -1432,10 +1433,9 @@ async def _create_doc(
     pinned: bool = False,
     starred: bool = False,
     folder_id: str = "",
+    parent_doc_id: str = "",
 ):
     content = (content or "")[:MAX_DOC_CHARS]
-    if not content.strip():
-        return None, "内容不能为空"
     harness = await get_harness()
     await _ensure(harness.storage)
     if not await _get_base(harness.storage, base_id):
@@ -1443,24 +1443,44 @@ async def _create_doc(
     folder_id = (folder_id or "").strip()
     if folder_id and not await _get_folder(harness.storage, folder_id, base_id):
         folder_id = ""
+    parent_doc_id = (parent_doc_id or "").strip()
+    if parent_doc_id:
+        async with harness.storage.connect() as db:
+            async with db.execute(
+                "SELECT id, base_id, folder_id FROM kb_docs WHERE id=?", (parent_doc_id,)
+            ) as cursor:
+                parent = await cursor.fetchone()
+        if not parent or parent["base_id"] != base_id:
+            parent_doc_id = ""
+        elif not folder_id:
+            folder_id = parent["folder_id"] or ""
     doc_id = "doc_" + uuid.uuid4().hex[:12]
     now = _now()
     clean_title = (title or "").strip()[:200] or _summary(content, 40) or "未命名文档"
     async with harness.storage.connect() as db:
-        async with db.execute(
-            "SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM kb_docs"
-            " WHERE base_id=? AND folder_id=? AND (parent_doc_id IS NULL OR parent_doc_id='')",
-            (base_id, folder_id),
-        ) as cursor:
+        if parent_doc_id:
+            cursor_sql = (
+                "SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM kb_docs"
+                " WHERE base_id=? AND parent_doc_id=?"
+            )
+            cursor_params = (base_id, parent_doc_id)
+        else:
+            cursor_sql = (
+                "SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM kb_docs"
+                " WHERE base_id=? AND folder_id=? AND (parent_doc_id IS NULL OR parent_doc_id='')"
+            )
+            cursor_params = (base_id, folder_id)
+        async with db.execute(cursor_sql, cursor_params) as cursor:
             next_sort = int((await cursor.fetchone())[0] or 0)
         await db.execute(
-            "INSERT INTO kb_docs(id, base_id, folder_id, title, content, summary, tags, pinned, starred, views,"
+            "INSERT INTO kb_docs(id, base_id, folder_id, parent_doc_id, title, content, summary, tags, pinned, starred, views,"
             " sort, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)",
+            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
             (
                 doc_id,
                 base_id,
                 folder_id,
+                parent_doc_id,
                 clean_title,
                 content,
                 _summary(content),
@@ -1474,13 +1494,20 @@ async def _create_doc(
         )
         await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, base_id))
         await db.commit()
-    return {"id": doc_id, "title": clean_title, "size": len(content)}, None
+    return {"id": doc_id, "title": clean_title, "size": len(content), "parent_doc_id": parent_doc_id}, None
 
 
 @router.post("/knowledge/bases/{base_id}/docs/text")
 async def add_doc_text(base_id: str, body: DocTextBody):
     doc, error = await _create_doc(
-        base_id, body.title, body.content, body.tags, body.pinned, body.starred, body.folder_id
+        base_id,
+        body.title,
+        body.content,
+        body.tags,
+        body.pinned,
+        body.starred,
+        body.folder_id,
+        body.parent_doc_id,
     )
     if not doc:
         return fail(error or "入库失败", 400)
@@ -1519,8 +1546,6 @@ async def update_doc(doc_id: str, body: DocUpdateBody):
             return fail("目标知识库不存在", 400)
         base_id = body.base_id
     content = doc["content"] if body.content is None else body.content[:MAX_DOC_CHARS]
-    if not content.strip():
-        return fail("内容不能为空", 400)
     title = doc["title"] if body.title is None else ((body.title or "").strip()[:200] or "未命名文档")
     tags = doc.get("tags", "") if body.tags is None else _clean_tags(body.tags)
     pinned = int(doc.get("pinned") or 0) if body.pinned is None else (1 if body.pinned else 0)

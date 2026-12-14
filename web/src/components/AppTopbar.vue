@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { openPalette, setTheme, state } from '../stores/app'
 import { t } from '../i18n'
 import AccountMenu from './AccountMenu.vue'
@@ -9,6 +9,17 @@ import LanguageSelect from './LanguageSelect.vue'
 import PwaInstallButton from './PwaInstallButton.vue'
 
 const route = useRoute()
+const router = useRouter()
+
+function goHome() {
+  state.mobileNavOpen = false
+  if (['knowledge', 'knowledge-base', 'knowledge-doc'].includes(route.name)) {
+    router.push('/knowledge')
+    return
+  }
+  state.homeRequested = true
+  router.push('/')
+}
 
 const titleKeys = {
   knowledge: 'nav.knowledge',
@@ -38,7 +49,9 @@ const connectionLabel = computed(() => {
       <Icon name="menu" :size="17" />
     </button>
     <div class="crumbs">
-      <span class="crumb-root"><span class="crumb-mark">H</span><span class="crumb-brand">{{ t('app.title') }}</span></span>
+      <button type="button" class="crumb-root" :title="t('nav.workbench')" @click="goHome">
+        <span class="crumb-mark">H</span><span class="crumb-brand">{{ t('app.title') }}</span>
+      </button>
       <Icon name="chevron-right" :size="12" class="crumb-sep" />
       <span class="crumb-page">{{ pageTitle }}</span>
     </div>
@@ -89,7 +102,9 @@ const connectionLabel = computed(() => {
 }
 .mobile-nav-btn { display: none; width: 32px; height: 32px; flex: 0 0 32px; }
 .crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.crumb-root { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.crumb-root { display: inline-flex; align-items: center; gap: 7px; min-width: 0; border: none; background: transparent; color: inherit; font-family: inherit; padding: 2px 6px; margin-left: -6px; border-radius: 8px; cursor: pointer; transition: background .14s; }
+.crumb-root:hover { background: var(--surface-2); }
+.crumb-root:active { transform: translateY(1px); }
 .crumb-mark {
   width: 22px; height: 22px; flex: 0 0 22px;
   display: grid; place-items: center;

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -105,7 +105,7 @@ const slashOpen = ref(false)
 const slashQuery = ref('')
 const slashIndex = ref(0)
 const contentRef = ref(null)
-const form = reactive({ id: '', base_id: '', folder_id: '', title: '', content: '', tags: '', pinned: false, starred: false })
+const form = reactive({ id: '', base_id: '', folder_id: '', parent_doc_id: '', title: '', content: '', tags: '', pinned: false, starred: false })
 let autosaveTimer = null
 
 const slashCommands = [
@@ -138,6 +138,16 @@ const folderForm = reactive({ id: '', base_id: '', parent_id: '', name: '' })
 const confirm = reactive({ open: false, kind: '', id: '', title: '', extra: null })
 const fileInput = ref(null)
 const scrollRef = ref(null)
+const rowMenu = reactive({ open: false, x: 0, y: 0, kind: '', id: '', baseId: '', row: null })
+const renaming = reactive({ id: '', kind: '', baseId: '', value: '' })
+const docEditorRef = ref(null)
+const docTitleRef = ref(null)
+const inline = reactive({ id: '', title: '', content: '', dirty: false, saving: false, savedAt: '' })
+let inlineSaveTimer = null
+let inlineSaveChain = Promise.resolve()
+let tocRefreshTimer = null
+const docSettingsOpen = ref(false)
+const docSettings = reactive({ id: '', tags: '', pinned: false, starred: false, folder_id: '' })
 
 let searchTimer = null
 let docsTimer = null
@@ -174,6 +184,31 @@ const docHtml = computed(() => renderMarkdown(doc.value?.content || ''))
 const previewHtml = computed(() => renderMarkdown(form.content || ''))
 const editorFolderOptions = computed(() => flattenFolders(editorFolders.value))
 const hasToc = computed(() => docToc.value.length > 1)
+const docChildren = computed(() => {
+  const current = doc.value
+  if (!current?.id) return []
+  const tree = trees[current.base_id]
+  if (!tree) return []
+  return (tree.docs || [])
+    .filter((item) => (item.parent_doc_id || '') === current.id)
+    .sort(docSort)
+})
+const docBreadcrumb = computed(() => {
+  const current = doc.value
+  if (!current?.id) return []
+  const map = new Map(((trees[current.base_id] || {}).docs || []).map((item) => [item.id, item]))
+  const chain = []
+  const guard = new Set([current.id])
+  let parentId = current.parent_doc_id || ''
+  while (parentId && map.has(parentId) && !guard.has(parentId)) {
+    const parent = map.get(parentId)
+    chain.unshift(parent)
+    guard.add(parentId)
+    parentId = parent.parent_doc_id || ''
+  }
+  chain.push(current)
+  return chain
+})
 
 const crumbs = computed(() => {
   if (nav.value === 'base' && currentBase.value) {
@@ -367,6 +402,125 @@ function buildToc(text) {
   }
   return out
 }
+const BLOCK_TAGS = new Set(['div', 'p', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'table', 'hr', 'figure'])
+
+function inlineToMd(node) {
+  if (!node) return ''
+  if (node.nodeType === 3) return (node.nodeValue || '').replace(/\u00a0/g, ' ')
+  if (node.nodeType !== 1) return ''
+  const tag = node.tagName.toLowerCase()
+  const inner = Array.from(node.childNodes).map(inlineToMd).join('')
+  if (tag === 'br') return '\n'
+  if (tag === 'strong' || tag === 'b') return inner.trim() ? `**${inner}**` : inner
+  if (tag === 'em' || tag === 'i') return inner.trim() ? `*${inner}*` : inner
+  if (tag === 's' || tag === 'del' || tag === 'strike') return inner.trim() ? `~~${inner}~~` : inner
+  if (tag === 'code') return inner ? `\`${inner.replace(/`/g, '\\`')}\`` : ''
+  if (tag === 'a') {
+    const href = node.getAttribute('href') || ''
+    return href ? `[${inner || href}](${href})` : inner
+  }
+  if (tag === 'img') {
+    const src = node.getAttribute('src') || ''
+    return src ? `![${node.getAttribute('alt') || ''}](${src})` : ''
+  }
+  return inner
+}
+
+function blockChildrenMd(nodes, depth = 0) {
+  return Array.from(nodes || []).map((node) => blockNodeMd(node, depth)).join('')
+}
+
+function blockNodeMd(node, depth = 0) {
+  if (!node) return ''
+  if (node.nodeType === 3) {
+    const text = (node.nodeValue || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ')
+    return text.trim() ? `${text.trim()}\n\n` : ''
+  }
+  if (node.nodeType !== 1) return ''
+  const tag = node.tagName.toLowerCase()
+  const inline = () => Array.from(node.childNodes).map(inlineToMd).join('').trim()
+  const hasBlockChild = () => Array.from(node.children).some((child) => BLOCK_TAGS.has(child.tagName.toLowerCase()))
+  if (/^h[1-6]$/.test(tag)) {
+    const text = inline()
+    return text ? `${'#'.repeat(Math.min(6, Number(tag[1])))} ${text}\n\n` : ''
+  }
+  if (tag === 'p') {
+    const text = inline()
+    return text ? `${text}\n\n` : ''
+  }
+  if (tag === 'div' || tag === 'section' || tag === 'article') {
+    if (hasBlockChild()) return blockChildrenMd(node.childNodes, depth)
+    const text = inline()
+    return text ? `${text}\n\n` : ''
+  }
+  if (tag === 'br') return '\n'
+  if (tag === 'ul' || tag === 'ol') {
+    const lines = []
+    Array.from(node.children).forEach((li, index) => {
+      if (li.tagName.toLowerCase() !== 'li') return
+      const bullet = tag === 'ol' ? `${index + 1}. ` : '- '
+      const inner = blockChildrenMd(li.childNodes, depth + 1).trim()
+      const parts = inner.split('\n').filter(Boolean)
+      if (!parts.length) {
+        lines.push(bullet.trimEnd())
+        return
+      }
+      lines.push(`${bullet}${parts[0]}`)
+      for (const extra of parts.slice(1)) lines.push(`  ${extra}`)
+    })
+    return lines.length ? `${lines.join('\n')}\n\n` : ''
+  }
+  if (tag === 'li') {
+    const text = blockChildrenMd(node.childNodes, depth).trim()
+    return text ? `- ${text}\n` : ''
+  }
+  if (tag === 'blockquote') {
+    const inner = blockChildrenMd(node.childNodes, depth).trim()
+    if (!inner) return ''
+    return `${inner.split('\n').map((line) => `> ${line}`).join('\n')}\n\n`
+  }
+  if (tag === 'pre') {
+    const code = (node.textContent || '').replace(/\n+$/, '')
+    const lang = node.getAttribute('data-lang') || ''
+    return `\`\`\`${lang}\n${code}\n\`\`\`\n\n`
+  }
+  if (tag === 'hr') return '---\n\n'
+  if (tag === 'table') return `${tableToMd(node)}\n\n`
+  if (hasBlockChild()) return blockChildrenMd(node.childNodes, depth)
+  const text = inline()
+  return text ? `${text}\n\n` : ''
+}
+
+function tableToMd(table) {
+  const rows = Array.from(table.querySelectorAll('tr'))
+  if (!rows.length) return ''
+  const cells = rows.map((tr) =>
+    Array.from(tr.children).map((cell) =>
+      Array.from(cell.childNodes).map(inlineToMd).join('').trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')
+    )
+  )
+  const width = Math.max(...cells.map((row) => row.length))
+  const normalized = cells.map((row) => {
+    const next = [...row]
+    while (next.length < width) next.push('')
+    return next
+  })
+  const [head, ...body] = normalized
+  return [head, head.map(() => '---'), ...body]
+    .map((row) => `| ${row.join(' | ')} |`)
+    .join('\n')
+}
+
+function htmlToMarkdown(html) {
+  const holder = document.createElement('div')
+  holder.innerHTML = html || ''
+  const markdown = blockChildrenMd(holder.childNodes)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return markdown ? `${markdown}\n` : ''
+}
+
 function flattenFolders(folders) {
   const out = []
   const walk = (parentId, depth) => {
@@ -573,6 +727,124 @@ async function applyMove(drag, baseId, parentId, parentDocId, position) {
   }
 }
 
+function closeRowMenu() {
+  rowMenu.open = false
+  rowMenu.row = null
+}
+function openRowMenu(event, row, baseId) {
+  event.preventDefault()
+  event.stopPropagation()
+  const width = 196
+  const height = row.type === 'doc' ? 252 : 156
+  rowMenu.open = true
+  rowMenu.kind = row.type
+  rowMenu.id = row.id
+  rowMenu.baseId = baseId
+  rowMenu.row = row
+  rowMenu.x = Math.max(8, Math.min(event.clientX, (window.innerWidth || 1200) - width - 8))
+  rowMenu.y = Math.max(8, Math.min(event.clientY, (window.innerHeight || 800) - height - 8))
+}
+function quickCreateChild(row, baseId) {
+  if (!row) return
+  if (row.type === 'doc') {
+    expandedNodes.add(row.id)
+    openCreateDoc(baseId, { parentDocId: row.id, folderId: row.doc?.folder_id || '' })
+  } else {
+    expandedNodes.add(row.id)
+    openCreateDoc(baseId, { folderId: row.id })
+  }
+}
+function startRename(row, baseId) {
+  if (!row) return
+  renaming.id = row.id
+  renaming.kind = row.type
+  renaming.baseId = baseId
+  renaming.value = row.type === 'doc' ? row.doc?.title || '' : row.folder?.name || ''
+  closeRowMenu()
+  nextTick(() => {
+    const input = document.querySelector('.tree-rename')
+    if (input) {
+      input.focus()
+      input.select?.()
+    }
+  })
+}
+function cancelRename() {
+  renaming.id = ''
+  renaming.kind = ''
+  renaming.baseId = ''
+  renaming.value = ''
+}
+async function commitRename() {
+  const id = renaming.id
+  const kind = renaming.kind
+  const baseId = renaming.baseId
+  const value = renaming.value.trim()
+  if (!id) return
+  cancelRename()
+  if (!value) return
+  try {
+    if (kind === 'doc') {
+      await api.updateKnowledgeDoc(id, { title: value })
+      if (doc.value?.id === id) doc.value.title = value
+      const item = baseDocs.value.find((d) => d.id === id) || globalDocs.value.find((d) => d.id === id)
+      if (item) item.title = value
+      if (trees[baseId]) {
+        const treeDoc = (trees[baseId].docs || []).find((d) => d.id === id)
+        if (treeDoc) treeDoc.title = value
+      }
+    } else if (kind === 'folder') {
+      await api.updateKnowledgeFolder(id, { name: value })
+      if (trees[baseId]) {
+        const folder = (trees[baseId].folders || []).find((f) => f.id === id)
+        if (folder) folder.name = value
+      }
+    }
+    toast('已重命名', 'good', 1500)
+    if (baseId) {
+      await loadTree(baseId)
+      if (nav.value === 'base' && activeBaseId.value === baseId) await loadBaseDocs()
+    }
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+  }
+}
+async function duplicateFromMenu() {
+  const row = rowMenu.row
+  const baseId = rowMenu.baseId || row?.doc?.base_id || ''
+  closeRowMenu()
+  if (!row?.doc) return
+  try {
+    await api.duplicateKnowledgeDoc(row.doc.id)
+    toast('已复制为副本', 'good')
+    await refresh()
+    if (baseId) {
+      await loadTree(baseId)
+      if (nav.value === 'base' && activeBaseId.value === baseId) await loadBaseDocs()
+    }
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+  }
+}
+async function starFromMenu() {
+  const row = rowMenu.row
+  closeRowMenu()
+  if (!row?.doc) return
+  const next = !row.doc.starred
+  await toggleStarDoc(row.doc.id)
+  row.doc.starred = next
+}
+function renameFromMenu() {
+  startRename(rowMenu.row, rowMenu.baseId)
+}
+function deleteFromMenu() {
+  const row = rowMenu.row
+  closeRowMenu()
+  if (!row) return
+  if (row.type === 'doc') askDeleteDoc({ id: row.id, title: row.doc?.title })
+  else askDeleteFolder(row.folder)
+}
+
 async function loadStats() {
   try {
     stats.value = { ...emptyStats, ...(await api.knowledgeStats()) }
@@ -658,6 +930,7 @@ function toggleKnowledgeSidebar() {
 }
 
 function goHome() {
+  flushInlineSave()
   nav.value = 'home'
   activeBaseId.value = ''
   activeFolderId.value = null
@@ -667,6 +940,7 @@ function goHome() {
 }
 
 async function openBase(id, folderId = null) {
+  flushInlineSave()
   activeBaseId.value = id
   activeFolderId.value = folderId
   nav.value = 'base'
@@ -728,6 +1002,7 @@ function onQueryInput() {
   searchTimer = setTimeout(() => doSearch(), 340)
 }
 async function doSearch() {
+  flushInlineSave()
   clearTimeout(searchTimer)
   const q = query.value.trim()
   if (!q) {
@@ -773,6 +1048,7 @@ function resetSearch() {
 }
 
 async function openStarred() {
+  flushInlineSave()
   nav.value = 'starred'
   activeBaseId.value = ''
   sidebarOpen.value = false
@@ -781,6 +1057,7 @@ async function openStarred() {
   syncUrl()
 }
 async function openLibrary() {
+  flushInlineSave()
   nav.value = 'library'
   activeBaseId.value = ''
   activeTag.value = ''
@@ -790,12 +1067,14 @@ async function openLibrary() {
   syncUrl()
 }
 function goTags() {
+  flushInlineSave()
   nav.value = 'tags'
   activeTag.value = ''
   sidebarOpen.value = false
   syncUrl()
 }
 async function openTag(tag) {
+  flushInlineSave()
   nav.value = 'tags'
   activeTag.value = tag
   sidebarOpen.value = false
@@ -818,6 +1097,7 @@ async function loadGlobal(params) {
 }
 
 async function openDoc(id) {
+  if (inline.id && inline.dirty) await flushInlineSave()
   nav.value = 'doc'
   sidebarOpen.value = false
   docLoading.value = true
@@ -842,7 +1122,233 @@ async function openDoc(id) {
     docLoading.value = false
   }
   await nextTick()
+  mountInlineDoc(doc.value)
+  await nextTick()
+  resizeDocTitle()
   setupTocObserver()
+}
+
+function mountInlineDoc(data) {
+  inline.id = data?.id || ''
+  inline.title = data?.title || ''
+  inline.content = data?.content || ''
+  inline.dirty = false
+  inline.saving = false
+  inline.savedAt = ''
+  clearTimeout(inlineSaveTimer)
+  if (docTitleRef.value) {
+    docTitleRef.value.value = inline.title
+    resizeDocTitle()
+  }
+  if (docEditorRef.value) {
+    docEditorRef.value.innerHTML = renderMarkdown(inline.content)
+    assignHeadingIds()
+  }
+}
+
+function assignHeadingIds() {
+  const editor = docEditorRef.value
+  if (!editor) return
+  editor.querySelectorAll('h1, h2, h3, h4').forEach((heading, index) => {
+    heading.id = `sec-${index}`
+  })
+}
+
+function resizeDocTitle() {
+  const title = docTitleRef.value
+  if (!title) return
+  title.style.height = 'auto'
+  title.style.height = `${Math.max(44, title.scrollHeight)}px`
+}
+
+function updateDocTitleEverywhere(id, title) {
+  if (!id || !title) return
+  for (const key of Object.keys(trees)) {
+    const item = (trees[key].docs || []).find((entry) => entry.id === id)
+    if (item) item.title = title
+  }
+  const inBase = baseDocs.value.find((entry) => entry.id === id)
+  if (inBase) inBase.title = title
+  const inGlobal = globalDocs.value.find((entry) => entry.id === id)
+  if (inGlobal) inGlobal.title = title
+}
+
+function markInlineDirty() {
+  if (!inline.id) return
+  inline.dirty = true
+  clearTimeout(inlineSaveTimer)
+  inlineSaveTimer = setTimeout(saveInlineDoc, 1000)
+}
+
+function onInlineTitleInput() {
+  inline.title = (docTitleRef.value?.value || '').replace(/\n+/g, ' ').slice(0, 200)
+  if (doc.value?.id === inline.id) doc.value.title = inline.title || '无标题页面'
+  resizeDocTitle()
+  markInlineDirty()
+}
+
+function onTitleKeydown(event) {
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    docEditorRef.value?.focus()
+  }
+}
+
+function onInlineInput() {
+  const editor = docEditorRef.value
+  if (!editor) return
+  assignHeadingIds()
+  const markdown = htmlToMarkdown(editor.innerHTML)
+  inline.content = markdown
+  if (doc.value?.id === inline.id) doc.value.content = markdown
+  docToc.value = buildToc(markdown)
+  markInlineDirty()
+  clearTimeout(tocRefreshTimer)
+  tocRefreshTimer = setTimeout(() => {
+    setupTocObserver()
+  }, 400)
+}
+
+function onInlinePaste(event) {
+  event.preventDefault()
+  const text = (event.clipboardData || window.clipboardData)?.getData('text/plain') || ''
+  if (text) document.execCommand('insertText', false, text)
+}
+
+function onInlineKeydown(event) {
+  const meta = event.metaKey || event.ctrlKey
+  if (!meta) return
+  const key = event.key.toLowerCase()
+  if (key === 's') {
+    event.preventDefault()
+    saveInlineDoc()
+  } else if (key === 'b') {
+    event.preventDefault()
+    applyInlineCommand('bold')
+  } else if (key === 'i') {
+    event.preventDefault()
+    applyInlineCommand('italic')
+  }
+}
+
+function applyInlineCommand(command, value = null) {
+  const editor = docEditorRef.value
+  if (!editor) return
+  editor.focus()
+  try {
+    document.execCommand(command, false, value)
+  } catch {
+    /* command unsupported */
+  }
+  onInlineInput()
+}
+
+function wrapInlineCode() {
+  const editor = docEditorRef.value
+  if (!editor) return
+  editor.focus()
+  const selection = window.getSelection()
+  if (!selection || !selection.rangeCount || selection.isCollapsed) return
+  const range = selection.getRangeAt(0)
+  const code = document.createElement('code')
+  try {
+    code.appendChild(range.extractContents())
+    range.insertNode(code)
+    selection.removeAllRanges()
+    const next = document.createRange()
+    next.selectNodeContents(code)
+    selection.addRange(next)
+  } catch {
+    return
+  }
+  onInlineInput()
+}
+
+function insertInlineBlock(type) {
+  const editor = docEditorRef.value
+  if (!editor) return
+  editor.focus()
+  const html =
+    type === 'table'
+      ? '<table><thead><tr><th>列 1</th><th>列 2</th></tr></thead><tbody><tr><td>内容</td><td>内容</td></tr></tbody></table><p><br></p>'
+      : type === 'hr'
+        ? '<hr><p><br></p>'
+        : '<pre><code>代码</code></pre><p><br></p>'
+  try {
+    document.execCommand('insertHTML', false, html)
+  } catch {
+    /* command unsupported */
+  }
+  onInlineInput()
+}
+
+function saveInlineDoc() {
+  if (!inline.id || !inline.dirty) return inlineSaveChain
+  clearTimeout(inlineSaveTimer)
+  const snapshot = { id: inline.id, title: (inline.title || '').trim(), content: inline.content || '' }
+  inline.dirty = false
+  inline.saving = true
+  inlineSaveChain = inlineSaveChain.then(async () => {
+    try {
+      const saved = await api.updateKnowledgeDoc(snapshot.id, {
+        title: snapshot.title,
+        content: snapshot.content
+      })
+      const title = saved?.title || snapshot.title || '未命名文档'
+      updateDocTitleEverywhere(snapshot.id, title)
+      if (inline.id === snapshot.id) {
+        inline.savedAt = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+        if (doc.value?.id === snapshot.id) {
+          doc.value.title = title
+          doc.value.updated_at = new Date().toISOString()
+        }
+      }
+    } catch (error) {
+      if (inline.id === snapshot.id) inline.dirty = true
+      toast(error.message || '保存失败', 'bad', 5000)
+    } finally {
+      inline.saving = false
+    }
+  })
+  return inlineSaveChain
+}
+
+function flushInlineSave() {
+  if (!inline.id || !inline.dirty) return inlineSaveChain
+  clearTimeout(inlineSaveTimer)
+  return saveInlineDoc()
+}
+
+function openDocSettings() {
+  if (!doc.value?.id) return
+  docSettings.id = doc.value.id
+  docSettings.tags = (doc.value.tags || []).join(', ')
+  docSettings.pinned = !!doc.value.pinned
+  docSettings.starred = !!doc.value.starred
+  docSettings.folder_id = doc.value.folder_id || ''
+  loadEditorFolders(doc.value.base_id)
+  docSettingsOpen.value = true
+}
+
+async function saveDocSettings() {
+  if (!docSettings.id) return
+  try {
+    await flushInlineSave()
+    const baseId = doc.value?.base_id
+    await api.updateKnowledgeDoc(docSettings.id, {
+      tags: docSettings.tags,
+      pinned: docSettings.pinned,
+      starred: docSettings.starred,
+      folder_id: docSettings.folder_id || ''
+    })
+    docSettingsOpen.value = false
+    toast('页面设置已保存', 'good')
+    if (baseId) await loadTree(baseId)
+    await openDoc(docSettings.id)
+    await refresh()
+  } catch (error) {
+    toast(error.message, 'bad', 5000)
+  }
 }
 
 function setupTocObserver() {
@@ -867,29 +1373,39 @@ function scrollToHeading(id) {
   activeTocId.value = id
 }
 
-function openCreateDoc(baseId) {
+async function openCreateDoc(baseId, options = {}) {
   if (!bases.value.length) {
     toast('请先创建一个知识库', 'warn')
     openBaseModal()
     return
   }
-  editorMode.value = 'create'
-  editorView.value = 'split'
-  form.id = ''
-  form.base_id = baseId || activeBaseId.value || bases.value[0].id
-  form.folder_id = activeFolderId.value || ''
-  form.title = ''
-  form.content = ''
-  form.tags = ''
-  form.pinned = false
-  form.starred = false
-  autosaveAt.value = ''
-  lastSaved.content = ''
-  lastSaved.title = ''
-  slashOpen.value = false
-  clearTimeout(autosaveTimer)
-  loadEditorFolders(form.base_id)
-  editorOpen.value = true
+  const opts = options && typeof options === 'object' ? options : {}
+  const targetBase = opts.baseId || baseId || activeBaseId.value || bases.value[0].id
+  const fallbackFolder = activeBaseId.value === targetBase ? activeFolderId.value || '' : ''
+  const folderId = opts.folderId !== undefined ? opts.folderId : fallbackFolder
+  const parentDocId = opts.parentDocId || ''
+  closeRowMenu()
+  try {
+    await flushInlineSave()
+    const saved = await api.addKnowledgeDocText(targetBase, {
+      title: '',
+      content: '',
+      tags: '',
+      folder_id: folderId,
+      parent_doc_id: parentDocId
+    })
+    if (!saved?.id) throw new Error('创建失败')
+    if (parentDocId) expandedNodes.add(parentDocId)
+    if (folderId) expandedNodes.add(folderId)
+    await refresh()
+    await loadTree(targetBase)
+    await openDoc(saved.id)
+    await nextTick()
+    docTitleRef.value?.focus()
+    docTitleRef.value?.select?.()
+  } catch (error) {
+    toast(error.message || '创建失败', 'bad', 5000)
+  }
 }
 async function openEditDoc(target) {
   const id = typeof target === 'string' ? target : target?.id
@@ -958,6 +1474,7 @@ async function saveDoc() {
     starred: form.starred,
     folder_id: form.folder_id || ''
   }
+  if (editorMode.value !== 'edit' && form.parent_doc_id) payload.parent_doc_id = form.parent_doc_id
   try {
     if (editorMode.value === 'edit') {
       await api.updateKnowledgeDoc(form.id, { ...payload, base_id: form.base_id })
@@ -968,6 +1485,8 @@ async function saveDoc() {
       form.id = saved?.id || form.id
       toast('文档已创建', 'good')
     }
+    if (form.parent_doc_id) expandedNodes.add(form.parent_doc_id)
+    if (form.folder_id) expandedNodes.add(form.folder_id)
     lastSaved.content = form.content
     lastSaved.title = form.title.trim() || '未命名文档'
     autosaveAt.value = new Date().toLocaleTimeString()
@@ -1233,6 +1752,7 @@ async function toggleStarDoc(id) {
 }
 async function copyDoc(id) {
   try {
+    await flushInlineSave()
     const res = await api.duplicateKnowledgeDoc(id)
     toast('已复制为副本', 'good')
     await refresh()
@@ -1248,6 +1768,7 @@ async function copyDoc(id) {
 async function downloadDoc(target) {
   const id = typeof target === 'string' ? target : target?.id
   try {
+    await flushInlineSave()
     const { blob, filename } = await api.downloadKnowledgeDoc(id)
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -1409,6 +1930,7 @@ async function saveFolder() {
 async function openVersions() {
   if (!doc.value) return
   try {
+    await flushInlineSave()
     const res = await api.knowledgeDocVersions(doc.value.id)
     versions.value = res.versions || []
     versionOpen.value = true
@@ -1425,6 +1947,8 @@ async function viewVersion(version) {
 }
 async function restoreVersion(version) {
   try {
+    inline.dirty = false
+    clearTimeout(inlineSaveTimer)
     await api.restoreKnowledgeDocVersion(doc.value.id, version.id)
     toast('已恢复所选版本', 'good')
     versionOpen.value = false
@@ -1480,10 +2004,15 @@ onMounted(async () => {
   await refresh()
   await applyRoute()
 })
+
+onBeforeUnmount(() => {
+  clearTimeout(inlineSaveTimer)
+  if (inline.id && inline.dirty) saveInlineDoc()
+})
 </script>
 
 <template>
-  <div class="kb" :class="{ 'side-collapsed': sideCollapsed }">
+  <div class="kb" :class="{ 'side-collapsed': sideCollapsed, 'doc-mode': nav === 'doc' }">
     <div v-if="sidebarOpen" class="kb-scrim" @click="closeSidebar"></div>
 
     <aside class="kb-side" :class="{ open: sidebarOpen }">
@@ -1492,10 +2021,9 @@ onMounted(async () => {
           <span class="side-logo"><Icon name="book" :size="20" /></span>
           <div class="side-brand-text">
             <b>知识库</b>
-            <span>Knowledge Studio</span>
           </div>
         </div>
-        <button class="icon-btn side-close" title="关闭" @click="closeSidebar"><Icon name="close" :size="16" /></button>
+        <button class="icon-btn side-close" title="收起目录" @click="closeSidebar"><Icon name="close" :size="16" /></button>
       </div>
 
       <div class="side-scroll">
@@ -1505,22 +2033,10 @@ onMounted(async () => {
           <button v-if="baseQuery" class="clear-mini" @click="baseQuery = ''"><Icon name="close" :size="12" /></button>
         </div>
 
-        <button class="side-cta" @click="openBaseModal()"><Icon name="plus" :size="15" /> 新建知识库</button>
-
-        <nav class="side-nav">
-          <button :class="{ active: nav === 'home' }" @click="goHome"><Icon name="home" :size="16" /> 首页</button>
-          <button :class="{ active: nav === 'library' }" @click="openLibrary"><Icon name="layers" :size="16" /> 全部文档</button>
-          <button :class="{ active: nav === 'starred' }" @click="openStarred">
-            <Icon name="star" :size="16" /> 我的收藏
-            <span v-if="stats.starred" class="nav-count">{{ stats.starred }}</span>
-          </button>
-          <button :class="{ active: nav === 'tags' && !activeTag }" @click="goTags"><Icon name="tag" :size="16" /> 标签</button>
-        </nav>
-
         <div class="side-group">
           <div class="side-group-head">
             <span>知识库</span>
-            <button class="mini-add" title="新建" @click="openBaseModal()"><Icon name="plus" :size="13" /></button>
+            <button class="mini-add" title="新建知识库" @click="openBaseModal()"><Icon name="plus" :size="13" /></button>
           </div>
           <div class="base-list">
             <div v-for="b in filteredBases" :key="b.id" class="base-entry">
@@ -1530,6 +2046,7 @@ onMounted(async () => {
                   <span class="base-name">{{ b.name }}</span>
                   <span class="base-count">{{ b.doc_count }}</span>
                 </button>
+                <button class="base-add" title="新建页面" @click.stop="openCreateDoc(b.id)"><Icon name="plus" :size="13" /></button>
                 <button class="base-caret" :class="{ open: openBases.has(b.id) }" @click.stop="toggleBase(b.id)">
                   <Icon name="chevron-down" :size="12" />
                 </button>
@@ -1565,13 +2082,14 @@ onMounted(async () => {
                     'drop-inside': dropState.id === row.id && dropState.zone === 'inside'
                   }"
                   :style="{ paddingLeft: `${12 + row.depth * 14}px` }"
-                  draggable="true"
+                  :draggable="renaming.id !== row.id"
                   @dragstart="onTreeDragStart($event, row, b.id)"
                   @dragend="resetDrag"
                   @dragover.prevent.stop="onTreeDragOver($event, row)"
                   @dragleave.stop="onTreeDragLeave(row)"
                   @drop.prevent.stop="onTreeDrop($event, row, b.id)"
                   @click="row.type === 'folder' ? openFolder(b.id, row.id) : openDoc(row.id)"
+                  @contextmenu.prevent.stop="openRowMenu($event, row, b.id)"
                 >
                   <button
                     v-if="row.type === 'folder' || (row.type === 'doc' && row.hasChildren)"
@@ -1583,22 +2101,26 @@ onMounted(async () => {
                   </button>
                   <span v-else class="tree-caret-spacer"></span>
                   <Icon :name="row.type === 'folder' ? 'folder' : 'document'" :size="13" class="tree-icon" />
-                  <span class="tree-label">{{ row.type === 'folder' ? row.folder.name : row.doc.title }}</span>
+                  <input
+                    v-if="renaming.id === row.id"
+                    v-model="renaming.value"
+                    class="tree-rename"
+                    @click.stop
+                    @keydown.enter.prevent="commitRename"
+                    @keydown.esc.prevent="cancelRename"
+                    @blur="commitRename"
+                  />
+                  <span v-else class="tree-label">{{ row.type === 'folder' ? row.folder.name : row.doc.title }}</span>
                   <span v-if="row.type === 'doc' && row.doc.pinned" class="tree-pin"><Icon name="pin" :size="11" /></span>
+                  <span class="tree-actions" @click.stop>
+                    <button class="tree-act" :title="row.type === 'doc' ? '新建子页面' : '新建文档'" @click.stop="quickCreateChild(row, b.id)"><Icon name="plus" :size="12" /></button>
+                    <button class="tree-act" title="更多" @click.stop="openRowMenu($event, row, b.id)"><Icon name="more" :size="13" /></button>
+                  </span>
                 </div>
                 <div v-if="!treeRowsFor(b.id).length" class="folder-empty">暂无文档</div>
               </div>
             </div>
             <div v-if="!filteredBases.length" class="side-empty">暂无知识库</div>
-          </div>
-        </div>
-
-        <div v-if="stats.tags && stats.tags.length" class="side-group">
-          <div class="side-group-head"><span>热门标签</span></div>
-          <div class="side-tags">
-            <button v-for="tg in stats.tags.slice(0, 14)" :key="tg.name" @click="openTag(tg.name)">
-              #{{ tg.name }}<em>{{ tg.count }}</em>
-            </button>
           </div>
         </div>
       </div>
@@ -1840,7 +2362,6 @@ onMounted(async () => {
                   <button class="icon-btn" :title="item.starred ? '取消收藏' : '收藏'" @click="toggleStarDoc(item.id)">
                     <Icon name="star" :size="14" :class="{ 'star-on-icon': item.starred }" />
                   </button>
-                  <button class="icon-btn" title="编辑" @click="openEditDoc(item)"><Icon name="edit" :size="14" /></button>
                   <button class="icon-btn danger" title="删除" @click="askDeleteDoc(item)"><Icon name="trash" :size="14" /></button>
                 </div>
               </article>
@@ -1873,19 +2394,25 @@ onMounted(async () => {
                 </button>
                 <nav class="reader-crumbs">
                   <button class="rc-link" @click="doc.base_id ? openBase(doc.base_id) : goHome()">{{ doc.base_name || '知识库' }}</button>
-                  <Icon name="chevron-right" :size="12" class="rc-sep" />
-                  <span class="rc-title">{{ doc.title }}</span>
+                  <template v-for="(crumb, index) in docBreadcrumb" :key="crumb.id">
+                    <Icon name="chevron-right" :size="12" class="rc-sep" />
+                    <button v-if="index < docBreadcrumb.length - 1" class="rc-link" @click="openDoc(crumb.id)">{{ crumb.title }}</button>
+                    <span v-else class="rc-title">{{ crumb.title }}</span>
+                  </template>
                 </nav>
               </div>
               <div class="reader-bar-actions">
+                <span class="doc-save-state" :class="{ saving: inline.saving }">{{ inline.saving ? '保存中…' : inline.dirty ? '未保存' : inline.savedAt ? `已保存 ${inline.savedAt}` : '' }}</span>
                 <button class="icon-btn" :class="{ 'active-star': doc.starred }" :title="doc.starred ? '取消收藏' : '收藏'" @click="toggleStarDoc(doc.id)">
                   <Icon name="star" :size="17" />
                 </button>
-                <button class="icon-btn" title="复制链接" @click="copyLink(doc.id)"><Icon name="link" :size="17" /></button>
-                <button class="btn primary sm" @click="openEditDoc(doc)"><Icon name="edit" :size="14" /> 编辑</button>
+                <button class="btn primary sm share-btn" @click="copyLink(doc.id)"><Icon name="link" :size="14" /> 分享</button>
                 <details class="more-menu">
                   <summary class="icon-btn" title="更多"><Icon name="more" :size="18" /></summary>
                   <div class="more-pop" @click="closeMenu">
+                    <button @click="openCreateDoc(doc.base_id, { parentDocId: doc.id, folderId: doc.folder_id || '' })"><Icon name="plus" :size="14" /> 新建子页面</button>
+                    <button @click="openDocSettings"><Icon name="settings" :size="14" /> 页面设置</button>
+                    <span class="more-sep"></span>
                     <button @click="downloadDoc(doc)"><Icon name="download" :size="14" /> 导出 Markdown</button>
                     <button @click="copyDoc(doc.id)"><Icon name="copy" :size="14" /> 复制文档</button>
                     <button @click="openVersions"><Icon name="rotate-ccw" :size="14" /> 历史版本</button>
@@ -1899,25 +2426,84 @@ onMounted(async () => {
             <div class="reader-grid" :class="{ 'no-toc': !hasToc }">
               <article class="reader-card">
                 <div class="reader-head">
-                  <h1 class="reader-title">{{ doc.title }}</h1>
+                  <textarea
+                    ref="docTitleRef"
+                    v-model="inline.title"
+                    class="doc-title-input"
+                    rows="1"
+                    placeholder="无标题页面"
+                    @input="onInlineTitleInput"
+                    @keydown="onTitleKeydown"
+                    @blur="flushInlineSave"
+                  ></textarea>
                   <div class="reader-meta">
-                    <span>更新于 {{ timeAgo(doc.updated_at) }}</span>
+                    <span>最后更新于 {{ timeAgo(doc.updated_at) }}</span>
                     <span>{{ doc.views || 0 }} 次阅读</span>
                     <span>{{ fmtNum(wordCount(doc.content)) }} 字</span>
                     <span>约 {{ readingMinutes(doc.content) }} 分钟</span>
                   </div>
-                  <div v-if="doc.tags && doc.tags.length" class="reader-tags">
+                  <div class="reader-tags">
                     <button v-for="tag in doc.tags" :key="tag" class="tag" @click="openTag(tag)">#{{ tag }}</button>
+                    <button class="tag-add" @click="openDocSettings"><Icon name="plus" :size="11" /> 标签</button>
                   </div>
                 </div>
 
-                <div class="reader-body markdown-body" v-html="docHtml"></div>
+                <div class="doc-toolbar">
+                  <button title="标题 1" @mousedown.prevent="applyInlineCommand('formatBlock', 'h1')">H1</button>
+                  <button title="标题 2" @mousedown.prevent="applyInlineCommand('formatBlock', 'h2')">H2</button>
+                  <button title="标题 3" @mousedown.prevent="applyInlineCommand('formatBlock', 'h3')">H3</button>
+                  <span class="tb-sep"></span>
+                  <button title="加粗" @mousedown.prevent="applyInlineCommand('bold')"><b>B</b></button>
+                  <button title="斜体" @mousedown.prevent="applyInlineCommand('italic')"><i>I</i></button>
+                  <button title="删除线" @mousedown.prevent="applyInlineCommand('strikeThrough')"><s>S</s></button>
+                  <span class="tb-sep"></span>
+                  <button title="无序列表" @mousedown.prevent="applyInlineCommand('insertUnorderedList')"><Icon name="list" :size="14" /></button>
+                  <button title="有序列表" @mousedown.prevent="applyInlineCommand('insertOrderedList')">1.</button>
+                  <button title="引用" @mousedown.prevent="applyInlineCommand('formatBlock', 'blockquote')"><Icon name="message" :size="14" /></button>
+                  <button title="行内代码" @mousedown.prevent="wrapInlineCode">&lt;/&gt;</button>
+                  <span class="tb-sep"></span>
+                  <button title="代码块" @mousedown.prevent="insertInlineBlock('code')">```</button>
+                  <button title="表格" @mousedown.prevent="insertInlineBlock('table')"><Icon name="grid" :size="14" /></button>
+                  <button title="分割线" @mousedown.prevent="insertInlineBlock('hr')">—</button>
+                  <span class="sp"></span>
+                  <button class="tb-setting" title="页面设置" @mousedown.prevent="openDocSettings"><Icon name="settings" :size="14" /> 设置</button>
+                </div>
+
+                <div
+                  ref="docEditorRef"
+                  class="doc-editor markdown-body"
+                  contenteditable="true"
+                  spellcheck="false"
+                  data-placeholder="开始输入，选中文字可使用上方格式，或直接粘贴内容…"
+                  @input="onInlineInput"
+                  @paste="onInlinePaste"
+                  @keydown="onInlineKeydown"
+                  @blur="flushInlineSave"
+                ></div>
 
                 <div class="reader-foot">
                   <span class="muted">创建于 {{ fmtDate(doc.created_at) }}</span>
                   <span class="sp"></span>
                   <button v-if="doc.base_id" class="pill-btn" @click="openBase(doc.base_id)"><Icon name="book" :size="13" /> 所在知识库</button>
                 </div>
+
+                <section class="subpages">
+                  <div class="section-head">
+                    <h2><Icon name="layers" :size="16" /> 子页面 <span v-if="docChildren.length" class="subpages-count">{{ docChildren.length }}</span></h2>
+                    <button class="link-btn" @click="openCreateDoc(doc.base_id, { parentDocId: doc.id, folderId: doc.folder_id || '' })"><Icon name="plus" :size="13" /> 新建子页面</button>
+                  </div>
+                  <div v-if="docChildren.length" class="subpages-grid">
+                    <button v-for="child in docChildren" :key="child.id" class="subpage-card" @click="openDoc(child.id)">
+                      <span class="subpage-ico"><Icon name="document" :size="15" /></span>
+                      <span class="subpage-main">
+                        <b>{{ child.title }}</b>
+                        <small>{{ timeAgo(child.updated_at) }}</small>
+                      </span>
+                      <Icon name="arrow-right" :size="14" class="subpage-arrow" />
+                    </button>
+                  </div>
+                  <p v-else class="subpages-empty">还没有子页面，把相关内容拆成子页面，结构更清晰。</p>
+                </section>
 
                 <section v-if="related.length" class="related">
                   <div class="section-head"><h2><Icon name="compass" :size="16" /> 相关文档</h2></div>
@@ -2016,7 +2602,6 @@ onMounted(async () => {
                 </div>
                 <div class="doc-card-actions" @click.stop>
                   <button v-if="nav === 'starred'" class="icon-btn" title="取消收藏" @click="toggleStarDoc(item.id)"><Icon name="star" :size="14" class="star-on-icon" /></button>
-                  <button class="icon-btn" title="编辑" @click="openEditDoc(item)"><Icon name="edit" :size="14" /></button>
                 </div>
               </article>
             </div>
@@ -2165,6 +2750,46 @@ onMounted(async () => {
     </div>
     </section>
 
+    <div v-if="rowMenu.open" class="tree-menu-scrim" @click="closeRowMenu" @contextmenu.prevent="closeRowMenu"></div>
+    <div v-if="rowMenu.open" class="tree-menu" :style="{ left: `${rowMenu.x}px`, top: `${rowMenu.y}px` }" @click.stop>
+      <button @click="quickCreateChild(rowMenu.row, rowMenu.baseId)">
+        <Icon name="plus" :size="14" /> {{ rowMenu.kind === 'doc' ? '新建子页面' : '新建文档' }}
+      </button>
+      <button @click="renameFromMenu"><Icon name="edit" :size="14" /> 重命名</button>
+      <button v-if="rowMenu.kind === 'doc'" @click="duplicateFromMenu"><Icon name="copy" :size="14" /> 复制</button>
+      <button v-if="rowMenu.kind === 'doc'" @click="starFromMenu">
+        <Icon name="star" :size="14" /> {{ rowMenu.row?.doc?.starred ? '取消收藏' : '收藏' }}
+      </button>
+      <span class="more-sep"></span>
+      <button class="danger" @click="deleteFromMenu"><Icon name="trash" :size="14" /> 删除</button>
+    </div>
+
+    <!-- ============ DOC SETTINGS ============ -->
+    <div v-if="docSettingsOpen" class="overlay" @click.self="docSettingsOpen = false">
+      <div class="modal sm">
+        <div class="modal-head">
+          <h3><Icon name="settings" :size="16" /> 页面设置</h3>
+          <button class="icon-x" @click="docSettingsOpen = false"><Icon name="close" :size="16" /></button>
+        </div>
+        <div class="modal-body">
+          <label class="field"><span>标签</span><input v-model="docSettings.tags" placeholder="用逗号分隔，如：指南, 新版" /></label>
+          <label class="field">
+            <span>所属文件夹</span>
+            <select v-model="docSettings.folder_id">
+              <option value="">/ 根目录</option>
+              <option v-for="f in editorFolderOptions" :key="f.id" :value="f.id">{{ '　'.repeat(f.depth) }}{{ f.name }}</option>
+            </select>
+          </label>
+          <label class="checkbox"><input v-model="docSettings.pinned" type="checkbox" /> 置顶</label>
+          <label class="checkbox"><input v-model="docSettings.starred" type="checkbox" /> 收藏</label>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" @click="docSettingsOpen = false">取消</button>
+          <button class="btn primary" @click="saveDocSettings"><Icon name="save" :size="14" /> 保存</button>
+        </div>
+      </div>
+    </div>
+
     <!-- ============ BASE MODAL ============ -->
     <div v-if="baseModal" class="overlay" @click.self="baseModal = false">
       <div class="modal sm">
@@ -2284,6 +2909,35 @@ onMounted(async () => {
   height: 100%;
   background: radial-gradient(1200px 600px at 82% -10%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 60%);
 }
+.kb.doc-mode {
+  --brand: #3370ff;
+  --brand-2: #3b82f6;
+  --brand-soft: rgba(51, 112, 255, .1);
+  --brand-line: rgba(51, 112, 255, .32);
+  background: var(--surface);
+}
+.kb.doc-mode .kb-side { background: var(--surface-2); border-right: 1px solid var(--line); backdrop-filter: none; }
+.kb.doc-mode .kb-scroll { background: var(--surface); }
+.kb.doc-mode .reader-bar { background: var(--surface); backdrop-filter: none; border-bottom: 1px solid var(--line); }
+.kb.doc-mode .reader-head { border-bottom: none; padding-bottom: 8px; margin-bottom: 6px; }
+.kb.doc-mode .reader-title,
+.kb.doc-mode .doc-title-input { font-size: 32px; letter-spacing: -.02em; }
+.kb.doc-mode .reader-grid { grid-template-columns: minmax(0, 820px) 210px; gap: 36px; }
+.kb.doc-mode .reader-grid.no-toc { grid-template-columns: minmax(0, 820px); }
+.kb.doc-mode .reader-card { padding-top: 0; }
+.kb.doc-mode .doc-editor.markdown-body { font-size: 16px; line-height: 1.75; }
+.kb.doc-mode .doc-editor.markdown-body :deep(h1) { font-size: 28px; }
+.kb.doc-mode .doc-editor.markdown-body :deep(h2) { font-size: 22px; }
+.kb.doc-mode .doc-editor.markdown-body :deep(h3) { font-size: 18px; }
+.kb.doc-mode .doc-toolbar { position: static; top: auto; border: none; background: transparent; padding: 2px 0 8px; margin-bottom: 10px; backdrop-filter: none; }
+.kb.doc-mode .doc-toolbar button { color: var(--muted); }
+.kb.doc-mode .doc-toolbar button:hover { background: var(--surface-2); color: var(--ink); }
+.kb.doc-mode .doc-toolbar .tb-setting { color: var(--muted); }
+.kb.doc-mode .toc { top: 66px; }
+.kb.doc-mode .toc-title { text-transform: none; letter-spacing: .02em; font-size: 12px; }
+.kb.doc-mode .doc-editor ::selection { background: rgba(51, 112, 255, .18); }
+.kb.doc-mode .share-btn { background: #3370ff; box-shadow: 0 2px 8px rgba(51, 112, 255, .24); }
+.kb.doc-mode .share-btn:hover { filter: brightness(1.05); }
 
 /* ---------- Sidebar ---------- */
 .kb-side {
@@ -2334,6 +2988,9 @@ onMounted(async () => {
 .base-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .base-count { font-size: 10.5px; color: var(--muted); background: var(--surface-3); padding: 1px 7px; border-radius: 99px; }
 .base-caret { border: none; background: transparent; color: var(--faint); cursor: pointer; width: 26px; height: 30px; display: grid; place-items: center; border-radius: 7px; }
+.base-add { border: none; background: transparent; color: var(--faint); cursor: pointer; width: 24px; height: 28px; display: grid; place-items: center; border-radius: 6px; opacity: 0; transition: .12s; }
+.base-row:hover .base-add { opacity: 1; }
+.base-add:hover { background: var(--surface-3); color: var(--brand); }
 .base-caret svg { transition: transform .18s; }
 .base-caret.open svg { transform: rotate(180deg); }
 .base-caret:hover { background: var(--surface-3); color: var(--ink); }
@@ -2362,7 +3019,20 @@ onMounted(async () => {
 .tree-icon { flex-shrink: 0; }
 .tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-pin { color: var(--brand); display: inline-flex; flex-shrink: 0; }
+.tree-actions { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 1px; opacity: 0; transition: opacity .12s; padding-left: 12px; border-radius: 6px; background: linear-gradient(90deg, transparent, var(--surface-2) 30%); }
+.tree-row:hover .tree-actions, .tree-row.active .tree-actions { opacity: 1; }
+.tree-row.active .tree-actions { background: linear-gradient(90deg, transparent, var(--surface-3) 30%); }
+.tree-act { width: 20px; height: 20px; border: none; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; border-radius: 5px; padding: 0; }
+.tree-act:hover { background: var(--surface-3); color: var(--brand); }
+.tree-rename { flex: 1; min-width: 0; border: 1px solid var(--brand); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 12.5px; font-family: inherit; padding: 2px 6px; outline: none; box-shadow: 0 0 0 3px var(--brand-soft); }
 .side-empty { font-size: 12px; color: var(--faint); padding: 12px; text-align: center; }
+
+.tree-menu-scrim { position: fixed; inset: 0; z-index: 110; }
+.tree-menu { position: fixed; z-index: 111; width: 196px; display: flex; flex-direction: column; gap: 1px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-soft); }
+.tree-menu button { display: flex; align-items: center; gap: 9px; width: 100%; border: none; background: transparent; color: var(--ink-2); text-align: left; padding: 8px 10px; border-radius: 7px; font-size: 12.5px; font-family: inherit; cursor: pointer; }
+.tree-menu button:hover { background: var(--surface-2); color: var(--ink); }
+.tree-menu button.danger { color: var(--bad); }
+.tree-menu button.danger:hover { background: var(--bad-soft); }
 
 .side-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px; }
 .side-tags button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); padding: 3px 9px; border-radius: 999px; font-size: 11.5px; cursor: pointer; font-family: inherit; }
@@ -2574,6 +3244,22 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .cdot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .folder-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); }
 .reader-title { margin: 0 0 12px; font-size: clamp(28px, 3vw, 36px); line-height: 1.2; letter-spacing: -.03em; font-weight: 700; }
+.doc-title-input { display: block; width: 100%; margin: 0 0 12px; padding: 0; border: none; background: transparent; color: var(--ink); font-family: inherit; font-size: clamp(28px, 3vw, 36px); font-weight: 700; line-height: 1.2; letter-spacing: -.03em; resize: none; overflow: hidden; outline: none; min-height: 44px; }
+.doc-title-input::placeholder { color: var(--faint); }
+.doc-title-input:focus { outline: none; }
+.doc-save-state { font-size: 11.5px; color: var(--faint); margin-right: 4px; white-space: nowrap; }
+.doc-save-state.saving { color: var(--brand); }
+.tag-add { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--muted); background: transparent; border: 1px dashed var(--line-strong); padding: 1px 8px; border-radius: 999px; cursor: pointer; font-family: inherit; }
+.tag-add:hover { border-color: var(--brand-line); color: var(--brand); background: var(--brand-soft); }
+.doc-toolbar { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 18px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface) 76%, transparent); position: sticky; top: 52px; z-index: 4; backdrop-filter: blur(10px); }
+.doc-toolbar button { min-width: 28px; height: 26px; border: none; background: transparent; color: var(--ink-2); border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; }
+.doc-toolbar button:hover { background: var(--surface-3); color: var(--brand); }
+.doc-toolbar .tb-sep { width: 1px; height: 16px; background: var(--line); margin: 0 4px; }
+.doc-toolbar .tb-setting { margin-left: auto; color: var(--muted); gap: 5px; }
+.doc-editor { min-height: 320px; outline: none; padding: 2px 0 24px; caret-color: var(--brand); }
+.doc-editor.markdown-body { font-size: 15px; line-height: 1.82; }
+.doc-editor:empty::before { content: attr(data-placeholder); color: var(--faint); pointer-events: none; }
+.doc-editor h1, .doc-editor h2, .doc-editor h3, .doc-editor h4 { scroll-margin-top: 90px; }
 .reader-meta { display: flex; flex-wrap: wrap; align-items: center; font-size: 12.5px; color: var(--muted); }
 .reader-meta span + span::before { content: '·'; margin: 0 10px; color: var(--faint); }
 .reader-tags { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
@@ -2581,6 +3267,18 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .reader-body.markdown-body { font-size: 15px; line-height: 1.82; }
 .reader-foot { display: flex; align-items: center; gap: 10px; margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); }
 .reader-foot .sp { flex: 1; }
+.subpages { margin-top: 32px; }
+.subpages-count { font-size: 11px; color: var(--muted); background: var(--surface-3); padding: 1px 7px; border-radius: 99px; }
+.subpages-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.subpage-card { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); cursor: pointer; text-align: left; color: var(--ink); font-family: inherit; transition: .14s; }
+.subpage-card:hover { border-color: var(--brand-line); background: var(--surface); }
+.subpage-ico { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--surface-3); color: var(--muted); flex-shrink: 0; }
+.subpage-main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.subpage-main b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subpage-main small { font-size: 11px; color: var(--muted); }
+.subpage-arrow { color: var(--faint); flex-shrink: 0; }
+.subpages-empty { margin: 0; font-size: 12px; color: var(--muted); padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; }
+
 .related { margin-top: 36px; }
 .related-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .related-card { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); cursor: pointer; font-family: inherit; text-align: left; color: var(--ink); transition: .14s; }
@@ -2754,7 +3452,7 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 /* Form fields */
 .field { display: block; margin-bottom: 14px; }
 .field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-.field input, .field textarea { width: 100%; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); padding: 10px 12px; border-radius: 8px; font-size: 13.5px; font-family: inherit; }
+.field input, .field textarea, .field select { width: 100%; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); padding: 10px 12px; border-radius: 8px; font-size: 13.5px; font-family: inherit; }
 .field input:focus, .field textarea:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; }
 .swatch { width: 30px; height: 30px; border-radius: 9px; border: 2px solid transparent; cursor: pointer; transition: transform .12s; }
@@ -2775,15 +3473,18 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .editor-outline { display: none; }
   .reader-grid { grid-template-columns: minmax(0, 1fr) 190px; gap: 28px; }
   .reader-card { padding: 4px 0 32px; }
+  .kb.doc-mode .reader-grid { grid-template-columns: minmax(0, 1fr) 180px; gap: 24px; }
 }
 @media (max-width: 960px) {
   .kb { grid-template-columns: minmax(0, 1fr); }
+  .kb.doc-mode .reader-grid, .kb.doc-mode .reader-grid.no-toc { grid-template-columns: minmax(0, 1fr); }
   .kb-side { position: fixed; inset: 0 auto 0 0; width: 290px; z-index: 80; transform: translateX(-100%); transition: transform .24s ease; box-shadow: var(--shadow-soft); }
   .kb-side.open { transform: translateX(0); }
   .side-close { display: grid; }
   .kb-scrim { display: block; position: fixed; inset: 0; z-index: 79; background: rgba(0,0,0,.4); backdrop-filter: blur(2px); }
   .kb-toolbar .menu-btn { display: grid; }
   .kb-toolbar .side-open-btn { display: none; }
+  .tree-actions, .base-add { opacity: 1; }
   .home-cols { grid-template-columns: 1fr; }
   .reader-grid, .reader-grid.no-toc { grid-template-columns: minmax(0, 860px); }
   .toc { display: none; }
@@ -2818,6 +3519,8 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .hero-quick span { display: none; }
   .hero-quick button { flex-shrink: 0; }
   .hero-stats { width: 100%; }
+  .doc-toolbar { position: static; top: auto; }
+  .doc-title-input { font-size: 26px; }
   .base-grid { grid-template-columns: 1fr; }
   .base-banner { padding: 20px; }
   .base-banner-id h1 { font-size: 20px; }
