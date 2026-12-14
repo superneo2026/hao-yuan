@@ -81,8 +81,8 @@ const routes = [
   { path: '/teams/new', name: 'team-new', component: RoleEditor },
   { path: '/teams/:name/edit', name: 'team-edit', component: RoleEditor },
   { path: '/knowledge', name: 'knowledge', component: () => import('../views/Knowledge.vue') },
-  { path: '/knowledge/base/:baseId', name: 'knowledge-base', component: () => import('../views/Knowledge.vue') },
-  { path: '/knowledge/doc/:docId', name: 'knowledge-doc', component: () => import('../views/Knowledge.vue') },
+  { path: '/knowledge/base/:baseId', name: 'knowledge-base', component: () => import('../views/KnowledgeWorkspace.vue') },
+  { path: '/knowledge/doc/:docId', name: 'knowledge-doc', component: () => import('../views/KnowledgeWorkspace.vue') },
   { path: '/plugins', name: 'plugins', component: () => import('../views/Plugins.vue') },
   { path: '/plugins/center', name: 'plugin-center', component: () => import('../views/Plugins.vue') },
   { path: '/connectors', name: 'connectors', component: () => import('../views/Connectors.vue') },
@@ -109,6 +109,8 @@ function mobilePathFor(to) {
   if (to.name === 'data') return '/m/data'
   return '/m'
 }
+
+const KNOWLEDGE_ROUTES = ['knowledge', 'knowledge-base', 'knowledge-doc']
 
 function desktopPathFor(to) {
   if (to.name === 'mobile-chat') {
@@ -144,6 +146,9 @@ router.onError((error) => {
 router.beforeEach((to) => {
   const pref = getLayoutPref()
   const mobileRoute = isMobilePath(to.path)
+
+  // 知识库页面在手机端使用同一套自适应界面，不跳转到移动端会话页。
+  if (KNOWLEDGE_ROUTES.includes(to.name)) return true
 
   if (!mobileRoute && (pref === 'mobile' || (pref === 'auto' && isMobileDevice()))) {
     return { path: mobilePathFor(to), query: to.query, hash: to.hash }

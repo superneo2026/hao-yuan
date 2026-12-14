@@ -349,3 +349,162 @@ def test_knowledge_allows_empty_page_and_nested_child(client):
         assert detail["parent_doc_title"] == "空白父页"
     finally:
         client.delete(f"/api/knowledge/bases/{base_id}")
+
+
+def test_knowledge_trash_restore_and_purge(client):
+    base = _ok(client.post("/api/knowledge/bases", json={"name": "测试-回收站"}))
+    base_id = base["id"]
+    try:
+        parent = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "父页面", "content": "父内容"},
+            )
+        )
+        child = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "子页面", "content": "子内容", "parent_doc_id": parent["id"]},
+            )
+        )
+        trashed = _ok(client.post(f"/api/knowledge/docs/{parent['id']}/trash"))
+        assert set(trashed["ids"]) == {parent["id"], child["id"]}
+        assert client.get(f"/api/knowledge/docs/{parent['id']}").json()["code"] == 404
+        assert client.get(f"/api/knowledge/docs/{child['id']}").json()["code"] == 404
+        assert _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))["docs"] == []
+        listed = _ok(client.get("/api/knowledge/trash"))["docs"]
+        assert {item["id"] for item in listed} == {parent["id"], child["id"]}
+
+        _ok(client.post(f"/api/knowledge/docs/{parent['id']}/restore"))
+        assert _ok(client.get(f"/api/knowledge/docs/{child['id']}"))["title"] == "子页面"
+        assert _ok(client.get("/api/knowledge/trash"))["docs"] == []
+
+        _ok(client.post(f"/api/knowledge/docs/{parent['id']}/trash"))
+        purged = _ok(client.delete("/api/knowledge/trash"))
+        assert purged["purged"] == 2
+        assert client.get(f"/api/knowledge/docs/{child['id']}").json()["code"] == 404
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_id}")
+
+
+def test_knowledge_comments_sync_assets_and_settings(client):
+    base = _ok(client.post("/api/knowledge/bases", json={"name": "测试-扩展能力"}))
+    base_id = base["id"]
+    try:
+        doc = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "扩展文档", "content": "正文内容", "owner": "Neo"},
+            )
+        )
+        doc_id = doc["id"]
+
+        created = _ok(
+            client.post(
+                f"/api/knowledge/docs/{doc_id}/comments",
+                json={"quote": "正文内容", "content": "这里需要补充数据来源", "author": "Neo"},
+            )
+        )
+        assert created["resolved"] is False
+        assert created["quote"] == "正文内容"
+        listed = _ok(client.get(f"/api/knowledge/docs/{doc_id}/comments"))
+        assert listed["total"] == 1 and listed["open"] == 1
+        assert _ok(client.get(f"/api/knowledge/docs/{doc_id}"))["open_comments"] == 1
+
+        replied = _ok(
+            client.put(
+                f"/api/knowledge/comments/{created['id']}",
+                json={"reply": "已补充", "author": "Dola"},
+            )
+        )
+        assert replied["replies"][0]["content"] == "已补充"
+        resolved = _ok(client.put(f"/api/knowledge/comments/{created['id']}", json={"resolved": True}))
+        assert resolved["resolved"] is True and resolved["resolved_at"]
+        assert _ok(client.get(f"/api/knowledge/docs/{doc_id}/comments"))["open"] == 0
+        _ok(client.delete(f"/api/knowledge/comments/{created['id']}"))
+        assert _ok(client.get(f"/api/knowledge/docs/{doc_id}/comments"))["total"] == 0
+
+        _ok(client.put("/api/knowledge/sync/syn_0123456789ab", json={"content": "同步内容"}))
+        sync = _ok(client.get("/api/knowledge/sync/syn_0123456789ab"))
+        assert sync["content"] == "同步内容"
+        assert _ok(client.get("/api/knowledge/sync/syn_fedcba987654"))["missing"] is True
+        assert client.get("/api/knowledge/sync/not-a-sync-id").json()["code"] == 404
+
+        upload = client.post(
+            "/api/knowledge/assets",
+            files={"file": ("pixel.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+        )
+        asset = _ok(upload)
+        assert asset["url"] == f"/api/knowledge/assets/{asset['id']}"
+        fetched = client.get(asset["url"])
+        assert fetched.status_code == 200
+        assert fetched.content == b"\x89PNG\r\n\x1a\n"
+
+        updated = _ok(
+            client.put(
+                f"/api/knowledge/docs/{doc_id}",
+                json={
+                    "settings": {"width": "wide", "fontSize": "lg"},
+                    "is_template": True,
+                    "editor": "Dola",
+                },
+            )
+        )
+        assert updated["is_template"] is True
+        assert updated["settings"]["width"] == "wide"
+        detail = _ok(client.get(f"/api/knowledge/docs/{doc_id}"))
+        assert detail["settings"]["fontSize"] == "lg"
+        assert detail["is_template"] is True
+        assert detail["last_editor"] == "Dola"
+        templates = _ok(client.get("/api/knowledge/templates"))["templates"]
+        assert any(item["id"] == doc_id for item in templates)
+
+        named = _ok(
+            client.post(f"/api/knowledge/docs/{doc_id}/versions", json={"label": "里程碑", "author": "Neo"})
+        )
+        versions = _ok(client.get(f"/api/knowledge/docs/{doc_id}/versions"))["versions"]
+        assert versions[0]["id"] == named["id"]
+        assert versions[0]["label"] == "里程碑"
+        assert versions[0]["author"] == "Neo"
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_id}")
+
+
+def test_knowledge_ai_endpoint_uses_mock_provider(client):
+    base = _ok(client.post("/api/knowledge/bases", json={"name": "测试-AI"}))
+    base_id = base["id"]
+    try:
+        doc = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "AI 文档", "content": "豪源知识库支持在线文档与检索。"},
+            )
+        )
+        answer = _ok(
+            client.post(
+                "/api/knowledge/ai",
+                json={"doc_id": doc["id"], "action": "summarize"},
+            )
+        )
+        assert answer["action"] == "summarize"
+        assert answer["mock"] is True
+        assert isinstance(answer["text"], str) and answer["text"]
+        missing = client.post(
+            "/api/knowledge/ai", json={"doc_id": doc["id"], "action": "polish"}
+        ).json()
+        assert missing["code"] == 400
+        unsupported = client.post("/api/knowledge/ai", json={"action": "unknown"}).json()
+        assert unsupported["code"] == 400
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_id}")
+
+
+def test_knowledge_plain_strips_block_containers():
+    text = "::: callout 💡\n重点内容\n:::\n\n::: bitable\n[{\"a\":1}]\n:::\n\n<span style=\"color:#f00\">彩色</span>"
+    plain = _plain(text)
+    assert "重点内容" in plain
+    assert "彩色" in plain
+    assert ":::" not in plain
+    assert "bitable" not in plain
+    assert "<span" not in plain
+

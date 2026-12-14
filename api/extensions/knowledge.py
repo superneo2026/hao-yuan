@@ -13,18 +13,22 @@ from __future__ import annotations
 
 import html
 import io
+import json
 import re
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import jieba
 from fastapi import APIRouter, File, Form, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from configs.configs import prefix
+from configs.models import PROVIDERS, resolve
 from core.harness import get_harness
 from extensions.common import fail, ok
 
@@ -32,12 +36,19 @@ router = APIRouter(prefix=prefix, tags=["knowledge"])
 
 MAX_DOC_CHARS = 400_000
 MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_ASSET_BYTES = 25 * 1024 * 1024
 CHUNK_SIZE = 420
 CHUNK_OVERLAP = 80
 SNIPPET_CHARS = 180
+AI_CONTEXT_CHARS = 14_000
+AI_SELECTION_CHARS = 6_000
 _TOKEN_RE = re.compile(r"\s+")
 _WS_RE = re.compile(r"\s+")
 _TAG_SPLIT_RE = re.compile(r"[,，、;；]")
+_ASSET_ID_RE = re.compile(r"^ast_[0-9a-f]{12}$")
+_SYNC_ID_RE = re.compile(r"^syn_[0-9a-f]{12}$")
+_COMMENT_ID_RE = re.compile(r"^cmt_[0-9a-f]{12}$")
+_ASSET_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kb_bases (
@@ -80,11 +91,39 @@ CREATE TABLE IF NOT EXISTS kb_doc_versions (
     title TEXT DEFAULT '',
     content TEXT DEFAULT '',
     tags TEXT DEFAULT '',
+    label TEXT DEFAULT '',
+    author TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kb_comments (
+    id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL,
+    quote TEXT DEFAULT '',
+    content TEXT NOT NULL,
+    author TEXT DEFAULT '',
+    resolved INTEGER DEFAULT 0,
+    resolved_at TEXT DEFAULT '',
+    replies TEXT DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kb_sync_blocks (
+    id TEXT PRIMARY KEY,
+    content TEXT DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kb_assets (
+    id TEXT PRIMARY KEY,
+    name TEXT DEFAULT '',
+    mime TEXT DEFAULT '',
+    size INTEGER DEFAULT 0,
+    path TEXT DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_kb_folders_base ON kb_folders(base_id);
 CREATE INDEX IF NOT EXISTS ix_kb_docs_base ON kb_docs(base_id);
 CREATE INDEX IF NOT EXISTS ix_kb_versions_doc ON kb_doc_versions(doc_id);
+CREATE INDEX IF NOT EXISTS ix_kb_comments_doc ON kb_comments(doc_id);
 """
 
 _READY: set[str] = set()
@@ -128,15 +167,73 @@ def _tags_list(value: str | None) -> list[str]:
 def _plain(text: str) -> str:
     """去掉常见 Markdown 标记，用于摘要与检索片段。"""
     text = text or ""
+    text = re.sub(r"(?ms)^:::[ \t]*(?:bitable|columns)\b.*?^:::[ \t]*$", " ", text)
+    text = re.sub(r"(?m)^[ \t]*:::[ \t]*\S*.*$", " ", text)
+    text = re.sub(r"(?ms)^\$\$.*?^\$\$[ \t]*$", " ", text)
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"</?[a-zA-Z][^>]*>", " ", text)
     text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
     text = re.sub(r"(?m)^\s{0,3}>\s?", "", text)
     text = re.sub(r"(?m)^\s{0,3}([-*+]|\d+[.)])\s+", "", text)
     text = re.sub(r"(\*\*|__|~~|\*)", "", text)
     return _WS_RE.sub(" ", text).strip()
+
+
+def _live(alias: str = "") -> str:
+    """未进入回收站的文档过滤条件。"""
+    column = f"{alias}.deleted_at" if alias else "deleted_at"
+    return f"({column} IS NULL OR {column}='')"
+
+
+def _settings_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    try:
+        data = json.loads(value or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _settings_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        try:
+            json.loads(value)
+        except ValueError:
+            return ""
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False)[:4000]
+    except (TypeError, ValueError):
+        return ""
+
+
+def _replies_list(value: Any) -> list[dict[str, Any]]:
+    try:
+        data = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+
+def _comment_out(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "doc_id": row.get("doc_id", ""),
+        "quote": row.get("quote") or "",
+        "content": row.get("content") or "",
+        "author": row.get("author") or "",
+        "resolved": bool(row.get("resolved")),
+        "resolved_at": row.get("resolved_at") or "",
+        "replies": _replies_list(row.get("replies")),
+        "created_at": row.get("created_at", ""),
+        "updated_at": row.get("updated_at", "") or row.get("created_at", ""),
+    }
 
 
 def _summary(text: str, size: int = SNIPPET_CHARS) -> str:
@@ -216,7 +313,17 @@ async def _ensure(storage) -> None:
                 "viewed_at": "TEXT DEFAULT ''",
                 "sort": "INTEGER DEFAULT 0",
                 "updated_at": "TEXT DEFAULT ''",
+                "deleted_at": "TEXT DEFAULT ''",
+                "is_template": "INTEGER DEFAULT 0",
+                "settings": "TEXT DEFAULT ''",
+                "owner": "TEXT DEFAULT ''",
+                "last_editor": "TEXT DEFAULT ''",
             },
+        )
+        await _add_columns(
+            db,
+            "kb_doc_versions",
+            {"label": "TEXT DEFAULT ''", "author": "TEXT DEFAULT ''"},
         )
         try:
             await db.execute("CREATE INDEX IF NOT EXISTS ix_kb_docs_folder ON kb_docs(folder_id)")
@@ -226,9 +333,14 @@ async def _ensure(storage) -> None:
             await db.execute("CREATE INDEX IF NOT EXISTS ix_kb_docs_updated ON kb_docs(updated_at)")
         except Exception:
             pass
+        try:
+            await db.execute("CREATE INDEX IF NOT EXISTS ix_kb_comments_doc ON kb_comments(doc_id)")
+        except Exception:
+            pass
         await db.execute("UPDATE kb_bases SET updated_at=created_at WHERE updated_at IS NULL OR updated_at=''")
         await db.execute("UPDATE kb_docs SET updated_at=created_at WHERE updated_at IS NULL OR updated_at=''")
         await db.execute("UPDATE kb_docs SET summary=substr(content,1,180) WHERE summary IS NULL OR summary=''")
+        await db.execute("UPDATE kb_docs SET deleted_at='' WHERE deleted_at IS NULL")
         await db.commit()
     _READY.add(key)
 
@@ -302,7 +414,7 @@ def _prefilter(terms: list[str]) -> tuple[str, list[Any]]:
 
 
 async def _fetch_docs(storage, base_ids: list[str] | None, terms: list[str] | None) -> list[dict[str, Any]]:
-    clauses, params = [], []
+    clauses, params = [_live("d")], []
     if base_ids:
         clauses.append("d.base_id IN (" + ",".join("?" for _ in base_ids) + ")")
         params.extend(base_ids)
@@ -431,7 +543,8 @@ async def load_docs_for_context(
     async with storage.connect() as db:
         async with db.execute(
             "SELECT d.id, d.title, d.content, d.summary, d.tags, b.name AS base_name"
-            f" FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id WHERE d.id IN ({placeholders})",
+            f" FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
+            f" WHERE d.id IN ({placeholders}) AND {_live('d')}",
             ids,
         ) as cursor:
             rows = [dict(row) for row in await cursor.fetchall()]
@@ -623,28 +736,39 @@ async def _update_subtree_folder(storage, root_doc_id: str, base_id: str, folder
         await db.commit()
 
 
-async def _snapshot(storage, doc: dict[str, Any], keep: int = 30) -> None:
+async def _snapshot(
+    storage,
+    doc: dict[str, Any],
+    keep: int = 30,
+    label: str = "",
+    author: str = "",
+    force: bool = False,
+) -> str:
     """保存文档当前内容为历史版本，并裁剪过旧记录。"""
-    if not (doc.get("content") or "").strip():
-        return
-    async with storage.connect() as db:
-        async with db.execute(
-            "SELECT content FROM kb_doc_versions WHERE doc_id=? ORDER BY created_at DESC LIMIT 1",
-            (doc["id"],),
-        ) as cursor:
-            latest = await cursor.fetchone()
-        if latest and (latest["content"] or "") == (doc.get("content") or ""):
-            return
+    if not force and not (doc.get("content") or "").strip():
+        return ""
+    if not force:
+        async with storage.connect() as db:
+            async with db.execute(
+                "SELECT content FROM kb_doc_versions WHERE doc_id=? ORDER BY created_at DESC LIMIT 1",
+                (doc["id"],),
+            ) as cursor:
+                latest = await cursor.fetchone()
+            if latest and (latest["content"] or "") == (doc.get("content") or ""):
+                return ""
     version_id = "ver_" + uuid.uuid4().hex[:12]
     async with storage.connect() as db:
         await db.execute(
-            "INSERT INTO kb_doc_versions(id, doc_id, title, content, tags, created_at) VALUES (?,?,?,?,?,?)",
+            "INSERT INTO kb_doc_versions(id, doc_id, title, content, tags, label, author, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
             (
                 version_id,
                 doc["id"],
                 doc.get("title", ""),
                 doc.get("content", ""),
                 doc.get("tags", ""),
+                (label or "")[:80],
+                (author or doc.get("last_editor") or "")[:60],
                 _now(),
             ),
         )
@@ -654,6 +778,50 @@ async def _snapshot(storage, doc: dict[str, Any], keep: int = 30) -> None:
             (doc["id"], doc["id"], keep),
         )
         await db.commit()
+    return version_id
+
+
+async def _descendant_doc_ids(storage, doc_id: str) -> list[str]:
+    """返回某文档的全部后代文档 id（不含自身）。"""
+    async with storage.connect() as db:
+        async with db.execute("SELECT id, parent_doc_id FROM kb_docs") as cursor:
+            rows = await cursor.fetchall()
+    children: dict[str, list[str]] = {}
+    for row in rows:
+        children.setdefault(row["parent_doc_id"] or "", []).append(row["id"])
+    out: list[str] = []
+    seen: set[str] = {doc_id}
+    stack = [doc_id]
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, []):
+            if child in seen:
+                continue
+            seen.add(child)
+            out.append(child)
+            stack.append(child)
+    return out
+
+
+async def _purge_docs(storage, doc_ids: list[str]) -> None:
+    if not doc_ids:
+        return
+    async with storage.connect() as db:
+        for doc_id in doc_ids:
+            await db.execute("DELETE FROM kb_doc_versions WHERE doc_id=?", (doc_id,))
+            await db.execute("DELETE FROM kb_comments WHERE doc_id=?", (doc_id,))
+            await db.execute("DELETE FROM kb_docs WHERE id=?", (doc_id,))
+        await db.commit()
+
+
+async def _doc_row(storage, doc_id: str, live_only: bool = True) -> dict[str, Any] | None:
+    sql = "SELECT * FROM kb_docs WHERE id=?"
+    if live_only:
+        sql += f" AND {_live()}"
+    async with storage.connect() as db:
+        async with db.execute(sql, (doc_id,)) as cursor:
+            row = await cursor.fetchone()
+    return dict(row) if row else None
 
 
 def _base_out(row: dict[str, Any], count: int = 0) -> dict[str, Any]:
@@ -699,6 +867,8 @@ class DocTextBody(BaseModel):
     starred: bool = False
     folder_id: str = ""
     parent_doc_id: str = ""
+    owner: str = ""
+    is_template: bool = False
 
 
 class DocUpdateBody(BaseModel):
@@ -709,6 +879,11 @@ class DocUpdateBody(BaseModel):
     pinned: bool | None = None
     starred: bool | None = None
     folder_id: str | None = None
+    parent_doc_id: str | None = None
+    settings: dict[str, Any] | str | None = None
+    is_template: bool | None = None
+    owner: str | None = None
+    editor: str | None = None
 
 
 class FolderBody(BaseModel):
@@ -728,6 +903,37 @@ class MoveBody(BaseModel):
     parent_id: str = ""  # 目标文件夹（doc）或父文件夹（folder）
     parent_doc_id: str = ""  # 目标父文档（doc 嵌套为子文档时使用）
     position: int = -1
+
+
+class VersionBody(BaseModel):
+    label: str = ""
+    author: str = ""
+
+
+class CommentBody(BaseModel):
+    quote: str = ""
+    content: str = ""
+    author: str = ""
+
+
+class CommentUpdateBody(BaseModel):
+    content: str | None = None
+    resolved: bool | None = None
+    reply: str | None = None
+    author: str = ""
+
+
+class SyncBody(BaseModel):
+    content: str = ""
+
+
+class AiBody(BaseModel):
+    doc_id: str = ""
+    action: str = "ask"
+    question: str = ""
+    selection: str = ""
+    content: str = ""
+    language: str = "英语"
 
 
 @router.get("/knowledge/config")
@@ -758,7 +964,7 @@ async def get_stats():
         async with db.execute(
             "SELECT count(*) AS n, COALESCE(sum(length(content)), 0) AS chars,"
             " COALESCE(sum(pinned), 0) AS pinned, COALESCE(sum(starred), 0) AS starred,"
-            " COALESCE(sum(views), 0) AS views FROM kb_docs"
+            f" COALESCE(sum(views), 0) AS views FROM kb_docs WHERE {_live()}"
         ) as cursor:
             row = await cursor.fetchone()
         docs, chars, pinned, starred, views = (
@@ -769,9 +975,14 @@ async def get_stats():
             int(row[4]),
         )
         async with db.execute(
+            "SELECT count(*) AS n FROM kb_docs WHERE deleted_at IS NOT NULL AND deleted_at<>''"
+        ) as cursor:
+            trashed = int((await cursor.fetchone())[0])
+        async with db.execute(
             "SELECT d.id, d.base_id, d.title, d.summary, d.tags, d.pinned, d.starred, d.views,"
             " d.updated_at, d.created_at, b.name AS base_name"
             " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
+            f" WHERE {_live('d')}"
             " ORDER BY d.pinned DESC, d.updated_at DESC LIMIT 8"
         ) as cursor:
             recent = [dict(r) for r in await cursor.fetchall()]
@@ -779,23 +990,24 @@ async def get_stats():
             "SELECT d.id, d.base_id, d.title, d.summary, d.tags, d.pinned, d.starred, d.views,"
             " d.updated_at, d.created_at, b.name AS base_name"
             " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
-            " WHERE d.starred=1 ORDER BY d.updated_at DESC LIMIT 8"
+            f" WHERE d.starred=1 AND {_live('d')} ORDER BY d.updated_at DESC LIMIT 8"
         ) as cursor:
             favorites = [dict(r) for r in await cursor.fetchall()]
         async with db.execute(
             "SELECT d.id, d.base_id, d.title, d.summary, d.tags, d.pinned, d.starred, d.views,"
             " d.viewed_at, d.updated_at, b.name AS base_name"
             " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
-            " WHERE d.viewed_at<>'' ORDER BY d.viewed_at DESC LIMIT 8"
+            f" WHERE d.viewed_at<>'' AND {_live('d')} ORDER BY d.viewed_at DESC LIMIT 8"
         ) as cursor:
             viewed = [dict(r) for r in await cursor.fetchall()]
         async with db.execute(
             "SELECT b.id, b.name, b.color, count(d.id) AS doc_count"
-            " FROM kb_bases b LEFT JOIN kb_docs d ON d.base_id=b.id"
-            " GROUP BY b.id ORDER BY doc_count DESC, b.updated_at DESC LIMIT 6"
+            " FROM kb_bases b LEFT JOIN kb_docs d ON d.base_id=b.id AND "
+            + _live("d")
+            + " GROUP BY b.id ORDER BY doc_count DESC, b.updated_at DESC LIMIT 6"
         ) as cursor:
             top_bases = [dict(r) for r in await cursor.fetchall()]
-        async with db.execute("SELECT tags FROM kb_docs WHERE tags<>''") as cursor:
+        async with db.execute(f"SELECT tags FROM kb_docs WHERE tags<>'' AND {_live()}") as cursor:
             tag_rows = await cursor.fetchall()
     tag_counts: dict[str, int] = {}
     for tag_row in tag_rows:
@@ -820,6 +1032,7 @@ async def get_stats():
             "pinned": pinned,
             "starred": starred,
             "views": views,
+            "trashed": trashed,
             "recent": recent,
             "favorites": favorites,
             "viewed": viewed,
@@ -839,7 +1052,9 @@ async def list_bases():
             " ORDER BY updated_at DESC, created_at DESC"
         ) as cursor:
             bases = [dict(row) for row in await cursor.fetchall()]
-        async with db.execute("SELECT base_id, count(*) AS n FROM kb_docs GROUP BY base_id") as cursor:
+        async with db.execute(
+            f"SELECT base_id, count(*) AS n FROM kb_docs WHERE {_live()} GROUP BY base_id"
+        ) as cursor:
             counts = {row["base_id"]: int(row["n"]) for row in await cursor.fetchall()}
     return ok({"total": len(bases), "bases": [_base_out(base, counts.get(base["id"], 0)) for base in bases]})
 
@@ -856,7 +1071,7 @@ async def list_folders(base_id: str):
         ) as cursor:
             folders = [dict(row) for row in await cursor.fetchall()]
         async with db.execute(
-            "SELECT folder_id, count(*) AS n FROM kb_docs WHERE base_id=? GROUP BY folder_id",
+            f"SELECT folder_id, count(*) AS n FROM kb_docs WHERE base_id=? AND {_live()} GROUP BY folder_id",
             (base_id,),
         ) as cursor:
             counts = {row["folder_id"] or "": int(row["n"]) for row in await cursor.fetchall()}
@@ -1113,6 +1328,7 @@ async def delete_base(base_id: str):
             doc_ids = [row["id"] for row in await cursor.fetchall()]
         for doc_id in doc_ids:
             await db.execute("DELETE FROM kb_doc_versions WHERE doc_id=?", (doc_id,))
+            await db.execute("DELETE FROM kb_comments WHERE doc_id=?", (doc_id,))
         await db.execute("DELETE FROM kb_docs WHERE base_id=?", (base_id,))
         await db.execute("DELETE FROM kb_folders WHERE base_id=?", (base_id,))
         await db.execute("DELETE FROM kb_bases WHERE id=?", (base_id,))
@@ -1135,7 +1351,7 @@ async def list_docs(
 ):
     harness = await get_harness()
     await _ensure(harness.storage)
-    clauses = ["base_id=?"]
+    clauses = ["base_id=?", _live()]
     params: list[Any] = [base_id]
     query = (q or "").strip()
     if query:
@@ -1184,14 +1400,16 @@ async def base_tree(base_id: str):
         ) as cursor:
             folders = [dict(row) for row in await cursor.fetchall()]
         async with db.execute(
-            "SELECT id, base_id, folder_id, parent_doc_id, title, pinned, starred, views, sort, updated_at"
-            " FROM kb_docs WHERE base_id=? ORDER BY sort ASC, updated_at DESC",
+            "SELECT id, base_id, folder_id, parent_doc_id, title, pinned, starred, views, sort, updated_at,"
+            " is_template, last_editor"
+            f" FROM kb_docs WHERE base_id=? AND {_live()} ORDER BY sort ASC, updated_at DESC",
             (base_id,),
         ) as cursor:
             docs = [dict(row) for row in await cursor.fetchall()]
     for doc in docs:
         doc["pinned"] = bool(doc.get("pinned"))
         doc["starred"] = bool(doc.get("starred"))
+        doc["is_template"] = bool(doc.get("is_template"))
     return ok({"folders": folders, "docs": docs})
 
 
@@ -1207,7 +1425,7 @@ async def list_all_docs(
     """跨知识库浏览文档，支持按标签 / 收藏 / 关键词过滤。"""
     harness = await get_harness()
     await _ensure(harness.storage)
-    clauses: list[str] = []
+    clauses: list[str] = [_live("d")]
     params: list[Any] = []
     query = (q or "").strip()
     if query:
@@ -1252,21 +1470,37 @@ async def get_doc(doc_id: str):
         async with db.execute(
             "SELECT d.id, d.base_id, d.folder_id, d.parent_doc_id, d.title, d.content, d.summary, d.tags, d.pinned,"
             " d.starred, d.views, d.viewed_at, d.created_at, d.updated_at, d.updated_at AS updated,"
-            " b.name AS base_name, f.name AS folder_name, p.title AS parent_doc_title"
+            " d.is_template, d.settings, d.owner, d.last_editor,"
+            " b.name AS base_name, b.color AS base_color, f.name AS folder_name, p.title AS parent_doc_title"
             " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
             " LEFT JOIN kb_folders f ON f.id=d.folder_id"
-            " LEFT JOIN kb_docs p ON p.id=d.parent_doc_id WHERE d.id=?",
+            f" LEFT JOIN kb_docs p ON p.id=d.parent_doc_id WHERE d.id=? AND {_live('d')}",
             (doc_id,),
         ) as cursor:
             row = await cursor.fetchone()
+        async with db.execute(
+            "SELECT count(*) AS n FROM kb_comments WHERE doc_id=? AND resolved=0", (doc_id,)
+        ) as cursor:
+            open_comments = int((await cursor.fetchone())[0])
+        async with db.execute(
+            "SELECT count(*) AS n FROM kb_doc_versions WHERE doc_id=?", (doc_id,)
+        ) as cursor:
+            version_count = int((await cursor.fetchone())[0])
     if not row:
         return fail("文档不存在", 404)
     doc = dict(row)
     doc["tags"] = _tags_list(doc.get("tags"))
     doc["pinned"] = bool(doc.get("pinned"))
     doc["starred"] = bool(doc.get("starred"))
+    doc["is_template"] = bool(doc.get("is_template"))
+    doc["settings"] = _settings_dict(doc.get("settings"))
     doc["base_name"] = doc.get("base_name") or ""
+    doc["base_color"] = doc.get("base_color") or ""
     doc["folder_name"] = doc.get("folder_name") or ""
+    doc["owner"] = doc.get("owner") or ""
+    doc["last_editor"] = doc.get("last_editor") or ""
+    doc["open_comments"] = open_comments
+    doc["version_count"] = version_count
     return ok(doc)
 
 
@@ -1301,13 +1535,13 @@ async def related_docs(doc_id: str, limit: int = 6):
     harness = await get_harness()
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
-        async with db.execute("SELECT * FROM kb_docs WHERE id=?", (doc_id,)) as cursor:
+        async with db.execute(f"SELECT * FROM kb_docs WHERE id=? AND {_live()}", (doc_id,)) as cursor:
             current = await cursor.fetchone()
         if not current:
             return fail("文档不存在", 404)
         async with db.execute(
             "SELECT id, base_id, folder_id, title, summary, tags, pinned, starred, updated_at"
-            " FROM kb_docs WHERE id<>? ORDER BY updated_at DESC LIMIT 400",
+            f" FROM kb_docs WHERE id<>? AND {_live()} ORDER BY updated_at DESC LIMIT 400",
             (doc_id,),
         ) as cursor:
             rows = [dict(r) for r in await cursor.fetchall()]
@@ -1343,14 +1577,34 @@ async def list_versions(doc_id: str):
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
         async with db.execute(
-            "SELECT id, doc_id, title, tags, length(content) AS size, created_at"
-            " FROM kb_doc_versions WHERE doc_id=? ORDER BY created_at DESC LIMIT 30",
+            "SELECT id, doc_id, title, tags, label, author, length(content) AS size, created_at"
+            " FROM kb_doc_versions WHERE doc_id=? ORDER BY created_at DESC LIMIT 60",
             (doc_id,),
         ) as cursor:
             versions = [dict(row) for row in await cursor.fetchall()]
     for version in versions:
         version["tags"] = _tags_list(version.get("tags"))
+        version["label"] = version.get("label") or ""
+        version["author"] = version.get("author") or ""
     return ok({"versions": versions})
+
+
+@router.post("/knowledge/docs/{doc_id}/versions")
+async def save_version(doc_id: str, body: VersionBody):
+    """把当前内容另存为一个带名称的版本。"""
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    doc = await _doc_row(harness.storage, doc_id)
+    if not doc:
+        return fail("文档不存在", 404)
+    version_id = await _snapshot(
+        harness.storage,
+        doc,
+        label=body.label.strip() or "手动保存",
+        author=body.author.strip(),
+        force=True,
+    )
+    return ok({"id": version_id, "doc_id": doc_id}, "已另存为版本")
 
 
 @router.get("/knowledge/docs/{doc_id}/versions/{version_id}")
@@ -1359,7 +1613,7 @@ async def get_version(doc_id: str, version_id: str):
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
         async with db.execute(
-            "SELECT id, doc_id, title, content, tags, created_at"
+            "SELECT id, doc_id, title, content, tags, label, author, created_at"
             " FROM kb_doc_versions WHERE id=? AND doc_id=?",
             (version_id, doc_id),
         ) as cursor:
@@ -1368,6 +1622,8 @@ async def get_version(doc_id: str, version_id: str):
         return fail("版本不存在", 404)
     version = dict(row)
     version["tags"] = _tags_list(version.get("tags"))
+    version["label"] = version.get("label") or ""
+    version["author"] = version.get("author") or ""
     return ok(version)
 
 
@@ -1380,14 +1636,14 @@ async def restore_version(doc_id: str, version_id: str):
             "SELECT * FROM kb_doc_versions WHERE id=? AND doc_id=?", (version_id, doc_id)
         ) as cursor:
             version = await cursor.fetchone()
-        async with db.execute("SELECT * FROM kb_docs WHERE id=?", (doc_id,)) as cursor:
+        async with db.execute(f"SELECT * FROM kb_docs WHERE id=? AND {_live()}", (doc_id,)) as cursor:
             current = await cursor.fetchone()
     if not version:
         return fail("版本不存在", 404)
     if not current:
         return fail("文档不存在", 404)
     version = dict(version)
-    await _snapshot(harness.storage, dict(current))
+    await _snapshot(harness.storage, dict(current), force=True, label="恢复前自动备份")
     now = _now()
     async with harness.storage.connect() as db:
         await db.execute(
@@ -1412,7 +1668,9 @@ async def download_doc(doc_id: str):
     harness = await get_harness()
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
-        async with db.execute("SELECT title, content FROM kb_docs WHERE id=?", (doc_id,)) as cursor:
+        async with db.execute(
+            f"SELECT title, content FROM kb_docs WHERE id=? AND {_live()}", (doc_id,)
+        ) as cursor:
             row = await cursor.fetchone()
     if not row:
         return fail("文档不存在", 404)
@@ -1434,6 +1692,8 @@ async def _create_doc(
     starred: bool = False,
     folder_id: str = "",
     parent_doc_id: str = "",
+    owner: str = "",
+    is_template: bool = False,
 ):
     content = (content or "")[:MAX_DOC_CHARS]
     harness = await get_harness()
@@ -1447,7 +1707,7 @@ async def _create_doc(
     if parent_doc_id:
         async with harness.storage.connect() as db:
             async with db.execute(
-                "SELECT id, base_id, folder_id FROM kb_docs WHERE id=?", (parent_doc_id,)
+                f"SELECT id, base_id, folder_id FROM kb_docs WHERE id=? AND {_live()}", (parent_doc_id,)
             ) as cursor:
                 parent = await cursor.fetchone()
         if not parent or parent["base_id"] != base_id:
@@ -1457,6 +1717,7 @@ async def _create_doc(
     doc_id = "doc_" + uuid.uuid4().hex[:12]
     now = _now()
     clean_title = (title or "").strip()[:200] or _summary(content, 40) or "未命名文档"
+    clean_owner = (owner or "").strip()[:60]
     async with harness.storage.connect() as db:
         if parent_doc_id:
             cursor_sql = (
@@ -1474,8 +1735,8 @@ async def _create_doc(
             next_sort = int((await cursor.fetchone())[0] or 0)
         await db.execute(
             "INSERT INTO kb_docs(id, base_id, folder_id, parent_doc_id, title, content, summary, tags, pinned, starred, views,"
-            " sort, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
+            " sort, created_at, updated_at, owner, last_editor, is_template)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?)",
             (
                 doc_id,
                 base_id,
@@ -1490,6 +1751,9 @@ async def _create_doc(
                 next_sort,
                 now,
                 now,
+                clean_owner,
+                clean_owner,
+                1 if is_template else 0,
             ),
         )
         await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, base_id))
@@ -1508,6 +1772,8 @@ async def add_doc_text(base_id: str, body: DocTextBody):
         body.starred,
         body.folder_id,
         body.parent_doc_id,
+        body.owner,
+        body.is_template,
     )
     if not doc:
         return fail(error or "入库失败", 400)
@@ -1535,7 +1801,7 @@ async def update_doc(doc_id: str, body: DocUpdateBody):
     harness = await get_harness()
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
-        async with db.execute("SELECT * FROM kb_docs WHERE id=?", (doc_id,)) as cursor:
+        async with db.execute(f"SELECT * FROM kb_docs WHERE id=? AND {_live()}", (doc_id,)) as cursor:
             row = await cursor.fetchone()
     if not row:
         return fail("文档不存在", 404)
@@ -1550,26 +1816,79 @@ async def update_doc(doc_id: str, body: DocUpdateBody):
     tags = doc.get("tags", "") if body.tags is None else _clean_tags(body.tags)
     pinned = int(doc.get("pinned") or 0) if body.pinned is None else (1 if body.pinned else 0)
     starred = int(doc.get("starred") or 0) if body.starred is None else (1 if body.starred else 0)
+    is_template = int(doc.get("is_template") or 0) if body.is_template is None else (1 if body.is_template else 0)
+    settings = doc.get("settings") or "" if body.settings is None else _settings_text(body.settings)
+    owner = doc.get("owner") or "" if body.owner is None else (body.owner or "").strip()[:60]
+    editor = doc.get("last_editor") or "" if body.editor is None else (body.editor or "").strip()[:60]
+    parent_doc_id = doc.get("parent_doc_id") or ""
+    if body.parent_doc_id is not None and body.parent_doc_id != parent_doc_id:
+        candidate = (body.parent_doc_id or "").strip()
+        if candidate:
+            async with harness.storage.connect() as db:
+                async with db.execute(
+                    f"SELECT id, base_id, folder_id FROM kb_docs WHERE id=? AND {_live()}", (candidate,)
+                ) as cursor:
+                    target = await cursor.fetchone()
+            if not target or target["base_id"] != base_id:
+                return fail("目标父文档不存在", 400)
+            if await _doc_would_cycle(harness.storage, doc_id, base_id, candidate):
+                return fail("不能把文档移动到自身或其子文档下", 400)
+            parent_doc_id = candidate
+        else:
+            parent_doc_id = ""
     if body.folder_id is None:
         folder_id = doc.get("folder_id") or ""
     else:
         folder_id = (body.folder_id or "").strip()
         if folder_id and not await _get_folder(harness.storage, folder_id, base_id):
             folder_id = ""
+    if parent_doc_id and body.folder_id is None:
+        async with harness.storage.connect() as db:
+            async with db.execute("SELECT folder_id FROM kb_docs WHERE id=?", (parent_doc_id,)) as cursor:
+                parent_row = await cursor.fetchone()
+        folder_id = (parent_row["folder_id"] or "") if parent_row else folder_id
     content_changed = content != doc["content"] or title != doc["title"]
     if content_changed:
         await _snapshot(harness.storage, doc)
     now = _now()
     async with harness.storage.connect() as db:
         await db.execute(
-            "UPDATE kb_docs SET base_id=?, folder_id=?, title=?, content=?, summary=?, tags=?, pinned=?,"
-            " starred=?, updated_at=? WHERE id=?",
-            (base_id, folder_id, title, content, _summary(content), tags, pinned, starred, now, doc_id),
+            "UPDATE kb_docs SET base_id=?, folder_id=?, parent_doc_id=?, title=?, content=?, summary=?, tags=?, pinned=?,"
+            " starred=?, is_template=?, settings=?, owner=?, last_editor=?, updated_at=? WHERE id=?",
+            (
+                base_id,
+                folder_id,
+                parent_doc_id,
+                title,
+                content,
+                _summary(content),
+                tags,
+                pinned,
+                starred,
+                is_template,
+                settings,
+                owner,
+                editor,
+                now,
+                doc_id,
+            ),
         )
         await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, base_id))
         await db.commit()
+    if parent_doc_id != (doc.get("parent_doc_id") or ""):
+        await _update_subtree_folder(harness.storage, doc_id, base_id, folder_id)
     return ok(
-        {"id": doc_id, "base_id": base_id, "folder_id": folder_id, "title": title, "size": len(content)},
+        {
+            "id": doc_id,
+            "base_id": base_id,
+            "folder_id": folder_id,
+            "parent_doc_id": parent_doc_id,
+            "title": title,
+            "size": len(content),
+            "is_template": bool(is_template),
+            "settings": _settings_dict(settings),
+            "last_editor": editor,
+        },
         "已保存",
     )
 
@@ -1579,7 +1898,7 @@ async def duplicate_doc(doc_id: str):
     harness = await get_harness()
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
-        async with db.execute("SELECT * FROM kb_docs WHERE id=?", (doc_id,)) as cursor:
+        async with db.execute(f"SELECT * FROM kb_docs WHERE id=? AND {_live()}", (doc_id,)) as cursor:
             row = await cursor.fetchone()
     if not row:
         return fail("文档不存在", 404)
@@ -1604,8 +1923,8 @@ async def duplicate_doc(doc_id: str):
             next_sort = int((await cursor.fetchone())[0] or 0)
         await db.execute(
             "INSERT INTO kb_docs(id, base_id, folder_id, parent_doc_id, title, content, summary, tags, pinned, starred, views,"
-            " sort, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
+            " sort, created_at, updated_at, owner, last_editor)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)",
             (
                 new_id,
                 doc["base_id"],
@@ -1620,6 +1939,8 @@ async def duplicate_doc(doc_id: str):
                 next_sort,
                 now,
                 now,
+                doc.get("owner") or "",
+                doc.get("last_editor") or "",
             ),
         )
         await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, doc["base_id"]))
@@ -1629,6 +1950,7 @@ async def duplicate_doc(doc_id: str):
 
 @router.delete("/knowledge/docs/{doc_id}")
 async def delete_doc(doc_id: str):
+    """永久删除文档（回收站中的「彻底删除」也走这里）。"""
     harness = await get_harness()
     await _ensure(harness.storage)
     async with harness.storage.connect() as db:
@@ -1643,6 +1965,7 @@ async def delete_doc(doc_id: str):
                 (row["parent_doc_id"] or "", row["folder_id"] or "", doc_id),
             )
         await db.execute("DELETE FROM kb_doc_versions WHERE doc_id=?", (doc_id,))
+        await db.execute("DELETE FROM kb_comments WHERE doc_id=?", (doc_id,))
         await db.execute("DELETE FROM kb_docs WHERE id=?", (doc_id,))
         await db.commit()
     if row:
@@ -1650,7 +1973,370 @@ async def delete_doc(doc_id: str):
     return ok({"id": doc_id}, "已删除")
 
 
+@router.post("/knowledge/docs/{doc_id}/trash")
+async def trash_doc(doc_id: str):
+    """把文档及其子页面移入回收站（可恢复）。"""
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    doc = await _doc_row(harness.storage, doc_id)
+    if not doc:
+        return fail("文档不存在", 404)
+    ids = [doc_id, *await _descendant_doc_ids(harness.storage, doc_id)]
+    now = _now()
+    async with harness.storage.connect() as db:
+        for item in ids:
+            await db.execute(
+                "UPDATE kb_docs SET deleted_at=? WHERE id=? AND (deleted_at IS NULL OR deleted_at='')",
+                (now, item),
+            )
+        await db.commit()
+    await _touch_base(harness.storage, doc["base_id"])
+    return ok({"id": doc_id, "ids": ids, "deleted_at": now}, "已移入回收站")
+
+
+@router.post("/knowledge/docs/{doc_id}/restore")
+async def restore_doc(doc_id: str):
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    doc = await _doc_row(harness.storage, doc_id, live_only=False)
+    if not doc:
+        return fail("文档不存在", 404)
+    ids = [doc_id, *await _descendant_doc_ids(harness.storage, doc_id)]
+    async with harness.storage.connect() as db:
+        for item in ids:
+            await db.execute("UPDATE kb_docs SET deleted_at='' WHERE id=?", (item,))
+        await db.commit()
+    await _touch_base(harness.storage, doc["base_id"])
+    return ok({"id": doc_id, "ids": ids}, "已恢复")
+
+
+@router.get("/knowledge/trash")
+async def list_trash(limit: int = 200):
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    limit = max(1, min(int(limit or 200), 500))
+    async with harness.storage.connect() as db:
+        async with db.execute(
+            "SELECT d.id, d.base_id, d.title, d.summary, d.deleted_at, d.updated_at, b.name AS base_name"
+            " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
+            " WHERE d.deleted_at IS NOT NULL AND d.deleted_at<>''"
+            " ORDER BY d.deleted_at DESC LIMIT ?",
+            (limit,),
+        ) as cursor:
+            items = [dict(row) for row in await cursor.fetchall()]
+    for item in items:
+        item["summary"] = item.get("summary") or ""
+    return ok({"total": len(items), "docs": items})
+
+
+@router.delete("/knowledge/trash")
+async def empty_trash():
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    async with harness.storage.connect() as db:
+        async with db.execute(
+            "SELECT id FROM kb_docs WHERE deleted_at IS NOT NULL AND deleted_at<>''"
+        ) as cursor:
+            ids = [row["id"] for row in await cursor.fetchall()]
+    await _purge_docs(harness.storage, ids)
+    return ok({"purged": len(ids)}, "回收站已清空")
+
+
 @router.post("/knowledge/search")
 async def search(body: SearchBody):
     hits, terms, took_ms, total = await search_documents(body.query, body.base_ids or None, limit=body.limit)
     return ok({"total": total, "hits": hits, "terms": terms, "took_ms": took_ms})
+
+
+@router.get("/knowledge/templates")
+async def list_templates(limit: int = 60):
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    limit = max(1, min(int(limit or 60), 200))
+    async with harness.storage.connect() as db:
+        async with db.execute(
+            "SELECT d.id, d.base_id, d.title, d.summary, d.content, d.updated_at, b.name AS base_name"
+            " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
+            f" WHERE d.is_template=1 AND {_live('d')} ORDER BY d.updated_at DESC LIMIT ?",
+            (limit,),
+        ) as cursor:
+            items = [dict(row) for row in await cursor.fetchall()]
+    for item in items:
+        item["summary"] = item.get("summary") or _summary(item.get("content") or "")
+    return ok({"total": len(items), "templates": items})
+
+
+@router.get("/knowledge/docs/{doc_id}/comments")
+async def list_comments(doc_id: str):
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    async with harness.storage.connect() as db:
+        async with db.execute(
+            "SELECT * FROM kb_comments WHERE doc_id=? ORDER BY created_at ASC", (doc_id,)
+        ) as cursor:
+            rows = [dict(row) for row in await cursor.fetchall()]
+    comments = [_comment_out(row) for row in rows]
+    return ok(
+        {
+            "comments": comments,
+            "total": len(comments),
+            "open": sum(1 for item in comments if not item["resolved"]),
+        }
+    )
+
+
+@router.post("/knowledge/docs/{doc_id}/comments")
+async def create_comment(doc_id: str, body: CommentBody):
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    if not await _doc_row(harness.storage, doc_id):
+        return fail("文档不存在", 404)
+    content = (body.content or "").strip()[:4000]
+    if not content:
+        return fail("评论内容不能为空", 400)
+    comment_id = "cmt_" + uuid.uuid4().hex[:12]
+    now = _now()
+    async with harness.storage.connect() as db:
+        await db.execute(
+            "INSERT INTO kb_comments(id, doc_id, quote, content, author, resolved, resolved_at, replies, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,0,'','[]',?,?)",
+            (
+                comment_id,
+                doc_id,
+                (body.quote or "").strip()[:600],
+                content,
+                (body.author or "").strip()[:60],
+                now,
+                now,
+            ),
+        )
+        await db.commit()
+        async with db.execute("SELECT * FROM kb_comments WHERE id=?", (comment_id,)) as cursor:
+            row = await cursor.fetchone()
+    return ok(_comment_out(dict(row)), "已评论")
+
+
+@router.put("/knowledge/comments/{comment_id}")
+async def update_comment(comment_id: str, body: CommentUpdateBody):
+    if not _COMMENT_ID_RE.fullmatch(comment_id or ""):
+        return fail("评论不存在", 404)
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    async with harness.storage.connect() as db:
+        async with db.execute("SELECT * FROM kb_comments WHERE id=?", (comment_id,)) as cursor:
+            row = await cursor.fetchone()
+    if not row:
+        return fail("评论不存在", 404)
+    current = dict(row)
+    content = current["content"] if body.content is None else (body.content or "").strip()[:4000]
+    if not content:
+        return fail("评论内容不能为空", 400)
+    resolved = bool(current.get("resolved")) if body.resolved is None else bool(body.resolved)
+    resolved_at = current.get("resolved_at") or ""
+    if body.resolved is not None:
+        resolved_at = _now() if resolved else ""
+    replies = _replies_list(current.get("replies"))
+    if body.reply is not None and body.reply.strip():
+        replies.append(
+            {
+                "id": "rpl_" + uuid.uuid4().hex[:8],
+                "content": body.reply.strip()[:4000],
+                "author": (body.author or "").strip()[:60],
+                "created_at": _now(),
+            }
+        )
+    now = _now()
+    async with harness.storage.connect() as db:
+        await db.execute(
+            "UPDATE kb_comments SET content=?, resolved=?, resolved_at=?, replies=?, updated_at=? WHERE id=?",
+            (content, 1 if resolved else 0, resolved_at, json.dumps(replies, ensure_ascii=False), now, comment_id),
+        )
+        await db.commit()
+        async with db.execute("SELECT * FROM kb_comments WHERE id=?", (comment_id,)) as cursor:
+            updated = await cursor.fetchone()
+    return ok(_comment_out(dict(updated)), "已更新")
+
+
+@router.delete("/knowledge/comments/{comment_id}")
+async def delete_comment(comment_id: str):
+    if not _COMMENT_ID_RE.fullmatch(comment_id or ""):
+        return fail("评论不存在", 404)
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    async with harness.storage.connect() as db:
+        await db.execute("DELETE FROM kb_comments WHERE id=?", (comment_id,))
+        await db.commit()
+    return ok({"id": comment_id}, "已删除评论")
+
+
+@router.get("/knowledge/sync/{sync_id}")
+async def get_sync_block(sync_id: str):
+    if not _SYNC_ID_RE.fullmatch(sync_id or ""):
+        return fail("同步块不存在", 404)
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    async with harness.storage.connect() as db:
+        async with db.execute("SELECT id, content, updated_at FROM kb_sync_blocks WHERE id=?", (sync_id,)) as cursor:
+            row = await cursor.fetchone()
+    if not row:
+        return ok({"id": sync_id, "content": "", "updated_at": "", "missing": True})
+    return ok({"id": sync_id, "content": row["content"] or "", "updated_at": row["updated_at"] or ""})
+
+
+@router.put("/knowledge/sync/{sync_id}")
+async def put_sync_block(sync_id: str, body: SyncBody):
+    if not _SYNC_ID_RE.fullmatch(sync_id or ""):
+        return fail("同步块不存在", 404)
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    content = (body.content or "")[:MAX_DOC_CHARS]
+    now = _now()
+    async with harness.storage.connect() as db:
+        await db.execute(
+            "INSERT INTO kb_sync_blocks(id, content, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at",
+            (sync_id, content, now),
+        )
+        await db.commit()
+    return ok({"id": sync_id, "content": content, "updated_at": now}, "已同步")
+
+
+@router.post("/knowledge/assets")
+async def upload_asset(file: UploadFile = File(...)):
+    data = await file.read(MAX_ASSET_BYTES + 1)
+    if not data:
+        return fail("文件为空", 400)
+    if len(data) > MAX_ASSET_BYTES:
+        return fail("文件过大（上限 25MB）", 400)
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    asset_id = "ast_" + uuid.uuid4().hex[:12]
+    name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", file.filename or "file").strip()[:100] or "file"
+    folder = Path(harness.storage.db_path).parent / "kb_assets"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{asset_id}_{name}"
+    target.write_bytes(data)
+    mime = (file.content_type or "application/octet-stream").split(";")[0].strip()[:80]
+    async with harness.storage.connect() as db:
+        await db.execute(
+            "INSERT INTO kb_assets(id, name, mime, size, path, created_at) VALUES (?,?,?,?,?,?)",
+            (asset_id, name, mime, len(data), str(target), _now()),
+        )
+        await db.commit()
+    return ok(
+        {
+            "id": asset_id,
+            "name": name,
+            "mime": mime,
+            "size": len(data),
+            "url": f"/api/knowledge/assets/{asset_id}",
+        },
+        "已上传",
+    )
+
+
+@router.get("/knowledge/assets/{asset_id}")
+async def get_asset(asset_id: str):
+    if not _ASSET_ID_RE.fullmatch(asset_id or ""):
+        return fail("附件不存在", 404)
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    async with harness.storage.connect() as db:
+        async with db.execute("SELECT name, mime, path FROM kb_assets WHERE id=?", (asset_id,)) as cursor:
+            row = await cursor.fetchone()
+    if not row:
+        return fail("附件不存在", 404)
+    path = Path(row["path"] or "")
+    if not path.is_file():
+        return fail("附件已丢失", 404)
+    return FileResponse(
+        path,
+        media_type=row["mime"] or "application/octet-stream",
+        filename=row["name"] or asset_id,
+        content_disposition_type="inline",
+        headers={"Content-Security-Policy": _ASSET_CSP, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+_AI_SYSTEM = (
+    "你是豪源知识库里的写作助手。用户会给你一篇文档或一段选中文字，请严格按指令完成任务。"
+    "直接输出结果本身，不要寒暄、不要复述指令、不要输出多余的前缀或解释。"
+    "输出使用简体中文（翻译任务除外），保留原有的 Markdown 结构（如标题、列表、代码块）。"
+)
+
+_AI_INSTRUCTIONS = {
+    "summarize": "请为这篇文档写一份结构化摘要：先用一句话概括核心结论，再列出 3-5 个要点。",
+    "outline": "请为这篇文档生成一份层级清晰的大纲（使用 Markdown 列表）。",
+    "todos": "请从这篇文档中提取所有可执行的待办事项，输出为 Markdown 任务清单（- [ ] 事项）。",
+    "polish": "请润色下面这段文字，使其更通顺、专业、易读，保持原意与信息不变，只输出润色后的文字。",
+    "expand": "请在保持原意的前提下扩写下面这段文字，补充必要的细节与逻辑，只输出扩写后的文字。",
+    "shorten": "请精简下面这段文字，保留关键信息，去掉冗余表达，只输出精简后的文字。",
+    "continue": "请顺着下面这段文字的语气与逻辑自然续写，只输出续写的内容，不要重复原文。",
+    "explain": "请用通俗的语言解释下面这段文字的含义与要点。",
+    "translate": "请把下面这段文字翻译成{language}，保持原有的 Markdown 结构，只输出译文。",
+    "title": "请为这篇文档拟 3 个简洁准确的标题，每行一个，不要编号。",
+    "ask": "请结合这篇文档回答用户的问题；如果文档中没有相关信息，请如实说明并给出你的建议。",
+}
+
+_AI_SELECTION_ACTIONS = {"polish", "expand", "shorten", "continue", "explain", "translate"}
+
+
+@router.post("/knowledge/ai")
+async def knowledge_ai(body: AiBody):
+    action = (body.action or "ask").strip().lower()
+    if action not in _AI_INSTRUCTIONS:
+        return fail("不支持的操作", 400)
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    doc_title = ""
+    doc_content = (body.content or "").strip()
+    if body.doc_id:
+        doc = await _doc_row(harness.storage, body.doc_id)
+        if doc:
+            doc_title = doc.get("title") or ""
+            if not doc_content:
+                doc_content = doc.get("content") or ""
+    selection = (body.selection or "").strip()[:AI_SELECTION_CHARS]
+    if action in _AI_SELECTION_ACTIONS and not selection:
+        return fail("请先选中一段文字", 400)
+    if action == "ask" and not (body.question or "").strip():
+        return fail("请输入问题", 400)
+    instruction = _AI_INSTRUCTIONS[action].format(language=(body.language or "英语").strip()[:20])
+    parts = [instruction]
+    if action in _AI_SELECTION_ACTIONS:
+        parts.append("【选中文字】\n" + selection)
+        if doc_title:
+            parts.append("（来自文档《" + doc_title + "》）")
+    else:
+        if doc_title:
+            parts.append("【文档标题】" + doc_title)
+        if doc_content:
+            parts.append("【文档正文】\n" + doc_content[:AI_CONTEXT_CHARS])
+        else:
+            parts.append("（文档正文为空）")
+        if action == "ask":
+            parts.append("【用户问题】" + (body.question or "").strip()[:2000])
+    provider, model = resolve(None, None)
+    conf = PROVIDERS.get(provider)
+    configured = bool(conf and conf.api_key)
+    try:
+        text = await harness.gateway.complete_text(
+            provider,
+            model,
+            [
+                {"role": "system", "content": _AI_SYSTEM},
+                {"role": "user", "content": "\n\n".join(parts)},
+            ],
+            thinking="off",
+        )
+    except Exception as exc:
+        return fail(f"AI 暂不可用：{type(exc).__name__}", 502)
+    return ok(
+        {
+            "action": action,
+            "text": text,
+            "provider": provider,
+            "model": model,
+            "mock": not configured,
+        }
+    )

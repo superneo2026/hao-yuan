@@ -116,7 +116,7 @@ const navItems = computed(() => {
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
 const capabilityGroupActive = computed(() => ['ide', 'skills', 'roles', 'teams', 'role-new', 'role-edit', 'team-new', 'team-edit', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/') || route.path.startsWith('/roles') || route.path.startsWith('/teams'))
 const opsGroupActive = computed(() => ['console', 'data', 'usage'].includes(route.name))
-const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus)
+const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus && !knowledgeFocus.value)
 const knowledgeFocus = computed(() => ['knowledge-base', 'knowledge-doc'].includes(route.name))
 
 function isGroupActive(item) {
@@ -352,7 +352,7 @@ onBeforeUnmount(() => {
   </Modal>
   <WorkspaceSetupModal v-if="state.workspaceSetupOpen" @close="state.workspaceSetupOpen = false" />
   <UserAccountModal v-if="state.accountOpen" @close="state.accountOpen = false" />
-  <SupervisorDock v-if="!isMobileRoute && !authBlocked && !state.authSetupOpen" />
+  <SupervisorDock v-if="!isMobileRoute && !authBlocked && !state.authSetupOpen && !knowledgeFocus" />
 </template>
 
 <style scoped>

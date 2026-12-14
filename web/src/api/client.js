@@ -259,6 +259,24 @@ export const api = {
   updateKnowledgeDoc: (id, body) => request(`/api/knowledge/docs/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   duplicateKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}/duplicate`, { method: 'POST' }),
   deleteKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}`, { method: 'DELETE' }),
+  trashKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}/trash`, { method: 'POST' }),
+  restoreKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}/restore`, { method: 'POST' }),
+  knowledgeTrash: () => request('/api/knowledge/trash'),
+  emptyKnowledgeTrash: () => request('/api/knowledge/trash', { method: 'DELETE' }),
+  knowledgeTemplates: () => request('/api/knowledge/templates'),
+  saveKnowledgeVersion: (id, body) => request(`/api/knowledge/docs/${id}/versions`, { method: 'POST', body: JSON.stringify(body) }),
+  knowledgeComments: (id) => request(`/api/knowledge/docs/${id}/comments`),
+  addKnowledgeComment: (id, body) => request(`/api/knowledge/docs/${id}/comments`, { method: 'POST', body: JSON.stringify(body) }),
+  updateKnowledgeComment: (id, body) => request(`/api/knowledge/comments/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteKnowledgeComment: (id) => request(`/api/knowledge/comments/${id}`, { method: 'DELETE' }),
+  knowledgeSync: (id) => request(`/api/knowledge/sync/${id}`),
+  saveKnowledgeSync: (id, content) => request(`/api/knowledge/sync/${id}`, { method: 'PUT', body: JSON.stringify({ content }) }),
+  uploadKnowledgeAsset: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request('/api/knowledge/assets', { method: 'POST', body: form })
+  },
+  knowledgeAi: (body) => request('/api/knowledge/ai', { method: 'POST', body: JSON.stringify(body) }),
   searchKnowledge: (body) => request('/api/knowledge/search', { method: 'POST', body: JSON.stringify(body) }),
 
   connectors: (params = {}) => request(`/api/connectors${qs(params)}`),
@@ -375,6 +393,14 @@ export const api = {
 
 export function artifactUrl(id) {
   return `${BASE}/api/artifacts/${id}/file`
+}
+
+export function knowledgeAssetUrl(url) {
+  if (!url) return ''
+  if (/^(https?:|data:|blob:)/i.test(url)) return url
+  const token = getAuthToken()
+  if (!token) return url
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
 }
 
 export function textArtifactUrl(id, download = false) {
