@@ -41,7 +41,7 @@ const kinds = computed(() => allKinds.filter((kind) => kind.id !== 'robot' || em
 const form = ref({
   kind: state.newTaskKind || inherited?.kind || 'auto',
   title: '',
-  workspace: inherited?.workspace || state.settings.default_workspace || '',
+  workspace: state.settings.default_workspace || inherited?.workspace || '',
   provider: inherited?.provider || '',
   model: inherited?.model || '',
   thinking: inherited?.thinking || '',

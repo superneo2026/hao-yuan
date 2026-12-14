@@ -335,15 +335,24 @@ async def tools():
     return ok([spec.model_dump() for spec in harness.tools.list_specs()])
 
 
-def _ensure_workspace(path: str) -> tuple[str, bool]:
-    """会话引用的工作区被外部删除时就地重建，避免整个会话直接不可用。
+def _same_workspace(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
 
+
+def _ensure_workspace(path: str, *, allow_create: bool = False) -> tuple[str, bool]:
+    """会话引用的工作区被外部删除时按需就地重建，避免整个会话直接不可用。
+
+    只允许为会话原本绑定的同路径工作区重建，绝不根据请求参数新建任意目录。
     返回 (正常化后的路径, 是否重建过)。空路径与根目录不处理。
     """
     raw = (path or "").strip()
     if not raw or raw == "/":
         return raw, False
     if os.path.isdir(raw):
+        return raw, False
+    if not allow_create:
         return raw, False
     try:
         os.makedirs(raw, exist_ok=True)
@@ -359,16 +368,13 @@ async def create_session(body: SessionCreate):
         return fail("kind must be auto/dev/plan/robot/general")
     if body.thinking not in THINKING_LEVELS:
         return fail("thinking must be empty/auto/off/low/high")
-    workspace, workspace_recreated = _ensure_workspace(body.workspace)
+    workspace = (body.workspace or "").strip()
     if workspace and not os.path.isdir(workspace):
         return fail(f"workspace does not exist: {workspace}")
     provider, model = resolve(body.provider, body.model)
     meta = dict(body.meta or {})
     meta.setdefault("requested_provider", (body.provider or "").strip())
     meta.setdefault("requested_model", (body.model or "").strip())
-    if workspace_recreated:
-        # 会话引用的工作区在磁盘上已不存在（被外部清理/移动），已就地重建空目录。
-        meta["workspace_recreated"] = True
     title = body.title or {
         "auto": "New task",
         "dev": "New coding task",
@@ -469,7 +475,11 @@ async def patch_session(session_id: str, body: dict[str, Any]):
             return fail("构建会话的工作区已锁定，不能更改")
         if active:
             return fail("stop the session before changing workspace")
-        workspace, workspace_recreated = _ensure_workspace(str(body.get("workspace") or ""))
+        requested = str(body.get("workspace") or "").strip()
+        current_workspace = str(session.get("workspace") or "").strip()
+        workspace, workspace_recreated = _ensure_workspace(
+            requested, allow_create=_same_workspace(requested, current_workspace)
+        )
         if workspace and not os.path.isdir(workspace):
             return fail(f"workspace does not exist: {workspace}")
         fields["workspace"] = workspace

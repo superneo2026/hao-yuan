@@ -378,3 +378,34 @@ def test_update_endpoints_require_confirmation(client):
     blocked = client.post("/api/update/apply", json={"confirm": False})
     assert blocked.status_code == 200
     assert blocked.json()["code"] != 200
+
+
+def test_create_session_rejects_missing_workspace_without_creating_it(client, tmp_path):
+    missing = tmp_path / "stale" / "voice-sandbox"
+    result = client.post(
+        "/api/sessions", json={"kind": "auto", "workspace": str(missing)}
+    ).json()
+    assert result["code"] != 200
+    assert not missing.exists()
+    assert not (tmp_path / "stale").exists()
+
+
+def test_patch_session_only_rebuilds_its_own_deleted_workspace(client, tmp_path):
+    own = tmp_path / "own-workspace"
+    own.mkdir()
+    session = client.post(
+        "/api/sessions", json={"kind": "auto", "workspace": str(own)}
+    ).json()["data"]
+    own.rmdir()
+    other = tmp_path / "other-missing"
+    rejected = client.patch(
+        f"/api/sessions/{session['id']}", json={"workspace": str(other)}
+    ).json()
+    assert rejected["code"] != 200
+    assert not other.exists()
+    rebuilt = client.patch(
+        f"/api/sessions/{session['id']}", json={"workspace": str(own)}
+    ).json()["data"]
+    assert own.is_dir()
+    assert json.loads(rebuilt["meta"])["workspace_recreated"] is True
+    assert client.delete(f"/api/sessions/{session['id']}/purge").status_code == 200

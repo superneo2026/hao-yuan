@@ -1131,7 +1131,7 @@ export function recentSessionSettings() {
 
 export async function startNewTask() {
   const recent = recentSessionSettings()
-  const workspace = String(recent?.workspace || state.settings.default_workspace || '').trim()
+  const workspace = String(state.settings.default_workspace || recent?.workspace || '').trim()
   if (!recent || !workspace) {
     state.newTaskOpen = true
     return null
