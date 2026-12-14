@@ -97,6 +97,9 @@ export const GLYPHS = {
   sparkle: '<path d="M12 3l1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7L12 3z"/>',
   minimize: '<path d="M5 12h14"/>',
   maximize: '<rect x="4" y="4" width="16" height="16" rx="2"/>',
+  'align-left': '<path d="M4 6h16M4 12h10M4 18h13"/>',
+  'align-center': '<path d="M4 6h16M7 12h10M5.5 18h13"/>',
+  'align-right': '<path d="M4 6h16M10 12h10M7 18h13"/>',
   circle: '<circle cx="12" cy="12" r="8"/>'
 }
 

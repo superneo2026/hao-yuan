@@ -612,9 +612,9 @@ export class BlockEditorCore {
     if (!sel.rangeCount) return null
     const range = sel.getRangeAt(0)
     if (!this.root.contains(range.startContainer)) return null
-    const start = this.locate(range.startContainer)
-    const end = this.locate(range.endContainer)
-    if (!start || !end || start.kind === 'other') return null
+    const located = this.locateRangeEnds(range)
+    if (!located) return null
+    const { start, end, startOk, same } = located
     const text = range.toString()
     if (!text.trim()) return null
     const block = this.blockById(start.blockId)
@@ -623,11 +623,22 @@ export class BlockEditorCore {
       rect: range.getBoundingClientRect(),
       blockId: start.blockId,
       blockType: block ? block.type : 'p',
-      multi: start.blockId !== end.blockId,
-      start: offsetAt(start.el, range.startContainer, range.startOffset),
-      end: end.blockId === start.blockId && end.el === start.el ? offsetAt(end.el, range.endContainer, range.endOffset) : domLength(start.el),
+      multi: !!end && end.blockId !== start.blockId,
+      start: startOk ? offsetAt(start.el, range.startContainer, range.startOffset) : 0,
+      end: same ? offsetAt(end.el, range.endContainer, range.endOffset) : domLength(start.el),
       marks: this.selectionMarks()
     }
+  }
+
+  locateRangeEnds(range) {
+    let start = this.locate(range.startContainer)
+    let end = this.locate(range.endContainer)
+    const startOk = !!start && start.kind !== 'other'
+    const endOk = !!end && end.kind !== 'other'
+    if (!startOk && !endOk) return null
+    if (!startOk) start = end
+    if (!endOk) end = null
+    return { start, end, startOk, same: !!end && end.blockId === start.blockId && end.el === start.el }
   }
 
   selectionMarks() {
@@ -657,15 +668,15 @@ export class BlockEditorCore {
     if (!sel.rangeCount) return null
     const range = sel.getRangeAt(0)
     if (!this.root.contains(range.startContainer)) return null
-    const start = this.locate(range.startContainer)
-    const end = this.locate(range.endContainer)
-    if (!start || !end || start.kind === 'other') return null
+    const located = this.locateRangeEnds(range)
+    if (!located) return null
+    const { start, end, startOk, same } = located
     return {
       blockIds: this.selectedBlockIds(),
       blockId: start.blockId,
       kind: start.kind,
-      start: offsetAt(start.el, range.startContainer, range.startOffset),
-      end: end.blockId === start.blockId && end.el === start.el ? offsetAt(end.el, range.endContainer, range.endOffset) : domLength(start.el)
+      start: startOk ? offsetAt(start.el, range.startContainer, range.startOffset) : 0,
+      end: same ? offsetAt(end.el, range.endContainer, range.endOffset) : domLength(start.el)
     }
   }
 

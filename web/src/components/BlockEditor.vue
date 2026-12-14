@@ -95,8 +95,8 @@ const toolbarStyle = computed(() => ({ left: `${toolbar.x}px`, top: `${toolbar.y
 const dropdownStyle = computed(() => {
   if (isMobile.value) return {}
   const { w, h } = viewport()
-  const width = 208
-  const height = 380
+  const width = openMenu.value === 'color' ? 262 : 208
+  const height = openMenu.value === 'color' ? 300 : openMenu.value === 'table' ? 210 : 380
   let x = toolbar.x
   let y = toolbar.y + 44
   if (y + height > h - 8) y = Math.max(8, toolbar.y - height - 8)
@@ -199,9 +199,10 @@ function onSelection(info) {
   const { w } = viewport()
   const width = Math.min(600, w - 16)
   const x = Math.max(8, Math.min(w - width - 8, info.rect.left + info.rect.width / 2 - width / 2))
-  const y = Math.max(8, info.rect.top - 50)
+  const above = info.rect.top - 50
+  const y = above < 62 ? Math.min((window.innerHeight || 800) - 52, info.rect.bottom + 10) : above
   toolbar.x = x
-  toolbar.y = y
+  toolbar.y = Math.max(8, y)
   toolbar.open = true
 }
 
@@ -247,6 +248,8 @@ function applyColor(color, background = false) {
   if (!editor) return
   if (!background) toolbar.color = color
   const value = background && !color ? 'rgba(0,0,0,0)' : color
+  openMenu.value = ''
+  toolbar.open = false
   ensureEdit(() => editor.exec(background ? 'hiliteColor' : 'foreColor', value))
 }
 
@@ -624,7 +627,7 @@ watch(
         <button v-if="allowComment" type="button" class="kb-tb-btn" title="添加评论" @click="addComment"><KbIcon name="comment" :size="16" /></button>
       </div>
 
-      <div v-if="toolbar.open && openMenu === 'heading'" class="kb-menu kb-turn-menu" :style="dropdownStyle" @mousedown.prevent>
+      <div v-if="toolbar.open && openMenu === 'heading'" class="kb-menu kb-turn-menu" :class="{ 'kb-sheet': isMobile }" :style="dropdownStyle" @mousedown.prevent>
         <div v-for="group in turnGroups" :key="group.title || 'main'" class="kb-menu-group">
           <div v-if="group.title" class="kb-menu-title">{{ group.title }}</div>
           <button
@@ -642,14 +645,14 @@ watch(
         </div>
       </div>
 
-      <div v-if="toolbar.open && openMenu === 'list'" class="kb-menu kb-turn-menu kb-turn-small" :style="dropdownStyle" @mousedown.prevent>
+      <div v-if="toolbar.open && openMenu === 'list'" class="kb-menu kb-turn-menu kb-turn-small" :class="{ 'kb-sheet': isMobile }" :style="dropdownStyle" @mousedown.prevent>
         <button v-for="item in listItems" :key="item.id" type="button" class="kb-menu-item" @click="applyListAction(item.id)">
           <span class="kb-menu-icon"><KbIcon :name="item.icon" :size="18" /></span>
           <span class="kb-menu-label">{{ item.label }}</span>
         </button>
       </div>
 
-      <div v-if="toolbar.open && openMenu === 'color'" class="kb-menu kb-color-menu" :style="dropdownStyle" @mousedown.prevent>
+      <div v-if="toolbar.open && openMenu === 'color'" class="kb-menu kb-color-menu" :class="{ 'kb-sheet': isMobile }" :style="dropdownStyle" @mousedown.prevent>
         <div class="kb-menu-title">字体颜色</div>
         <div class="kb-color-row">
           <button
@@ -684,7 +687,7 @@ watch(
         </div>
       </div>
 
-      <div v-if="toolbar.open && openMenu === 'table'" class="kb-menu kb-table-picker" :style="dropdownStyle" @mousedown.prevent>
+      <div v-if="toolbar.open && openMenu === 'table'" class="kb-menu kb-table-picker" :class="{ 'kb-sheet': isMobile }" :style="dropdownStyle" @mousedown.prevent>
         <div class="kb-menu-title">插入 {{ tableHover.rows }} × {{ tableHover.cols }} 表格</div>
         <div class="kb-grid-picker">
           <button

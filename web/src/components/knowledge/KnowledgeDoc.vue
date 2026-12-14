@@ -71,6 +71,7 @@ const aiSelection = ref('')
 const aiSource = ref('')
 const commentQuote = ref('')
 const find = reactive({ query: '', replace: '', matches: [], index: -1 })
+const titleToolbar = reactive({ open: false, x: 0, y: 0 })
 
 let saveTimer = null
 let titleTimer = null
@@ -90,6 +91,8 @@ const follow = computed(() => !!settings.value.follow)
 const liked = computed(() => !!settings.value.liked)
 const likes = computed(() => Number(settings.value.likes) || 0)
 const canEdit = computed(() => (settings.value.permission || 'edit') === 'edit')
+const allowComment = computed(() => settings.value.allowComment !== false)
+const titleAlign = computed(() => ['left', 'center', 'right'].includes(settings.value.titleAlign) ? settings.value.titleAlign : 'center')
 
 const crumbs = computed(() => {
   const list = [{ label: '豪源', action: 'go-home' }]
@@ -133,6 +136,51 @@ function resizeTitle() {
   if (!node) return
   node.style.height = 'auto'
   node.style.height = `${Math.max(44, node.scrollHeight)}px`
+}
+
+function titleSelection() {
+  const node = titleRef.value
+  if (!node) return ''
+  const start = Number(node.selectionStart) || 0
+  const end = Number(node.selectionEnd) || 0
+  return end > start ? (node.value || '').slice(start, end) : ''
+}
+
+function onTitleSelect() {
+  const node = titleRef.value
+  if (!node || !titleSelection()) {
+    titleToolbar.open = false
+    return
+  }
+  const rect = node.getBoundingClientRect()
+  const width = 292
+  const w = window.innerWidth || 1280
+  titleToolbar.x = Math.max(8, Math.min(w - width - 8, rect.left + rect.width / 2 - width / 2))
+  const above = rect.top - 46
+  titleToolbar.y = Math.max(8, above < 62 ? rect.bottom + 8 : above)
+  titleToolbar.open = true
+}
+
+function onTitleBlur() {
+  if (dirty.value) save({ silent: true })
+  titleToolbar.open = false
+}
+
+function setTitleAlign(align) {
+  titleToolbar.open = false
+  updateSettings({ titleAlign: align })
+}
+
+function askAiTitle() {
+  const text = titleSelection() || title.value || ''
+  titleToolbar.open = false
+  openAi({ text, source: 'title' })
+}
+
+async function copyTitleSelection() {
+  const text = titleSelection() || title.value || ''
+  titleToolbar.open = false
+  toast((await copyText(text)) ? '已复制' : '复制失败', 'good', 1500)
 }
 
 function clock() {
@@ -584,6 +632,7 @@ watch(
     closeFind()
     aiOpen.value = false
     commentsOpen.value = false
+    titleToolbar.open = false
     if (dirty.value) await save({ silent: true })
     load(id)
   },
@@ -704,11 +753,28 @@ defineExpose({
             rows="1"
             placeholder="无标题页面"
             :readonly="mode === 'read'"
+            :style="{ textAlign: titleAlign }"
             @input="onTitleInput"
             @keydown.enter.prevent="focusEditor"
             @focus="mode === 'read' && canEdit ? setMode('edit') : undefined"
-            @blur="dirty && save({ silent: true })"
+            @select="onTitleSelect"
+            @mouseup="onTitleSelect"
+            @keyup="onTitleSelect"
+            @blur="onTitleBlur"
           ></textarea>
+
+          <div v-if="titleToolbar.open" class="ktb" :style="{ left: `${titleToolbar.x}px`, top: `${titleToolbar.y}px` }" @mousedown.prevent>
+            <button type="button" class="ktb-ai" @click="askAiTitle">
+              <span class="ktb-ai-dot"><KbIcon name="ai" :size="13" /></span>
+              <span>问问 豪源</span>
+            </button>
+            <span class="ktb-sep"></span>
+            <button type="button" class="ktb-btn" :class="{ active: titleAlign === 'left' }" title="左对齐" @click="setTitleAlign('left')"><KbIcon name="align-left" :size="16" /></button>
+            <button type="button" class="ktb-btn" :class="{ active: titleAlign === 'center' }" title="居中对齐" @click="setTitleAlign('center')"><KbIcon name="align-center" :size="16" /></button>
+            <button type="button" class="ktb-btn" :class="{ active: titleAlign === 'right' }" title="右对齐" @click="setTitleAlign('right')"><KbIcon name="align-right" :size="16" /></button>
+            <span class="ktb-sep"></span>
+            <button type="button" class="ktb-btn" title="复制标题" @click="copyTitleSelection"><KbIcon name="copy" :size="16" /></button>
+          </div>
 
           <div class="kdoc-meta">
             <span class="kdoc-avatar" :style="{ background: baseColor(base) }">{{ initial(userName) }}</span>
@@ -735,6 +801,8 @@ defineExpose({
             ref="editorRef"
             v-model="content"
             :editable="mode === 'edit' && canEdit"
+            :can-edit="canEdit"
+            :allow-comment="allowComment"
             :comments="comments"
             :subpages="subpages"
             :upload="upload"
@@ -924,10 +992,58 @@ defineExpose({
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: -.015em;
-  text-align: center;
 }
 .kdoc-title::placeholder { color: var(--kb-faint); opacity: .7; }
 .kdoc-title[readonly] { cursor: default; }
+.ktb {
+  position: fixed;
+  z-index: 1400;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100vw - 16px);
+  padding: 5px 6px;
+  border: 1px solid var(--kb-line);
+  border-radius: 11px;
+  background: var(--kb-bg);
+  box-shadow: var(--kb-shadow-lg);
+  color: var(--kb-ink);
+  animation: kb-pop .1s ease-out;
+}
+.ktb-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--kb-ink-2);
+  cursor: pointer;
+}
+.ktb-btn:hover { background: var(--kb-hover); color: var(--kb-blue); }
+.ktb-btn.active { background: var(--kb-blue-soft); color: var(--kb-blue); }
+.ktb-sep { flex: 0 0 1px; width: 1px; height: 16px; margin: 0 3px; background: var(--kb-line); }
+.ktb-ai {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--kb-ai-1), var(--kb-ai-2));
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ktb-ai:hover { filter: brightness(1.08); }
+.ktb-ai-dot { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: rgba(255, 255, 255, .22); }
 .kdoc-meta { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 13px; color: var(--kb-muted); }
 .kdoc-meta b { font-weight: 500; color: var(--kb-ink-2); }
 .kdoc-meta-sep { width: 1px; height: 12px; background: var(--kb-line); }
@@ -991,7 +1107,7 @@ defineExpose({
   .kdoc-body :deep(.kpanel) { position: absolute; inset: 0; flex: none; width: 100%; }
   .kdoc-canvas,
   .kdoc-full .kdoc-canvas { padding: 26px 18px 84px; }
-  .kdoc-title { font-size: 26px; text-align: left; }
+  .kdoc-title { font-size: 26px; }
   .kdoc-meta { justify-content: flex-start; }
   .kdoc-tags,
   .kdoc-info { justify-content: flex-start; }

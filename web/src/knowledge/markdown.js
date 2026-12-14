@@ -485,6 +485,21 @@ function styleWrapper(tag, node, inner) {
   return parts.length ? `<${name} style="${parts.join(';')}">${out}</${name}>` : out
 }
 
+function styleColors(node) {
+  const style = (node.getAttribute && node.getAttribute('style')) || ''
+  const parts = []
+  const color = colorOf(style, 'color')
+  const background = colorOf(style, 'background-color') || colorOf(style, 'background')
+  if (color) parts.push(`color:${color}`)
+  if (background) parts.push(`background-color:${background}`)
+  return parts
+}
+
+function paint(text, node) {
+  const parts = styleColors(node)
+  return parts.length && text.trim() ? `<span style="${parts.join(';')}">${text}</span>` : text
+}
+
 export function nodeToInline(node) {
   if (!node) return ''
   if (node.nodeType === 3) return escapeInline((node.nodeValue || '').replace(/\u00a0/g, ' '))
@@ -496,24 +511,22 @@ export function nodeToInline(node) {
   switch (tag) {
     case 'b':
     case 'strong':
-      return inner.trim() ? `**${inner}**` : inner
+      return inner.trim() ? `**${paint(inner, node)}**` : inner
     case 'i':
     case 'em':
-      return inner.trim() ? `*${inner}*` : inner
+      return inner.trim() ? `*${paint(inner, node)}*` : inner
     case 's':
     case 'del':
     case 'strike':
-      return inner.trim() ? `~~${inner}~~` : inner
+      return inner.trim() ? `~~${paint(inner, node)}~~` : inner
     case 'u':
-      return inner.trim() ? `<u>${inner}</u>` : inner
+      return inner.trim() ? `<u>${paint(inner, node)}</u>` : inner
     case 'code':
       return inner ? `\`${inner.replace(/`/g, '\\`')}\`` : ''
     case 'a': {
       const href = node.getAttribute('href') || ''
       if (!href || !inner.trim()) return inner
-      const color = colorOf(node.getAttribute('style'), 'color')
-      const label = color ? `<span style="color:${color}">${inner}</span>` : inner
-      return `[${label}](${href})`
+      return `[${paint(inner, node)}](${href})`
     }
     case 'img': {
       const src = node.getAttribute('data-kb-src') || node.getAttribute('src') || ''
