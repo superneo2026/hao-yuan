@@ -117,6 +117,7 @@ const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
 const capabilityGroupActive = computed(() => ['ide', 'skills', 'roles', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/'))
 const opsGroupActive = computed(() => ['console', 'data', 'usage'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus)
+const knowledgeFocus = computed(() => ['knowledge-base', 'knowledge-doc'].includes(route.name))
 
 function isGroupActive(item) {
   return item.key === 'capability' ? capabilityGroupActive.value : opsGroupActive.value
@@ -218,7 +219,7 @@ onBeforeUnmount(() => {
   <AuthGate v-if="authBlocked || state.authSetupOpen" />
   <MobileApp v-else-if="isMobileRoute" />
 
-  <div v-else class="app-shell" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, 'mobile-nav-open': state.mobileNavOpen, 'ide-focus': state.ideFocus, 'plugin-focus': state.pluginFocus }">
+  <div v-else class="app-shell" :class="{ 'sidebar-collapsed': state.sidebarCollapsed, 'mobile-nav-open': state.mobileNavOpen, 'ide-focus': state.ideFocus, 'plugin-focus': state.pluginFocus, 'knowledge-focus': knowledgeFocus }">
     <aside class="sidebar">
       <div class="sidebar-head">
         <button type="button" class="brand-btn" :title="t('nav.workbench')" @click="goHome">

@@ -240,12 +240,13 @@ async function applyRoute() {
     if (route.name === 'knowledge-base' && route.params.baseId) {
       const id = String(route.params.baseId)
       const folder = typeof route.query.folder === 'string' && route.query.folder ? route.query.folder : null
-      if (nav.value === 'base' && activeBaseId.value === id && (activeFolderId.value || null) === folder) return
       if (!bases.value.some((b) => b.id === id)) {
         goHome()
         return
       }
       await openBase(id, folder)
+      const first = visibleBaseDocs.value[0]
+      if (first) await openDoc(first.id)
       return
     }
     const legacyDoc = typeof route.query.doc === 'string' ? route.query.doc : ''
@@ -681,6 +682,13 @@ async function openBase(id, folderId = null) {
 
 async function openFolder(baseId, folderId) {
   await openBase(baseId, folderId)
+}
+
+function enterBase(id) {
+  const target = { name: 'knowledge-base', params: { baseId: String(id) } }
+  const onBase = route.name === 'knowledge-base' && String(route.params.baseId || '') === String(id) && !route.query.folder
+  if (onBase) applyRoute()
+  else router.push(target)
 }
 
 function selectFolder(folderId) {
@@ -1517,7 +1525,7 @@ onMounted(async () => {
           <div class="base-list">
             <div v-for="b in filteredBases" :key="b.id" class="base-entry">
               <div class="base-row" :class="{ active: activeBaseId === b.id && nav === 'base' && activeFolderId === null }">
-                <button class="base-main" @click="openBase(b.id)">
+                <button class="base-main" @click="enterBase(b.id)">
                   <span class="base-dot" :style="{ background: baseColor(b) }"></span>
                   <span class="base-name">{{ b.name }}</span>
                   <span class="base-count">{{ b.doc_count }}</span>
@@ -1667,7 +1675,7 @@ onMounted(async () => {
               <button class="link-btn" @click="openBaseModal()"><Icon name="plus" :size="14" /> 新建</button>
             </div>
             <div class="base-grid">
-              <article v-for="b in bases" :key="b.id" class="base-card" @click="openBase(b.id)">
+              <article v-for="b in bases" :key="b.id" class="base-card" @click="enterBase(b.id)">
                 <span class="base-card-glow" :style="{ background: gradient(baseColor(b)) }"></span>
                 <div class="base-card-top">
                   <span class="base-avatar" :style="{ background: gradient(baseColor(b)) }">{{ initial(b.name) }}</span>
@@ -1678,7 +1686,7 @@ onMounted(async () => {
                 </div>
                 <p class="base-desc">{{ b.description || '暂无描述，点击进入整理文档' }}</p>
                 <div class="base-card-foot" @click.stop>
-                  <button class="link-btn" @click="openBase(b.id)">打开 <Icon name="arrow-right" :size="12" /></button>
+                  <button class="link-btn" @click="enterBase(b.id)">打开 <Icon name="arrow-right" :size="12" /></button>
                   <div class="row-actions">
                     <button class="icon-btn" title="编辑" @click="openBaseModal(b)"><Icon name="edit" :size="14" /></button>
                     <button class="icon-btn danger" title="删除" @click="askDeleteBase(b)"><Icon name="trash" :size="14" /></button>

@@ -11,6 +11,9 @@ import PwaInstallButton from './PwaInstallButton.vue'
 const route = useRoute()
 
 const titleKeys = {
+  knowledge: 'nav.knowledge',
+  'knowledge-base': 'nav.knowledge',
+  'knowledge-doc': 'nav.knowledge',
   plugins: 'plugins.myPluginsTitle',
   'plugin-center': 'plugins.centerTitle',
   skills: 'nav.skills',
@@ -31,7 +34,7 @@ const connectionLabel = computed(() => {
 
 <template>
   <header class="app-topbar">
-    <button class="icon-btn mobile-nav-btn" :title="t('nav.menu')" @click="state.mobileNavOpen = !state.mobileNavOpen">
+    <button v-if="!['knowledge-base', 'knowledge-doc'].includes(route.name)" class="icon-btn mobile-nav-btn" :title="t('nav.menu')" @click="state.mobileNavOpen = !state.mobileNavOpen">
       <Icon name="menu" :size="17" />
     </button>
     <div class="crumbs">
