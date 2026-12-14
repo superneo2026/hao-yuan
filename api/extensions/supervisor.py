@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from datetime import datetime
 from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter
@@ -11,8 +12,10 @@ from pydantic import BaseModel
 
 from configs.configs import prefix
 from configs.models import resolve
+from core.contracts import Budget, DispatchPlan, ReviewReport, Suggestion, TeamMember, TeamSpec
 from core.harness import harness_instance
 from core.storage import now
+from extensions import roles
 from harness.supervisor import act as supervisor_act
 from harness.supervisor import snapshot
 
@@ -68,6 +71,268 @@ async def act(body: ActBody):
     harness = harness_instance()
     result = await supervisor_act(harness, body.session_id, body.action)
     return {"code": 200 if result.get("ok") else 500, "data": result, "message": result.get("message", "")}
+
+
+class DispatchBody(BaseModel):
+    goal: str
+    teams: list[str] = []
+    provider: str = ""
+    model: str = ""
+    tokens: int = 0
+    seconds: int = 0
+
+
+class ApplyBody(BaseModel):
+    target: str = "role"
+    name: str
+    change: dict[str, Any] = {}
+
+
+DISPLAY_FIELDS = {
+    "model",
+    "effort",
+    "skills",
+    "knowledge",
+    "tools",
+    "memory",
+    "temperature",
+    "avatar",
+    "color",
+    "display_name",
+    "description",
+    "instructions",
+    "team_instructions",
+    "process",
+    "team_skills",
+    "team_tools",
+    "team_knowledge",
+    "success_criteria",
+    "duties",
+}
+
+
+def _budget(tokens: int, seconds: int, max_agents: int) -> Budget:
+    return Budget(
+        tokens=max(0, int(tokens or 0)),
+        seconds=max(0, int(seconds or 0)),
+        max_agents=max(1, int(max_agents or 1)),
+    )
+
+
+def _single_plan(harness, reason: str, body: DispatchBody) -> DispatchPlan:
+    meta = roles._role_meta(harness)
+    name = roles._default_name(harness)
+    role = meta.get(name) or {"title": name}
+    return DispatchPlan(
+        mode="single",
+        role=name,
+        display_name=role.get("title") or name,
+        budget=_budget(body.tokens, body.seconds, 1),
+        approval="ask",
+        rationale=reason or "单 Agent 即可完成",
+    )
+
+
+def _team_plan(team: dict[str, Any], reason: str, body: DispatchBody) -> DispatchPlan:
+    info = team.get("team") or {}
+    lead = str(info.get("leadRoleId") or "")
+    members = [str(item) for item in (info.get("memberRoleIds") or [])]
+    duties = info.get("duties") or {}
+    roster = [
+        TeamMember(role=name, duty=str(duties.get(name) or ""), order=index)
+        for index, name in enumerate(members)
+    ]
+    draft = TeamSpec(
+        name=team["name"],
+        title=team.get("display_name") or team["name"],
+        description=team.get("description") or "",
+        lead=lead,
+        members=roster,
+        process=str(info.get("process") or "auto"),
+        instructions=str(info.get("instructions") or ""),
+        success_criteria=[str(item) for item in (info.get("successCriteria") or [])],
+    )
+    return DispatchPlan(
+        mode="team",
+        team=team["name"],
+        display_name=team.get("display_name") or team["name"],
+        draft=draft,
+        budget=_budget(body.tokens, body.seconds, max(1, len(members))),
+        approval="ask",
+        rationale=reason or "按专家团名册分工执行",
+    )
+
+
+@router.post("/supervisor/dispatch")
+async def dispatch(body: DispatchBody):
+    """Propose an execution plan (no side effects): single role, expert team, or ad-hoc."""
+    harness = harness_instance()
+    goal = (body.goal or "").strip()
+    if not goal:
+        return {"code": 400, "data": None, "message": "请先输入任务内容"}
+    pool = roles._system_teams() + roles._installed("team")
+    wanted = {str(name).strip() for name in body.teams if str(name).strip()}
+    candidates = [team for team in pool if not wanted or team["name"] in wanted]
+    plan: DispatchPlan | None = None
+    if candidates:
+        try:
+            picked = await roles.pick_team(
+                roles.PickTeamBody(
+                    goal=goal,
+                    teams=[team["name"] for team in candidates],
+                    provider=body.provider,
+                    model=body.model,
+                )
+            )
+        except Exception:  # noqa: BLE001 - fall back to rules below
+            picked = None
+        data = (picked or {}).get("data") if isinstance(picked, dict) else None
+        if isinstance(data, dict) and data.get("mode") == "team":
+            team = next((item for item in candidates if item["name"] == data.get("team")), None)
+            if team:
+                plan = _team_plan(team, str(data.get("reason") or ""), body)
+        elif isinstance(data, dict) and data.get("mode") == "single":
+            plan = _single_plan(harness, str(data.get("reason") or ""), body)
+    if plan is None:
+        plan = _single_plan(harness, "AI 调度暂不可用，按默认角色单 Agent 执行", body)
+    return {"code": 200, "data": plan.model_dump(), "message": ""}
+
+
+@router.post("/supervisor/adhoc/save")
+async def adhoc_save(body: roles.RoleBody):
+    """Persist an ad-hoc team (formed by the supervisor) as a reusable expert team."""
+    body.type = "team"
+    if not (body.name or "").strip():
+        base = re.sub(r"[^a-zA-Z0-9]+", "-", body.display_name or "team").strip("-").lower()[:40] or "team"
+        body.name = f"{base}-{uuid.uuid4().hex[:5]}"
+    body.lead = (body.lead or "").strip()
+    body.members = [str(item) for item in (body.members or []) if str(item).strip()]
+    return await roles.create_role(body)
+
+
+def _duration_seconds(session: dict[str, Any]) -> int:
+    def parse(value: Any) -> float:
+        try:
+            return datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S").timestamp()
+        except (ValueError, TypeError):
+            return 0.0
+
+    start = parse(session.get("created_at"))
+    end = parse(session.get("updated_at"))
+    return int(end - start) if start and end >= start else 0
+
+
+async def _build_review(harness, session: dict[str, Any]) -> ReviewReport:
+    sid = session["id"]
+    status = str(session.get("status") or "")
+    try:
+        plan = json.loads(session.get("plan") or "{}")
+    except (ValueError, TypeError):
+        plan = {}
+    steps = plan.get("steps") or []
+    plan_total = len(steps)
+    plan_done = sum(1 for step in steps if step.get("s") == "done")
+    try:
+        meta = json.loads(session.get("meta") or "{}")
+    except (ValueError, TypeError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    agent = str(meta.get("agent") or "")
+    try:
+        skills = [str(item) for item in json.loads(session.get("skills_used") or "[]")]
+    except (ValueError, TypeError):
+        skills = []
+    tokens = int(session.get("context_tokens") or 0)
+    messages = await harness.storage._one(
+        "SELECT COUNT(*) AS n FROM messages WHERE session_id=?", (sid,)
+    ) or {}
+    approvals = await harness.storage._fetch(
+        "SELECT status, COUNT(*) AS n FROM approvals WHERE session_id=? GROUP BY status", (sid,)
+    )
+    approval_map = {str(row.get("status")): int(row.get("n") or 0) for row in (approvals or [])}
+    issues: list[str] = []
+    if status == "error":
+        issues.append("任务失败：" + str(session.get("error") or "未知错误")[:120])
+    if plan_total and plan_done < plan_total:
+        issues.append(f"计划未完成：{plan_done}/{plan_total}")
+    if not skills:
+        issues.append("未使用任何技能，可能在重复造轮子")
+    if tokens >= 80000:
+        issues.append("上下文消耗偏高")
+    if approval_map.get("pending"):
+        issues.append(f"仍有 {approval_map['pending']} 个待审批")
+    suggestions: list[Suggestion] = []
+    editable = bool(agent) and bool(roles._read_manifest(roles._type_dir("role") / agent))
+    if editable:
+        if tokens >= 80000:
+            suggestions.append(
+                Suggestion(
+                    target="role",
+                    name=agent,
+                    change={"effort": "low"},
+                    reason="降低推理强度，控制上下文与成本",
+                )
+            )
+        if status == "error":
+            suggestions.append(
+                Suggestion(
+                    target="role",
+                    name=agent,
+                    change={"memory": True},
+                    reason="开启角色记忆，减少重复背景与同类失败",
+                )
+            )
+    metrics = {
+        "status": status,
+        "agent": agent,
+        "plan_done": plan_done,
+        "plan_total": plan_total,
+        "tokens": tokens,
+        "messages": int(messages.get("n") or 0),
+        "skills_used": skills,
+        "approvals": approval_map,
+        "duration_sec": _duration_seconds(session),
+        "workspace": session.get("workspace") or "",
+    }
+    return ReviewReport(
+        session_id=sid,
+        title=session.get("title") or "",
+        outcome=status,
+        metrics=metrics,
+        issues=issues,
+        suggestions=suggestions,
+    )
+
+
+@router.post("/supervisor/review/{session_id}")
+async def review(session_id: str):
+    harness = harness_instance()
+    session = await harness.storage.get_session(session_id)
+    if not session:
+        return {"code": 404, "data": None, "message": "会话不存在"}
+    report = await _build_review(harness, session)
+    return {"code": 200, "data": report.model_dump(), "message": ""}
+
+
+@router.post("/supervisor/apply-suggestion")
+async def apply_suggestion(body: ApplyBody):
+    if body.target not in ("role", "team") or not body.name:
+        return {"code": 400, "data": None, "message": "参数不合法"}
+    change = {
+        key: value
+        for key, value in (body.change or {}).items()
+        if key in DISPLAY_FIELDS
+    }
+    if not change:
+        return {"code": 400, "data": None, "message": "没有可应用的修改"}
+    if body.target == "team" and "instructions" in change and "team_instructions" not in change:
+        change["team_instructions"] = change.pop("instructions")
+    try:
+        role_body = roles.RoleBody(type=body.target, **change)
+    except Exception as exc:  # noqa: BLE001 - invalid suggestion payload
+        return {"code": 400, "data": None, "message": f"修改不合法：{exc}"}
+    return await roles.update_role(body.target, body.name, role_body)
 
 
 async def _list_chats(harness):

@@ -1,5 +1,56 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { getLayoutPref, isMobileDevice, isMobilePath } from '../utils/layout'
+import Roles from '../views/Roles.vue'
+import RoleEditor from '../views/RoleEditor.vue'
+
+const CHUNK_RELOAD_KEY = 'hy.chunk.reload.at'
+const CHUNK_RELOAD_COOLDOWN = 15000
+
+function isChunkLoadError(error) {
+  const text = String((error && (error.message || error)) || '')
+  return /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Loading chunk \d+ failed|ChunkLoadError|dynamically imported module/i.test(text)
+}
+
+async function recoverFromChunkError() {
+  if (typeof window === 'undefined') return false
+  let last = 0
+  try {
+    last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
+  } catch {
+    last = 0
+  }
+  if (Date.now() - last < CHUNK_RELOAD_COOLDOWN) return false
+  try {
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
+  } catch {
+    /* storage is best-effort */
+  }
+  try {
+    if ('serviceWorker' in navigator) {
+      const registrations = await navigator.serviceWorker.getRegistrations()
+      await Promise.all(registrations.map((registration) => registration.unregister()))
+    }
+    if (window.caches && window.caches.keys) {
+      const keys = await window.caches.keys()
+      await Promise.all(keys.map((key) => window.caches.delete(key)))
+    }
+  } catch {
+    /* best-effort cache reset */
+  }
+  const url = new URL(window.location.href)
+  url.searchParams.set('__hy', String(Date.now()))
+  window.location.replace(url.toString())
+  return true
+}
+
+if (typeof window !== 'undefined') {
+  // Vite fires this when a dynamic-import preload cannot be fetched (e.g. the
+  // chunk was removed by a newer deploy while this tab still runs the old build).
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault()
+    recoverFromChunkError()
+  })
+}
 
 const routes = [
   { path: '/m', name: 'mobile-chats', component: () => import('../mobile/views/ChatsView.vue') },
@@ -23,7 +74,12 @@ const routes = [
   { path: '/ide', name: 'ide', component: () => import('../views/IdeView.vue') },
   { path: '/console', name: 'console', component: () => import('../views/Console.vue') },
   { path: '/skills', name: 'skills', component: () => import('../views/Skills.vue') },
-  { path: '/roles', name: 'roles', component: () => import('../views/Roles.vue') },
+  { path: '/roles', name: 'roles', component: Roles },
+  { path: '/teams', name: 'teams', component: Roles },
+  { path: '/roles/new', name: 'role-new', component: RoleEditor },
+  { path: '/roles/:name/edit', name: 'role-edit', component: RoleEditor },
+  { path: '/teams/new', name: 'team-new', component: RoleEditor },
+  { path: '/teams/:name/edit', name: 'team-edit', component: RoleEditor },
   { path: '/knowledge', name: 'knowledge', component: () => import('../views/Knowledge.vue') },
   { path: '/knowledge/base/:baseId', name: 'knowledge-base', component: () => import('../views/Knowledge.vue') },
   { path: '/knowledge/doc/:docId', name: 'knowledge-doc', component: () => import('../views/Knowledge.vue') },
@@ -79,6 +135,10 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes,
   scrollBehavior: () => ({ top: 0 })
+})
+
+router.onError((error) => {
+  if (isChunkLoadError(error)) recoverFromChunkError()
 })
 
 router.beforeEach((to) => {

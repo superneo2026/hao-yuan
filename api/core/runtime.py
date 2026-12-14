@@ -1217,6 +1217,11 @@ class AgentRuntime:
                     provider, model = requested_provider, requested_model or "unknown"
             elif provider == "mock":
                 provider, model = "strict", requested_model or "unknown"
+        # A role may pin a provider:model. Only apply it when the caller did not
+        # explicitly choose a provider/model, and only for configured providers so
+        # a typo can never redirect a run to an unavailable backend.
+        if not strict and not requested_model and requested_provider in ("", "auto"):
+            provider, model = self._agent_model(agent, provider, model)
         level = estimate_complexity(text, any(s.get("s") in ("pending", "doing") for s in _plan_steps(session)))
         if builder_session and level == "simple":
             level = "normal"
@@ -1368,6 +1373,23 @@ class AgentRuntime:
         if kind == "general":
             return self.agents.get("general")
         return self.agents.get(getattr(self.harness, "default_agent", None) or DEFAULT_AGENT)
+
+    def _agent_model(self, agent, provider: str, model: str) -> tuple[str, str]:
+        """Resolve a role-level ``provider:model`` pin, but only for safe values."""
+        raw = str(getattr(agent, "model", "") or "").strip()
+        if not raw:
+            return provider, model
+        for separator in (":", "/"):
+            if separator in raw:
+                provider_name, _, model_name = raw.partition(separator)
+                break
+        else:
+            # A bare model name is metadata only; never risk an unconfigured model.
+            return provider, model
+        conf = PROVIDERS.get(provider_name)
+        if not conf or not getattr(conf, "api_key", ""):
+            return provider, model
+        return provider_name, model_name or effective_default_model(conf)
 
     def _should_lite(self, session: dict[str, Any], level: str, text: str) -> bool:
         if not LITE_MODE:

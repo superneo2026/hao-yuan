@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from pydantic import BaseModel
 
 from configs.configs import DATA_DIR, DEFAULT_AGENT, EXTENSION_URL, PLUGIN_CENTER_APP_KEY, PLUGIN_PACKAGE_MAX_BYTES, prefix
 from configs.models import resolve
+from core.capabilities import registry
 from core.contracts import AgentSpec
 from core.harness import get_harness
 from extensions.common import fail, ok
@@ -143,6 +145,15 @@ def _entry(directory: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         "type": directory.parent.name,
         "team": manifest.get("teamInfo") or None,
         "path": str(directory),
+        "model": manifest.get("model") or "",
+        "skills": manifest.get("skills") or [],
+        "knowledge": manifest.get("knowledge") or [],
+        "tools": manifest.get("tools") or [],
+        "memory": bool(manifest.get("memory")),
+        "temperature": manifest.get("temperature"),
+        "effort": manifest.get("effort") or "",
+        "avatar": manifest.get("avatar") or "",
+        "color": manifest.get("color") or "",
     }
 
 
@@ -180,6 +191,9 @@ def _register(harness, directory: Path) -> None:
     if not NAME_RE.match(name) or name in RESERVED:
         return
     tools = manifest.get("tools")
+    skills = manifest.get("skills")
+    knowledge = manifest.get("knowledge")
+    temperature = manifest.get("temperature")
     harness.agents.register(
         AgentSpec(
             name=name,
@@ -190,6 +204,11 @@ def _register(harness, directory: Path) -> None:
             auto_skills=False,
             kind="general",
             source=f"role:{name}",
+            model=str(manifest.get("model") or ""),
+            skills=[str(item) for item in skills] if isinstance(skills, list) else [],
+            knowledge=[str(item) for item in knowledge] if isinstance(knowledge, list) else [],
+            temperature=float(temperature) if isinstance(temperature, (int, float)) else None,
+            effort=str(manifest.get("effort") or ""),
         )
     )
 
@@ -271,6 +290,76 @@ def _write_package(rtype: str, name: str, manifest: dict[str, Any], instructions
     return directory
 
 
+def _versions_dir(rtype: str, name: str) -> Path:
+    return _type_dir(rtype) / name / ".versions"
+
+
+def _snapshot_version(rtype: str, name: str) -> str:
+    """Copy the current package into .versions/<stamp>-<version> before overwrite."""
+    directory = _type_dir(rtype) / name
+    manifest = _read_manifest(directory) or {}
+    version = str(manifest.get("version") or "1.0.0")
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+    target = _versions_dir(rtype, name) / f"{stamp}-{version}"
+    target.mkdir(parents=True, exist_ok=True)
+    for path in directory.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(directory)
+        if relative.parts and relative.parts[0] == ".versions":
+            continue
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
+    return target.name
+
+
+def _list_versions(rtype: str, name: str) -> list[dict[str, Any]]:
+    base = _versions_dir(rtype, name)
+    if not base.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for directory in sorted(base.iterdir(), reverse=True):
+        if not directory.is_dir():
+            continue
+        manifest = _read_manifest(directory) or {}
+        stamp = directory.name.split("-", 1)[0]
+        items.append(
+            {
+                "id": directory.name,
+                "version": manifest.get("version") or "",
+                "display_name": manifest.get("displayName") or name,
+                "created_at": stamp,
+            }
+        )
+    return items
+
+
+def _restore_version(rtype: str, name: str, version_id: str) -> bool:
+    source = _versions_dir(rtype, name) / version_id
+    if not source.is_dir() or not _read_manifest(source):
+        return False
+    target = _type_dir(rtype) / name
+    for path in target.glob("*"):
+        if path.name == ".versions":
+            continue
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+    for path in source.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source)
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
+    return True
+
+
+PROCESS_STRATEGIES = ("auto", "parallel", "hierarchical", "sequential")
+
+
 class RoleBody(BaseModel):
     type: str = "role"
     name: str = ""
@@ -279,8 +368,26 @@ class RoleBody(BaseModel):
     category: str = "other"
     tags: list[str] = []
     instructions: str = ""
+    # Role-level tuning (also stored for teams that reference this role).
+    model: str = ""
+    skills: list[str] = []
+    knowledge: list[str] = []
+    tools: list[str] = []
+    memory: bool = False
+    temperature: float | None = None
+    effort: str = ""
+    avatar: str = ""
+    color: str = ""
+    # Team-level fields.
     lead: str = ""
     members: list[str] = []
+    duties: dict[str, str] = {}
+    process: str = "auto"
+    team_instructions: str = ""
+    team_skills: list[str] = []
+    team_tools: list[str] = []
+    team_knowledge: list[str] = []
+    success_criteria: list[str] = []
 
 
 class DefaultBody(BaseModel):
@@ -290,23 +397,96 @@ class DefaultBody(BaseModel):
 class CloneBody(BaseModel):
     source: str
     to: str = ""
+    type: str = "role"
 
 
-def _manifest_from(body: RoleBody, name: str, tools: list[str] | None = None) -> dict[str, Any]:
+class RollbackBody(BaseModel):
+    version: str
+
+
+def _manifest_from(
+    body: RoleBody, name: str, tools: list[str] | None = None, version: str = "1.0.0"
+) -> dict[str, Any]:
     manifest: dict[str, Any] = {
         "name": name,
-        "version": "1.0.0",
+        "version": version,
         "displayName": body.display_name or name,
         "description": body.description or "",
         "categoryId": body.category or "other",
         "tags": body.tags or [],
         "author": {"name": "user"},
     }
-    if tools:
-        manifest["tools"] = tools
+    role_tools = body.tools or (tools or [])
+    if role_tools:
+        manifest["tools"] = role_tools
+    for key in ("model", "effort", "avatar", "color"):
+        value = str(getattr(body, key) or "").strip()
+        if value:
+            manifest[key] = value
+    for key in ("skills", "knowledge"):
+        value = getattr(body, key) or []
+        if value:
+            manifest[key] = value
+    if body.memory:
+        manifest["memory"] = True
+    if body.temperature is not None:
+        manifest["temperature"] = body.temperature
     if body.type == "team":
-        manifest["teamInfo"] = {"leadRoleId": body.lead or "", "memberRoleIds": body.members or []}
+        duties = {
+            str(role).strip(): str(duty).strip()
+            for role, duty in (body.duties or {}).items()
+            if str(role).strip() and str(duty).strip()
+        }
+        manifest["teamInfo"] = {
+            "leadRoleId": body.lead or "",
+            "memberRoleIds": body.members or [],
+            "duties": duties,
+            "process": body.process if body.process in PROCESS_STRATEGIES else "auto",
+            "instructions": body.team_instructions or "",
+            "skills": body.team_skills or [],
+            "tools": body.team_tools or [],
+            "knowledge": body.team_knowledge or [],
+            "successCriteria": body.success_criteria or [],
+        }
+        if body.team_tools:
+            manifest["tools"] = body.team_tools
     return manifest
+
+
+def _version_tuple(value: str) -> tuple[int, ...]:
+    parts = re.findall(r"\d+", str(value or ""))
+    return tuple(int(part) for part in parts[:3]) or (1, 0, 0)
+
+
+def _bump_version(value: str) -> str:
+    major, minor, patch = _version_tuple(value)
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def _role_names(harness) -> set[str]:
+    return {str(spec.get("name") or "") for spec in harness.agents.list()}
+
+
+def _team_issues(harness, body: RoleBody) -> list[str]:
+    """Validate a team definition; return human-readable problems."""
+    issues: list[str] = []
+    lead = str(body.lead or "").strip()
+    members = [str(item or "").strip() for item in (body.members or []) if str(item or "").strip()]
+    roster = list(dict.fromkeys([lead, *members])) if lead else list(dict.fromkeys(members))
+    if not lead:
+        issues.append("请为专家团选择一位团长")
+    if len(roster) < 2:
+        issues.append("专家团至少需要 2 位成员")
+    if body.process not in PROCESS_STRATEGIES:
+        issues.append("流程策略不合法（auto/parallel/hierarchical/sequential）")
+    known = _role_names(harness)
+    missing = [name for name in roster if name not in known]
+    if missing:
+        issues.append("以下成员角色不存在：" + "、".join(missing))
+    unknown_duty = [name for name in (body.duties or {}) if name not in roster]
+    if unknown_duty:
+        issues.append("以下职责对应的成员不在名册中：" + "、".join(unknown_duty))
+    return issues
 
 
 @router.get("/roles")
@@ -360,12 +540,29 @@ async def detail(rtype: str, name: str):
             "description": manifest.get("description") or "",
             "category": manifest.get("categoryId") or "other",
             "tags": manifest.get("tags") or [],
-            "instructions": _prompt_of(directory),
+            "instructions": (
+                str((team_info or {}).get("instructions") or "") if rtype == "team" else _prompt_of(directory)
+            ),
             "tools": manifest.get("tools") or [],
             "team": team_info,
+            "model": manifest.get("model") or "",
+            "skills": manifest.get("skills") or [],
+            "knowledge": manifest.get("knowledge") or [],
+            "memory": bool(manifest.get("memory")),
+            "temperature": manifest.get("temperature"),
+            "effort": manifest.get("effort") or "",
+            "avatar": manifest.get("avatar") or "",
+            "color": manifest.get("color") or "",
         }
         if rtype == "team":
             payload["roster"] = _roster_meta(team_info, _role_meta(await get_harness()))
+            payload["issues"] = _team_issues(await get_harness(), RoleBody(
+                type="team",
+                lead=str((team_info or {}).get("leadRoleId") or ""),
+                members=[str(m) for m in ((team_info or {}).get("memberRoleIds") or [])],
+                duties=dict((team_info or {}).get("duties") or {}),
+                process=str((team_info or {}).get("process") or "auto"),
+            ))
         return ok(payload)
     if rtype == "role":
         harness = await get_harness()
@@ -383,6 +580,14 @@ async def detail(rtype: str, name: str):
                         "instructions": spec.get("instructions") or "",
                         "tools": spec.get("tools") or [],
                         "team": None,
+                        "model": spec.get("model") or "",
+                        "skills": spec.get("skills") or [],
+                        "knowledge": spec.get("knowledge") or [],
+                        "memory": bool(spec.get("memory")),
+                        "temperature": spec.get("temperature"),
+                        "effort": spec.get("effort") or "",
+                        "avatar": "",
+                        "color": "",
                     }
                 )
     if rtype == "team":
@@ -406,6 +611,48 @@ async def detail(rtype: str, name: str):
     return fail("资源不存在", 404)
 
 
+def _prompt_for(body: RoleBody, rtype: str) -> str:
+    return body.team_instructions if rtype == "team" else body.instructions
+
+
+def _merged_body(existing: dict[str, Any], body: RoleBody) -> RoleBody:
+    """Backfill fields an older client omitted instead of silently clearing them."""
+    data = body.model_dump()
+    team_info = existing.get("teamInfo") or {}
+    if not data.get("model"):
+        data["model"] = existing.get("model") or ""
+    for key in ("skills", "knowledge"):
+        if not data.get(key):
+            data[key] = existing.get(key) or []
+    for key in ("effort", "avatar", "color"):
+        if not data.get(key):
+            data[key] = existing.get(key) or ""
+    if data.get("temperature") is None:
+        data["temperature"] = existing.get("temperature")
+    if existing.get("memory"):
+        data["memory"] = True
+    if body.type == "team":
+        if not data.get("members"):
+            data["members"] = [str(item) for item in (team_info.get("memberRoleIds") or [])]
+        if not data.get("lead"):
+            data["lead"] = str(team_info.get("leadRoleId") or "")
+        if not data.get("duties"):
+            data["duties"] = dict(team_info.get("duties") or {})
+        if not data.get("process"):
+            data["process"] = str(team_info.get("process") or "auto")
+        if not data.get("team_instructions"):
+            data["team_instructions"] = str(team_info.get("instructions") or "")
+        for field, key in (
+            ("team_skills", "skills"),
+            ("team_tools", "tools"),
+            ("team_knowledge", "knowledge"),
+            ("success_criteria", "successCriteria"),
+        ):
+            if not data.get(field):
+                data[field] = team_info.get(key) or []
+    return RoleBody(**data)
+
+
 @router.post("/roles/create")
 async def create_role(body: RoleBody):
     harness = await get_harness()
@@ -418,10 +665,15 @@ async def create_role(body: RoleBody):
         return fail("该名称与内置角色冲突", 400)
     if (_type_dir(body.type) / name).exists():
         return fail("同名资源已存在", 409)
+    if body.type == "team":
+        issues = _team_issues(harness, body)
+        if issues:
+            return fail("；".join(issues), 400)
     manifest = _manifest_from(body, name)
-    _write_package(body.type, name, manifest, body.instructions or "")
+    _write_package(body.type, name, manifest, _prompt_for(body, body.type))
     if body.type == "role":
         _register(harness, _type_dir("role") / name)
+    registry.invalidate("roles")
     return ok(_entry(_type_dir(body.type) / name, manifest), "已创建")
 
 
@@ -430,39 +682,210 @@ async def update_role(rtype: str, name: str, body: RoleBody):
     if rtype not in ("role", "team") or not NAME_RE.match(name):
         return fail("参数不合法", 400)
     directory = _type_dir(rtype) / name
-    if not directory.is_dir() or not _read_manifest(directory):
+    existing = _read_manifest(directory)
+    if not directory.is_dir() or not existing:
         return fail("仅可编辑自建资源（内置角色只读，请先复制）", 400)
+    body = _merged_body(existing, body)
     body.type = rtype
-    manifest = _manifest_from(body, name, tools=(_read_manifest(directory) or {}).get("tools"))
-    _write_package(rtype, name, manifest, body.instructions or "")
+    harness = await get_harness()
+    if rtype == "team":
+        issues = _team_issues(harness, body)
+        if issues:
+            return fail("；".join(issues), 400)
+    _snapshot_version(rtype, name)
+    version = _bump_version(str(existing.get("version") or "1.0.0"))
+    manifest = _manifest_from(body, name, tools=existing.get("tools"), version=version)
+    _write_package(rtype, name, manifest, _prompt_for(body, rtype))
     if rtype == "role":
-        _register(await get_harness(), directory)
+        _register(harness, directory)
+    registry.invalidate("roles")
     return ok(_entry(directory, manifest), "已保存")
 
 
 @router.post("/roles/clone")
 async def clone_role(body: CloneBody):
     harness = await get_harness()
+    rtype = body.type if body.type in ("role", "team") else "role"
     source = (body.source or "").strip()
     target = (body.to or f"{source}-copy").strip()
-    spec = next((s for s in harness.agents.list() if s.get("name") == source), None)
-    if not spec:
-        return fail("源角色不存在", 404)
-    if not NAME_RE.match(target) or target in RESERVED or (_type_dir("role") / target).exists():
+    if not NAME_RE.match(target) or (_type_dir(rtype) / target).exists():
         return fail("目标名称不可用", 409)
-    manifest = {
-        "name": target,
-        "version": "1.0.0",
-        "displayName": (body.to and target) or f"{spec.get('title') or source} 副本",
-        "description": spec.get("description") or "",
-        "categoryId": "other",
-        "tags": [],
-        "author": {"name": "user"},
-        "tools": spec.get("tools") or list(DEFAULT_TOOLS),
+    if rtype == "role":
+        spec = next((s for s in harness.agents.list() if s.get("name") == source), None)
+        if not spec:
+            return fail("源角色不存在", 404)
+        if target in RESERVED:
+            return fail("目标名称不可用", 409)
+        manifest = {
+            "name": target,
+            "version": "1.0.0",
+            "displayName": (body.to and target) or f"{spec.get('title') or source} 副本",
+            "description": spec.get("description") or "",
+            "categoryId": "other",
+            "tags": [],
+            "author": {"name": "user"},
+            "tools": spec.get("tools") or list(DEFAULT_TOOLS),
+            "model": spec.get("model") or "",
+            "skills": spec.get("skills") or [],
+            "knowledge": spec.get("knowledge") or [],
+            "effort": spec.get("effort") or "",
+        }
+        if spec.get("temperature") is not None:
+            manifest["temperature"] = spec.get("temperature")
+        _write_package("role", target, manifest, spec.get("instructions") or "")
+        _register(harness, _type_dir("role") / target)
+    else:
+        manifest = _read_manifest(_type_dir("team") / source)
+        if not manifest:
+            manifest = next((team for team in _system_teams() if team["name"] == source), None)
+        if not manifest:
+            return fail("源专家团不存在", 404)
+        clone = json.loads(json.dumps(manifest))
+        # Builtin system teams expose ``team``; installed manifests store ``teamInfo``.
+        if "team" in clone and "teamInfo" not in clone:
+            clone["teamInfo"] = clone.pop("team")
+        for key in ("type", "builtin", "path"):
+            clone.pop(key, None)
+        clone["name"] = target
+        clone["version"] = "1.0.0"
+        clone["displayName"] = (body.to and target) or f"{manifest.get('displayName') or source} 副本"
+        clone["author"] = {"name": "user"}
+        _write_package("team", target, clone, str((clone.get("teamInfo") or {}).get("instructions") or ""))
+    registry.invalidate("roles")
+    return ok(_entry(_type_dir(rtype) / target, _read_manifest(_type_dir(rtype) / target) or {}), "已复制")
+
+
+@router.get("/roles/{rtype}/{name}/references")
+async def role_references(rtype: str, name: str):
+    if rtype != "role" or not NAME_RE.match(name):
+        return fail("参数不合法", 400)
+    refs: list[dict[str, Any]] = []
+    for team in _system_teams() + _installed("team"):
+        info = team.get("team") or {}
+        lead = str(info.get("leadRoleId") or "")
+        members = [str(item) for item in (info.get("memberRoleIds") or [])]
+        if name == lead or name in members:
+            refs.append(
+                {
+                    "name": team["name"],
+                    "display_name": team.get("display_name") or team["name"],
+                    "kind": "lead" if name == lead else "member",
+                }
+            )
+    return ok({"role": name, "teams": refs})
+
+
+@router.get("/roles/{rtype}/{name}/versions")
+async def role_versions(rtype: str, name: str):
+    if rtype not in ("role", "team") or not NAME_RE.match(name):
+        return fail("参数不合法", 400)
+    return ok({"name": name, "type": rtype, "versions": _list_versions(rtype, name)})
+
+
+@router.post("/roles/{rtype}/{name}/rollback")
+async def role_rollback(rtype: str, name: str, body: RollbackBody):
+    if rtype not in ("role", "team") or not NAME_RE.match(name):
+        return fail("参数不合法", 400)
+    if not (_type_dir(rtype) / name).is_dir():
+        return fail("资源不存在", 404)
+    if not _restore_version(rtype, name, (body.version or "").strip()):
+        return fail("版本不存在", 404)
+    harness = await get_harness()
+    if rtype == "role":
+        _register(harness, _type_dir("role") / name)
+    registry.invalidate("roles")
+    manifest = _read_manifest(_type_dir(rtype) / name) or {}
+    return ok(_entry(_type_dir(rtype) / name, manifest), "已回滚")
+
+
+@router.post("/roles/{rtype}/{name}/try")
+async def role_try(rtype: str, name: str):
+    """Static dry-run: resolve a role/team and report what would run, no side effects."""
+    if rtype not in ("role", "team") or not NAME_RE.match(name):
+        return fail("参数不合法", 400)
+    harness = await get_harness()
+    meta = _role_meta(harness)
+    directory = _type_dir(rtype) / name
+    manifest = _read_manifest(directory)
+    if manifest:
+        if rtype == "role":
+            tools = manifest.get("tools") or list(DEFAULT_TOOLS)
+            return ok(
+                {
+                    "kind": "role",
+                    "name": name,
+                    "display_name": manifest.get("displayName") or name,
+                    "model": manifest.get("model") or "",
+                    "tools": [str(tool) for tool in tools],
+                    "skills": manifest.get("skills") or [],
+                    "knowledge": manifest.get("knowledge") or [],
+                    "prompt_chars": len(_prompt_of(directory)),
+                    "issues": [],
+                    "summary": f"单角色执行 · {len(tools)} 个工具",
+                }
+            )
+        team_info = manifest.get("teamInfo") or {}
+        return ok(_team_preview(name, manifest.get("displayName") or name, team_info, meta, harness))
+    if rtype == "role":
+        spec = next((s for s in harness.agents.list() if s.get("name") == name), None)
+        if not spec:
+            return fail("资源不存在", 404)
+        tools = spec.get("tools") or []
+        return ok(
+            {
+                "kind": "role",
+                "name": name,
+                "display_name": spec.get("title") or name,
+                "model": spec.get("model") or "",
+                "tools": [str(tool) for tool in tools],
+                "skills": spec.get("skills") or [],
+                "knowledge": spec.get("knowledge") or [],
+                "prompt_chars": len(spec.get("instructions") or ""),
+                "issues": [],
+                "summary": f"单角色执行 · {len(tools)} 个工具（内置）",
+            }
+        )
+    team = next((item for item in _system_teams() if item["name"] == name), None)
+    if not team:
+        return fail("资源不存在", 404)
+    return ok(_team_preview(name, team.get("display_name") or name, team.get("team") or {}, meta, harness))
+
+
+def _team_preview(
+    name: str, display_name: str, team_info: dict[str, Any], meta: dict[str, dict[str, Any]], harness
+) -> dict[str, Any]:
+    lead = str(team_info.get("leadRoleId") or "")
+    members = [str(m) for m in (team_info.get("memberRoleIds") or [])]
+    duties = team_info.get("duties") or {}
+    roster = _roster_meta(team_info, meta)
+    issues = _team_issues(
+        harness,
+        RoleBody(
+            type="team",
+            lead=lead,
+            members=members,
+            duties=dict(duties),
+            process=str(team_info.get("process") or "auto"),
+        ),
+    )
+    process = str(team_info.get("process") or "auto")
+    return {
+        "kind": "team",
+        "name": name,
+        "display_name": display_name,
+        "lead": roster.get("lead"),
+        "members": [
+            {**member, "duty": duties.get(member.get("name"), "")}
+            for member in roster.get("members", [])
+        ],
+        "process": process,
+        "success_criteria": team_info.get("successCriteria") or [],
+        "skills": team_info.get("skills") or [],
+        "tools": team_info.get("tools") or [],
+        "knowledge": team_info.get("knowledge") or [],
+        "issues": issues,
+        "summary": f"专家团 · {process} · {len(roster.get('members', []))} 位成员",
     }
-    _write_package("role", target, manifest, spec.get("instructions") or "")
-    _register(harness, _type_dir("role") / target)
-    return ok(_entry(_type_dir("role") / target, manifest), "已复制为我的角色")
 
 
 @router.post("/roles/default")
@@ -654,6 +1077,7 @@ async def install(body: InstallBody):
         return fail(str(exc), 400)
     if body.type == "role":
         _register(await get_harness(), _type_dir("role") / name)
+    registry.invalidate("roles")
     return ok({"name": name, "type": body.type, "manifest": manifest}, "安装成功")
 
 
@@ -689,12 +1113,27 @@ def _extract(rtype: str, name: str, data: bytes) -> dict[str, Any]:
 
 
 @router.delete("/roles/{rtype}/{name}")
-async def uninstall(rtype: str, name: str):
+async def uninstall(rtype: str, name: str, force: bool = False):
     if rtype not in ("role", "team") or not NAME_RE.match(name):
         return fail("参数不合法", 400)
     target = _type_dir(rtype) / name
     if not target.is_dir():
         return fail("未安装", 404)
+    if rtype == "role" and not force:
+        references = [
+            {"name": team["name"], "display_name": team.get("display_name") or team["name"]}
+            for team in _system_teams() + _installed("team")
+            if name in [
+                str((team.get("team") or {}).get("leadRoleId") or ""),
+                *[str(item) for item in ((team.get("team") or {}).get("memberRoleIds") or [])],
+            ]
+        ]
+        if references:
+            return fail(
+                "该角色仍被专家团引用，请先调整这些专家团，或带 force=true 强制删除",
+                409,
+                {"references": references},
+            )
     shutil.rmtree(target, ignore_errors=True)
     if rtype == "role":
         harness = await get_harness()
@@ -706,6 +1145,7 @@ async def uninstall(rtype: str, name: str):
     if rtype == "team" and (await _default_team(harness)) == name:
         await harness.storage.set_setting("default_team", "")
         await harness.storage.set_setting("default_executor", "")
+    registry.invalidate("roles")
     return ok({"name": name, "type": rtype}, "已卸载")
 
 

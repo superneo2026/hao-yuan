@@ -114,7 +114,7 @@ const navItems = computed(() => {
 })
 
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
-const capabilityGroupActive = computed(() => ['ide', 'skills', 'roles', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/'))
+const capabilityGroupActive = computed(() => ['ide', 'skills', 'roles', 'teams', 'role-new', 'role-edit', 'team-new', 'team-edit', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/') || route.path.startsWith('/roles') || route.path.startsWith('/teams'))
 const opsGroupActive = computed(() => ['console', 'data', 'usage'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus)
 const knowledgeFocus = computed(() => ['knowledge-base', 'knowledge-doc'].includes(route.name))

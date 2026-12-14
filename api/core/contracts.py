@@ -48,6 +48,12 @@ class AgentSpec(BaseModel):
     auto_skills: bool = True
     kind: str = "dev"
     source: str = "core"
+    # Optional role-level tuning; ignored by runtimes that do not consume them yet.
+    model: str = ""
+    skills: list[str] = Field(default_factory=list)
+    knowledge: list[str] = Field(default_factory=list)
+    temperature: float | None = None
+    effort: str = ""
 
 
 class Message(BaseModel):
@@ -75,6 +81,92 @@ class PolicyDecision(BaseModel):
     requires_approval: bool = False
     reason: str = ""
     risk: RiskLevel = "low"
+
+
+class SkillRef(BaseModel):
+    name: str
+    version: str = ""
+
+
+class Budget(BaseModel):
+    tokens: int = 0
+    seconds: int = 0
+    max_agents: int = 4
+
+
+class RoleSpec(BaseModel):
+    """A capability atom: who can do what."""
+
+    name: str
+    title: str = ""
+    description: str = ""
+    instructions: str = ""
+    model: str = ""
+    tools: list[str] = Field(default_factory=list)
+    skills: list[SkillRef] = Field(default_factory=list)
+    knowledge: list[str] = Field(default_factory=list)
+    memory: bool = False
+    temperature: float | None = None
+    effort: str = ""
+    avatar: str = ""
+    color: str = ""
+    kind: str = "general"
+    version: str = "1.0.0"
+    source: str = ""
+
+
+class TeamMember(BaseModel):
+    role: str
+    duty: str = ""
+    order: int = 0
+    optional: bool = False
+
+
+class TeamSpec(BaseModel):
+    """A collaboration contract: how atoms combine."""
+
+    name: str
+    title: str = ""
+    description: str = ""
+    lead: str = ""
+    members: list[TeamMember] = Field(default_factory=list)
+    process: Literal["auto", "parallel", "hierarchical", "sequential"] = "auto"
+    instructions: str = ""
+    skills: list[SkillRef] = Field(default_factory=list)
+    tools: list[str] = Field(default_factory=list)
+    knowledge: list[str] = Field(default_factory=list)
+    success_criteria: list[str] = Field(default_factory=list)
+    budget: Budget | None = None
+    version: str = "1.0.0"
+    source: str = ""
+
+
+class DispatchPlan(BaseModel):
+    mode: Literal["single", "team", "adhoc"] = "single"
+    role: str = ""
+    team: str = ""
+    display_name: str = ""
+    draft: TeamSpec | None = None
+    tasks: list[dict[str, Any]] = Field(default_factory=list)
+    budget: Budget = Field(default_factory=Budget)
+    approval: str = "ask"
+    rationale: str = ""
+
+
+class Suggestion(BaseModel):
+    target: Literal["role", "team"] = "role"
+    name: str = ""
+    change: dict[str, Any] = Field(default_factory=dict)
+    reason: str = ""
+
+
+class ReviewReport(BaseModel):
+    session_id: str = ""
+    title: str = ""
+    outcome: str = ""
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    issues: list[str] = Field(default_factory=list)
+    suggestions: list[Suggestion] = Field(default_factory=list)
 
 
 @dataclass

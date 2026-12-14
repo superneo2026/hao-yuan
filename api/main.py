@@ -26,7 +26,7 @@ from core import updater
 from core.harness import harness_instance, init_harness
 from core.plugin_middleware import PluginMiddlewareDispatcher
 from core.telemetry import telemetry
-from extensions import approvals, builders, connectors, data, fs, knowledge, marketplace, plugins, roles, sessions, settings, skills, snapshots, supervisor, system, update, usage
+from extensions import approvals, builders, capabilities, connectors, data, fs, knowledge, marketplace, plugins, roles, sessions, settings, skills, snapshots, supervisor, system, update, usage
 from extensions.terminal import terminal_endpoint, terminal_manager, router as terminal_router
 from extensions.ws import ws_endpoint
 
@@ -90,7 +90,7 @@ else:
         allow_headers=["*"],
     )
 
-for module in (system, sessions, skills, settings, fs, usage, plugins, marketplace, connectors, builders, approvals, supervisor, snapshots, update, roles, knowledge, data):
+for module in (system, sessions, skills, settings, fs, usage, plugins, marketplace, connectors, builders, approvals, supervisor, snapshots, update, roles, knowledge, data, capabilities):
     app.include_router(module.router)
 
 app.include_router(terminal_router)

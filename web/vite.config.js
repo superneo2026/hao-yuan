@@ -83,9 +83,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
-    // Clean stale hashed chunks on every build. Content hashes are deterministic
-    // and the service worker is re-stamped with a build id each build, so open
-    // tabs auto-reload onto the new build instead of hitting removed chunks.
-    emptyOutDir: true
+    // Keep previous hashed chunks so tabs that are still open on an older build
+    // keep working after a deploy. The service worker is re-stamped with a new
+    // build id each build, so new loads pick up the new index and assets.
+    emptyOutDir: false
   }
 })

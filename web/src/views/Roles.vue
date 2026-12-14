@@ -1,11 +1,18 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { toast } from '../stores/app'
 import { t } from '../i18n'
 import Icon from '../components/Icon.vue'
 
-const tab = ref('roles')
+const route = useRoute()
+const router = useRouter()
+const tab = computed(() => (route.path.startsWith('/teams') ? 'teams' : 'roles'))
+
+function goTab(kind) {
+  router.push(kind === 'teams' ? '/teams' : '/roles')
+}
 const data = ref({ center_url: '', default: '', builtin: [], installed: { roles: [], teams: [] }, market: { roles: [], teams: [] } })
 const busy = ref('')
 const loading = ref(false)
@@ -100,7 +107,15 @@ const roleQuery = ref('')
 const confirmOpen = ref(false)
 const pendingDelete = ref(null)
 const pendingName = computed(() => (pendingDelete.value ? pendingDelete.value.display_name || pendingDelete.value.name : ''))
-const form = reactive({ name: '', display_name: '', description: '', category: 'other', tags: '', instructions: '', lead: '', members: [] })
+const PROCESS_OPTIONS = ['auto', 'parallel', 'hierarchical', 'sequential']
+const form = reactive({
+  name: '', display_name: '', description: '', category: 'other', tags: '', instructions: '',
+  lead: '', members: [], model: '', skills: '', knowledge: '', tools: '', memory: false,
+  effort: '', temperature: '', process: 'auto', team_instructions: '', success_criteria: '', duties: {}
+})
+const tryOpen = ref(false)
+const tryData = ref(null)
+const tryLoading = ref(false)
 
 const filteredRoles = computed(() => {
   const q = roleQuery.value.trim().toLowerCase()
@@ -122,6 +137,18 @@ function toggleMember(name) {
   const index = form.members.indexOf(name)
   if (index >= 0) form.members.splice(index, 1)
   else form.members.push(name)
+}
+function listToCsv(value) {
+  return Array.isArray(value) ? value.join(', ') : (value || '')
+}
+function csvToList(value) {
+  return String(value || '').split(',').map((s) => s.trim()).filter(Boolean)
+}
+function dutyOf(name) {
+  return form.duties[name] || ''
+}
+function setDuty(name, value) {
+  form.duties = { ...form.duties, [name]: value }
 }
 
 function slugify(text) {
@@ -257,16 +284,30 @@ async function clearSelectedTeams() {
   }
 }
 
-async function clone(item) {
+async function clone(item, rtype = 'role') {
   busy.value = item.name
   try {
-    await api.cloneRole(item.name)
-    toast(t('roles.cloneOk', {}, '已复制为我的角色'), 'good')
+    await api.cloneRole(item.name, '', rtype)
+    toast(t('roles.cloneOk', {}, '已复制'), 'good')
     await load()
   } catch (error) {
     toast(error.message, 'bad', 6000)
   } finally {
     busy.value = ''
+  }
+}
+
+async function openTry(item, rtype) {
+  tryOpen.value = true
+  tryLoading.value = true
+  tryData.value = null
+  try {
+    tryData.value = await api.roleTry(rtype, item.name)
+  } catch (error) {
+    toast(error.message, 'bad', 6000)
+    tryOpen.value = false
+  } finally {
+    tryLoading.value = false
   }
 }
 
@@ -287,6 +328,9 @@ const detailMembers = computed(() => {
 })
 const detailTags = computed(() => (Array.isArray(detail.value?.tags) ? detail.value.tags : []))
 const detailTools = computed(() => (Array.isArray(detail.value?.tools) ? detail.value.tools : []))
+function detailDuty(name) {
+  return (detail.value?.team?.duties || {})[name] || ''
+}
 
 async function openDetail(item, rtype, source) {
   detailType.value = rtype
@@ -303,64 +347,55 @@ async function openDetail(item, rtype, source) {
 
 function useAsTemplate(item) {
   detailOpen.value = false
-  resetForm()
-  formMode.value = 'create'
-  editing.value = ''
-  tab.value = 'teams'
-  form.display_name = item.display_name || item.name
-  form.description = item.description || ''
-  form.category = item.category || '02-Engineering'
-  form.lead = item.team?.leadRoleId || ''
-  form.members = [...(item.team?.memberRoleIds || [])]
-  form.name = suggestName(form.display_name)
-  nameTouched.value = false
-  formOpen.value = true
+  router.push(`/teams/new?template=${encodeURIComponent(item.name)}`)
 }
 
 function resetForm() {
   autoToken.value = newToken()
-  Object.assign(form, { name: '', display_name: '', description: '', category: 'other', tags: '', instructions: '', lead: '', members: [] })
+  Object.assign(form, {
+    name: '', display_name: '', description: '', category: 'other', tags: '', instructions: '',
+    lead: '', members: [], model: '', skills: '', knowledge: '', tools: '', memory: false,
+    effort: '', temperature: '', process: 'auto', team_instructions: '', success_criteria: '', duties: {}
+  })
   roleQuery.value = ''
   nameTouched.value = false
 }
 function openCreate() {
-  resetForm()
-  formMode.value = 'create'
-  editing.value = ''
-  formOpen.value = true
+  router.push(isRoles.value ? '/roles/new' : '/teams/new')
 }
-async function openEdit(item) {
-  try {
-    const d = await api.roleDetail(type.value, item.name)
-    resetForm()
-    formMode.value = 'edit'
-    editing.value = item.name
-    form.name = d.name
-    form.display_name = d.display_name || ''
-    form.description = d.description || ''
-    form.category = d.category || 'other'
-    form.tags = Array.isArray(d.tags) ? d.tags.join(', ') : ''
-    form.instructions = d.instructions || ''
-    if (d.team) {
-      form.lead = d.team.leadRoleId || d.team.leadAgent || ''
-      form.members = [...(d.team.memberRoleIds || d.team.memberAgents || [])]
-    }
-    formOpen.value = true
-  } catch (error) {
-    toast(error.message, 'bad', 6000)
-  }
+function openEdit(item) {
+  const kind = isRoles.value ? 'roles' : 'teams'
+  router.push(`/${kind}/${encodeURIComponent(item.name)}/edit`)
 }
 function bodyFromForm() {
   const members = isRoles.value ? [] : [...new Set([form.lead, ...form.members].map((s) => String(s || '').trim()).filter(Boolean))]
+  const duties = {}
+  if (!isRoles.value) {
+    for (const [name, duty] of Object.entries(form.duties || {})) {
+      if (members.includes(name) && String(duty || '').trim()) duties[name] = String(duty).trim()
+    }
+  }
+  const temperature = form.temperature === '' || form.temperature === null ? null : Number(form.temperature)
   const body = {
     type: type.value,
     display_name: form.display_name.trim(),
     description: form.description.trim(),
     category: (form.category || '').trim() || 'other',
     tags: form.tags.split(',').map((s) => s.trim()).filter(Boolean),
-    instructions: form.instructions,
+    instructions: isRoles.value ? form.instructions : '',
+    model: form.model.trim(),
+    skills: csvToList(form.skills),
+    knowledge: csvToList(form.knowledge),
+    tools: isRoles.value ? csvToList(form.tools) : [],
+    memory: !!form.memory,
+    effort: form.effort,
+    temperature: Number.isFinite(temperature) ? temperature : null,
     lead: form.lead.trim(),
-    members
+    members,
+    process: isRoles.value ? 'auto' : (form.process || 'auto'),
+    team_instructions: isRoles.value ? '' : form.team_instructions,
+    success_criteria: isRoles.value ? [] : csvToList(form.success_criteria),
+    duties
   }
   if (formMode.value === 'create') body.name = form.name.trim()
   return body
@@ -440,8 +475,8 @@ onMounted(load)
 
     <!-- Tabs -->
     <div class="segmented" role="tablist">
-      <button :class="{ active: tab === 'roles' }" @click="tab = 'roles'"><Icon name="user" :size="15" /> {{ t('roles.tabRoles', {}, '角色') }}</button>
-      <button :class="{ active: tab === 'teams' }" @click="tab = 'teams'"><Icon name="layers" :size="15" /> {{ t('roles.tabTeams', {}, '专家团') }}</button>
+      <button :class="{ active: tab === 'roles' }" @click="goTab('roles')"><Icon name="user" :size="15" /> {{ t('roles.tabRoles', {}, '角色') }}</button>
+      <button :class="{ active: tab === 'teams' }" @click="goTab('teams')"><Icon name="layers" :size="15" /> {{ t('roles.tabTeams', {}, '专家团') }}</button>
     </div>
 
     <!-- 系统内置 -->
@@ -556,6 +591,7 @@ onMounted(load)
                 <Icon :name="isTeamSelected(item.name) ? 'check' : 'plus'" :size="13" />
                 {{ isTeamSelected(item.name) ? t('roles.selectedTag', {}, '已选') : t('roles.selectTeam', {}, '选用') }}
               </button>
+              <button v-if="!isRoles" class="btn sm ghost" :disabled="busy === item.name" @click="clone(item, 'team')"><Icon name="copy" :size="13" /> {{ t('roles.clone', {}, '复制') }}</button>
               <button class="btn sm ghost" @click="openEdit(item)"><Icon name="edit" :size="13" /> {{ t('roles.edit', {}, '编辑') }}</button>
               <button class="btn sm ghost" :disabled="busy === item.name" @click="publish(item)"><Icon name="upload" :size="13" /> {{ t('roles.publish', {}, '发布') }}</button>
               <button class="btn sm danger" :disabled="busy === item.name" @click="askDelete(item)"><Icon name="trash" :size="13" /> {{ t('roles.delete', {}, '删除') }}</button>
@@ -647,6 +683,7 @@ onMounted(load)
               <div class="member-copy">
                 <div class="name-row"><b>{{ roleTitle(detailLead) }}</b><span class="tag tag-default mini-tag">{{ t('roles.leadBadge', {}, '团长') }}</span></div>
                 <span class="member-desc">{{ roleDesc(detailLead) || detailLead.name }}</span>
+                <span v-if="detailDuty(detailLead.name)" class="member-desc">{{ t('roles.duty', {}, '职责') }}：{{ detailDuty(detailLead.name) }}</span>
               </div>
             </div>
             <div v-else class="member-card muted">—</div>
@@ -658,15 +695,34 @@ onMounted(load)
                 <div class="member-copy">
                   <div class="name-row"><b>{{ roleTitle(role) }}</b><span v-if="detailLead && role.name === detailLead.name" class="tag mini-tag">{{ t('roles.leadBadge', {}, '团长') }}</span></div>
                   <span class="member-desc">{{ roleDesc(role) || role.name }}</span>
+                  <span v-if="detailDuty(role.name)" class="member-desc">{{ t('roles.duty', {}, '职责') }}：{{ detailDuty(role.name) }}</span>
                 </div>
               </div>
             </div>
             <p v-else class="detail-empty">{{ t('roles.noMembers', {}, '暂未配置成员') }}</p>
+
+            <div class="detail-section-title"><Icon name="layers" :size="13" /> {{ t('roles.process', {}, '流程策略') }}</div>
+            <div class="detail-tags">
+              <span class="tag mono-tag">{{ detail.team?.process || 'auto' }}</span>
+              <span v-for="criterion in (detail.team?.successCriteria || [])" :key="criterion" class="tag">{{ criterion }}</span>
+            </div>
+            <template v-if="detail.instructions">
+              <div class="detail-section-title"><Icon name="document" :size="13" /> {{ t('roles.teamPrompt', {}, '团队宪章') }}</div>
+              <pre class="prompt-view">{{ detail.instructions }}</pre>
+            </template>
+            <div v-if="detail.issues?.length" class="detail-section-title"><Icon name="alert" :size="13" /> {{ t('roles.issues', {}, '待检查') }}</div>
+            <p v-for="issue in (detail.issues || [])" :key="issue" class="detail-empty">{{ issue }}</p>
           </template>
 
           <template v-else>
             <div class="detail-section-title"><Icon name="document" :size="13" /> {{ t('roles.prompt', {}, '提示词 / 人设') }}</div>
             <pre class="prompt-view">{{ detail.instructions || t('roles.noPrompt', {}, '（无）') }}</pre>
+            <div v-if="detail.model || detail.effort || detail.memory || (detail.temperature !== null && detail.temperature !== undefined)" class="detail-tags">
+              <span v-if="detail.model" class="tag mono-tag">model: {{ detail.model }}</span>
+              <span v-if="detail.effort" class="tag">effort: {{ detail.effort }}</span>
+              <span v-if="detail.memory" class="tag">{{ t('roles.memoryTag', {}, '记忆') }}</span>
+              <span v-if="detail.temperature !== null && detail.temperature !== undefined" class="tag">temp: {{ detail.temperature }}</span>
+            </div>
             <template v-if="detailTools.length">
               <div class="detail-section-title"><Icon name="grid" :size="13" /> {{ t('roles.tools', {}, '可用工具') }} · {{ detailTools.length }}</div>
               <div class="tool-tags">
@@ -677,6 +733,7 @@ onMounted(load)
         </div>
         <div class="modal-foot detail-foot">
           <button class="btn ghost" @click="detailOpen = false">{{ t('roles.close', {}, '关闭') }}</button>
+          <button class="btn" @click="openTry(detail, detailType)"><Icon name="play" :size="14" /> {{ t('roles.try', {}, '试跑') }}</button>
           <template v-if="detailType === 'team'">
             <button class="btn" :class="{ primary: isTeamSelected(detail.name) }" @click="toggleTeam(detail.name)">
               <Icon :name="isTeamSelected(detail.name) ? 'check' : 'plus'" :size="14" />
@@ -694,155 +751,48 @@ onMounted(load)
       </div>
     </div>
 
-    <!-- 新建 / 编辑 -->
-    <div v-if="formOpen" class="overlay" @click.self="formOpen = false">
-      <div class="modal form-modal" :class="{ wide: !isRoles }">
+    <!-- 试跑预览 -->
+    <div v-if="tryOpen" class="overlay" @click.self="tryOpen = false">
+      <div class="modal sm">
         <div class="modal-head">
-          <h3>
-            <span class="warn-dot detail-dot"><Icon :name="isRoles ? 'user' : 'layers'" :size="15" /></span>
-            {{ formMode === 'create' ? t('roles.create', {}, '新建') : t('roles.edit', {}, '编辑') }}{{ isRoles ? t('roles.tabRoles', {}, '角色') : t('roles.tabTeams', {}, '专家团') }}
-          </h3>
-          <button class="icon-x" @click="formOpen = false"><Icon name="close" :size="16" /></button>
+          <h3><span class="warn-dot detail-dot"><Icon name="play" :size="15" /></span>{{ t('roles.tryTitle', {}, '试跑预览') }}</h3>
+          <button class="icon-x" @click="tryOpen = false"><Icon name="close" :size="16" /></button>
         </div>
-        <div class="modal-body form-body">
-          <!-- 模板 -->
-          <div v-if="!isRoles && formMode === 'create' && builtinTeams.length" class="template-row">
-            <span class="template-label"><Icon name="sparkles" :size="13" /> {{ t('roles.startFrom', {}, '从模板开始') }}</span>
-            <button type="button" class="template-chip" @click="resetForm">
-              <span class="template-ico"><Icon name="plus" :size="13" /></span>
-              {{ t('roles.blank', {}, '空白') }}
-            </button>
-            <button v-for="tpl in builtinTeams" :key="tpl.name" type="button" class="template-chip" @click="useAsTemplate(tpl)">
-              <span class="avatar xs" :style="avatarStyle(tpl.name)">{{ initial(tpl.display_name) }}</span>
-              {{ tpl.display_name }}
-            </button>
-          </div>
-
-          <div class="form-grid" :class="{ single: isRoles }">
-            <div class="form-main">
-              <div v-if="formMode === 'create'" class="two">
-                <label class="field">
-                  <span>{{ t('roles.fDisplay', {}, '显示名') }}</span>
-                  <input v-model="form.display_name" :placeholder="isRoles ? '后端评审官' : '产品交付专家团'" />
-                </label>
-                <label class="field">
-                  <span>{{ t('roles.fName', {}, '标识（字母/数字/-/_，创建后不可改）') }}</span>
-                  <input v-model="form.name" placeholder="e.g. backend-reviewer" @input="nameTouched = true" />
-                </label>
-              </div>
-              <label v-else class="field">
-                <span>{{ t('roles.fDisplay', {}, '显示名') }}</span>
-                <input v-model="form.display_name" />
-              </label>
-
-              <label class="field">
-                <span>{{ t('roles.fDesc', {}, '描述') }}</span>
-                <textarea v-model="form.description" rows="2" :placeholder="isRoles ? '这个角色擅长什么、适合处理什么任务' : '这个团队负责什么目标、如何协作'" />
-              </label>
-
-              <div class="two">
-                <label class="field">
-                  <span>{{ t('roles.fCategory', {}, '分类') }}</span>
-                  <input v-model="form.category" list="role-categories" placeholder="02-Engineering" />
-                  <datalist id="role-categories">
-                    <option v-for="c in CATEGORIES" :key="c" :value="c">{{ categoryLabel(c) }}</option>
-                  </datalist>
-                </label>
-                <label class="field">
-                  <span>{{ t('roles.fTags', {}, '标签（逗号分隔）') }}</span>
-                  <input v-model="form.tags" placeholder="code, review" />
-                </label>
-              </div>
-
-              <template v-if="isRoles">
-                <label class="field">
-                  <span>{{ t('roles.fPrompt', {}, '提示词 / 人设') }}</span>
-                  <textarea v-model="form.instructions" rows="8" placeholder="你是……，工作流程是……" />
-                </label>
-              </template>
-
-              <template v-else>
-                <div class="field">
-                  <div class="field-head">
-                    <span>{{ t('roles.roster', {}, '团队成员') }}</span>
-                    <span class="field-hint">{{ t('roles.rosterHint', {}, '点星标设为团长，勾选加入成员') }}</span>
-                  </div>
-                  <div class="picker-search">
-                    <Icon name="search" :size="14" />
-                    <input v-model="roleQuery" :placeholder="t('roles.searchRole', {}, '搜索角色…')" />
-                    <span class="picker-count">{{ rosterCount }} / {{ roleOptions.length }}</span>
-                  </div>
-                  <div class="picker-list">
-                    <div
-                      v-for="role in filteredRoles"
-                      :key="role.name"
-                      class="picker-row"
-                      :class="{ lead: form.lead === role.name, member: isMember(role.name) }"
-                    >
-                      <span class="avatar sm" :style="avatarStyle(role.name)">{{ initial(roleTitle(role)) }}</span>
-                      <div class="picker-copy">
-                        <div class="picker-title">
-                          <b>{{ roleTitle(role) }}</b>
-                          <span v-if="role.builtin" class="tag tag-builtin mini-tag">{{ t('roles.builtinTag', {}, '内置') }}</span>
-                          <span v-if="form.lead === role.name" class="tag tag-default mini-tag">{{ t('roles.leadBadge', {}, '团长') }}</span>
-                        </div>
-                        <span class="picker-desc clamp1">{{ roleDesc(role) || role.name }}</span>
-                      </div>
-                      <button type="button" class="pick-btn lead-btn" :class="{ on: form.lead === role.name }" :title="t('roles.setLead', {}, '设为团长')" @click="setLead(role.name)">
-                        <Icon name="star" :size="15" />
-                      </button>
-                      <button type="button" class="pick-btn check-btn" :class="{ on: isMember(role.name) }" :title="t('roles.toggleMember', {}, '加入 / 移出成员')" @click="toggleMember(role.name)">
-                        <Icon :name="isMember(role.name) ? 'check' : 'plus'" :size="14" />
-                      </button>
-                    </div>
-                    <div v-if="!filteredRoles.length" class="picker-empty">{{ t('roles.noRoleMatch', {}, '没有匹配的角色') }}</div>
-                  </div>
-                </div>
-              </template>
+        <div class="modal-body detail-body">
+          <p v-if="tryLoading" class="detail-empty">{{ t('roles.trying', {}, '正在解析…') }}</p>
+          <template v-else-if="tryData">
+            <p class="detail-desc">{{ tryData.display_name }} · {{ tryData.summary }}</p>
+            <div class="detail-tags">
+              <span v-if="tryData.model" class="tag mono-tag">model: {{ tryData.model }}</span>
+              <span v-if="tryData.process" class="tag">process: {{ tryData.process }}</span>
+              <span v-if="tryData.prompt_chars" class="tag">{{ tryData.prompt_chars }} {{ t('roles.chars', {}, '字') }}</span>
             </div>
-
-            <aside v-if="!isRoles" class="form-side">
-              <div class="side-label">{{ t('roles.preview', {}, '实时预览') }}</div>
-              <div class="preview-card">
-                <div class="card-head">
-                  <span class="avatar" :style="avatarStyle(form.name || form.display_name)">{{ initial(form.display_name || '?') }}</span>
-                  <div class="card-id">
-                    <div class="name-row"><b>{{ form.display_name || t('roles.untitled', {}, '未命名专家团') }}</b></div>
-                    <span class="id">{{ form.name || 'team-name' }}</span>
+            <template v-if="tryData.members?.length">
+              <div class="detail-section-title">{{ t('roles.members', {}, '成员') }}</div>
+              <div class="member-list">
+                <div v-for="m in tryData.members" :key="m.name" class="member-card">
+                  <span class="avatar sm" :style="avatarStyle(m.name)">{{ initial(m.title || m.name) }}</span>
+                  <div class="member-copy">
+                    <div class="name-row"><b>{{ m.title || m.name }}</b></div>
+                    <span v-if="m.duty" class="member-desc">{{ t('roles.duty', {}, '职责') }}：{{ m.duty }}</span>
                   </div>
-                </div>
-                <p class="desc clamp3">{{ form.description || t('roles.previewDesc', {}, '填写描述，让成员了解这个团队的目标。') }}</p>
-                <div class="preview-tags">
-                  <span class="tag">{{ categoryLabel(form.category) }}</span>
-                  <span class="tag">{{ rosterCount }} {{ t('roles.membersShort', {}, '成员') }}</span>
-                </div>
-                <div class="preview-roster">
-                  <div v-if="form.lead" class="preview-role">
-                    <span class="avatar xs" :style="avatarStyle(form.lead)">{{ initial(roleTitle(roleOf(form.lead))) }}</span>
-                    <div class="preview-role-copy">
-                      <b>{{ roleTitle(roleOf(form.lead)) }}</b>
-                      <span>{{ t('roles.lead', {}, '团长') }}</span>
-                    </div>
-                  </div>
-                  <div v-for="name in form.members.filter((n) => n !== form.lead)" :key="name" class="preview-role">
-                    <span class="avatar xs" :style="avatarStyle(name)">{{ initial(roleTitle(roleOf(name))) }}</span>
-                    <div class="preview-role-copy">
-                      <b>{{ roleTitle(roleOf(name)) }}</b>
-                      <span>{{ t('roles.member', {}, '成员') }}</span>
-                    </div>
-                  </div>
-                  <p v-if="!rosterCount" class="preview-empty">{{ t('roles.noRoster', {}, '还没有选择成员') }}</p>
                 </div>
               </div>
-            </aside>
-          </div>
+            </template>
+            <template v-if="tryData.tools?.length">
+              <div class="detail-section-title">{{ t('roles.tools', {}, '可用工具') }}</div>
+              <div class="tool-tags"><span v-for="tool in tryData.tools" :key="tool" class="tag mono-tag">{{ tool }}</span></div>
+            </template>
+            <template v-if="tryData.issues?.length">
+              <div class="detail-section-title">{{ t('roles.issues', {}, '待检查') }}</div>
+              <p v-for="issue in tryData.issues" :key="issue" class="detail-empty">{{ issue }}</p>
+            </template>
+          </template>
         </div>
-        <div class="modal-foot">
-          <button class="btn ghost" @click="formOpen = false">{{ t('roles.cancel', {}, '取消') }}</button>
-          <button class="btn primary" @click="saveForm"><Icon name="save" :size="14" /> {{ t('roles.save', {}, '保存') }}</button>
-        </div>
+        <div class="modal-foot"><button class="btn ghost" @click="tryOpen = false">{{ t('roles.close', {}, '关闭') }}</button></div>
       </div>
     </div>
+
   </div>
 </template>
 
@@ -996,9 +946,13 @@ section { margin-top: 26px; }
 .field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 .field-head > span:first-child { margin-bottom: 0; }
 .field-hint { font-size: 11px; color: var(--faint, var(--muted)); }
-.field input, .field textarea { width: 100%; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); padding: 10px 12px; border-radius: var(--radius-sm, 8px); font-size: 13.5px; font-family: inherit; transition: .15s; }
-.field input:focus, .field textarea:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+.field input, .field textarea, .field select { width: 100%; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); padding: 10px 12px; border-radius: var(--radius-sm, 8px); font-size: 13.5px; font-family: inherit; transition: .15s; }
+.field input:focus, .field textarea:focus, .field select:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
 .field textarea { resize: vertical; }
+.check-field { display: flex; align-items: center; gap: 8px; align-self: end; margin-bottom: 14px; font-size: 13px; color: var(--ink); }
+.check-field input { width: auto; }
+.duty-input { margin-top: 4px; width: 100%; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); border-radius: 8px; padding: 5px 8px; font-size: 11.5px; font-family: inherit; }
+.duty-input:focus { outline: none; border-color: var(--brand); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 /* Role picker */
