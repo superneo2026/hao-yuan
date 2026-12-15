@@ -5,9 +5,15 @@ import inspect
 import json
 from typing import Any, Awaitable, Callable
 
+from configs.configs import TOOL_RETRY_ATTEMPTS, TOOL_RETRY_BACKOFF_SEC
 from core.contracts import ToolCall, ToolContext, ToolResult, ToolSpec
 
 ToolHandler = Callable[[ToolContext, dict[str, Any]], Any | Awaitable[Any]]
+# Transient OS errors: another process briefly holding a file handle (Windows
+# sharing violation surfaces as PermissionError), or an interrupted non-blocking
+# call. Everything else (ValueError, FileNotFoundError, ...) is deterministic and
+# must not be retried.
+_TRANSIENT_TOOL_ERRORS = (PermissionError, BlockingIOError)
 
 
 class ToolRegistry:
@@ -79,38 +85,57 @@ class ToolRegistry:
         handler = self._handlers[call.name]
         limit = timeout_s or spec.timeout_s
         context.call = call
-        try:
-            if inspect.iscoroutinefunction(handler):
-                output = await asyncio.wait_for(handler(context, call.arguments), timeout=limit)
-            else:
-                output = await asyncio.wait_for(
-                    asyncio.to_thread(handler, context, call.arguments), timeout=limit
+        extra_retries = max(0, TOOL_RETRY_ATTEMPTS) if spec.side_effect != "irreversible" else 0
+        max_attempts = 1 + extra_retries
+        attempt = 1
+        while True:
+            try:
+                if inspect.iscoroutinefunction(handler):
+                    output = await asyncio.wait_for(handler(context, call.arguments), timeout=limit)
+                else:
+                    output = await asyncio.wait_for(
+                        asyncio.to_thread(handler, context, call.arguments), timeout=limit
+                    )
+                if inspect.isawaitable(output):
+                    output = await asyncio.wait_for(output, timeout=limit)
+                return ToolResult(
+                    call_id=call.call_id,
+                    name=call.name,
+                    ok=True,
+                    result=output,
+                    summary=self.summarize(output),
+                    attempts=attempt,
                 )
-            if inspect.isawaitable(output):
-                output = await asyncio.wait_for(output, timeout=limit)
-            return ToolResult(
-                call_id=call.call_id,
-                name=call.name,
-                ok=True,
-                result=output,
-                summary=self.summarize(output),
-            )
-        except asyncio.TimeoutError:
-            return ToolResult(
-                call_id=call.call_id,
-                name=call.name,
-                ok=False,
-                error=f"tool execution timeout (> {int(limit)}s)",
-                summary=f"{call.name} timeout",
-            )
-        except Exception as exc:
-            return ToolResult(
-                call_id=call.call_id,
-                name=call.name,
-                ok=False,
-                error=f"{type(exc).__name__}: {exc}",
-                summary=f"{call.name} failed",
-            )
+            except asyncio.TimeoutError:
+                return ToolResult(
+                    call_id=call.call_id,
+                    name=call.name,
+                    ok=False,
+                    error=f"tool execution timeout (> {int(limit)}s)",
+                    summary=f"{call.name} timeout",
+                    attempts=attempt,
+                )
+            except _TRANSIENT_TOOL_ERRORS as exc:
+                if attempt >= max_attempts:
+                    return ToolResult(
+                        call_id=call.call_id,
+                        name=call.name,
+                        ok=False,
+                        error=f"{type(exc).__name__}: {exc}",
+                        summary=f"{call.name} failed",
+                        attempts=attempt,
+                    )
+                await asyncio.sleep(max(0.0, TOOL_RETRY_BACKOFF_SEC) * attempt)
+                attempt += 1
+            except Exception as exc:
+                return ToolResult(
+                    call_id=call.call_id,
+                    name=call.name,
+                    ok=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                    summary=f"{call.name} failed",
+                    attempts=attempt,
+                )
 
     @staticmethod
     def _missing_args(spec: ToolSpec, arguments: dict[str, Any]) -> list[str]:

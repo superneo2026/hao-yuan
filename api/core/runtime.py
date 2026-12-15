@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -43,7 +44,9 @@ from configs.configs import (
     NO_PROGRESS_MAX,
     NO_PROGRESS_STREAK,
     REPEAT_READ_LIMIT,
+    REPEAT_READ_WINDOW_STEPS,
     REPEAT_TOOL_LIMIT,
+    RENDER_AUDIT_NUDGE_MAX,
     REPAIR_LOOP_ENABLED,
     REPO_MAP_ENABLED,
     RUN_MAX_PROMPT_TOKENS,
@@ -250,6 +253,22 @@ def looks_like_verification(command: str) -> bool:
     return bool(_SCRIPT_RUN_RE.search(command or ""))
 
 
+def shell_progress(command: str, output: str) -> bool:
+    """A successful build/install/verification command is real progress.
+
+    ``run_shell`` reports a non-zero exit inside the output text (``[exit N]``)
+    and still returns ``ok=True``, so the exit code is checked on the text here.
+    """
+    text = str(output or "")
+    if "[exit 0]" not in text:
+        return False
+    return bool(
+        looks_like_verification(command)
+        or outcome_mod.is_build_command(command)
+        or outcome_mod.is_install_command(command)
+    )
+
+
 def wants_web_tools(text: str) -> bool:
     return bool(_WEB_TOOL_RE.search(text or ""))
 
@@ -260,7 +279,10 @@ _DEBUG_TEXT_RE = re.compile(r"修复|调试|报错|失败|排查|\bbug\b|\berror
 
 _DOC_TARGET_EXTS = (".html", ".htm", ".md")
 
-_WEB_LANDING_HINTS = ("官网", "主站", "官方", "品牌", "landing", "official", "marketing", "落地页", "网站")
+_WEB_LANDING_HINTS = (
+    "官网", "主站", "官方", "品牌", "landing", "official", "marketing", "落地页", "网站",
+    "站点", "论坛", "社区", "博客", "forum", "community", "blog",
+)
 
 
 def _looks_like_web_landing(text: str) -> bool:
@@ -798,6 +820,119 @@ def extract_output_targets(text: str, workspace: str) -> list[str]:
         if full not in targets:
             targets.append(full)
     return targets
+
+
+_PROJECT_MARKER_FILES = ("package.json", "vite.config.js", "vite.config.ts", "vite.config.mjs")
+
+
+def written_deliverable_targets(state: dict[str, Any], workspace: str) -> list[str]:
+    """Project roots (or HTML files) this run actually wrote, for delivery audits.
+
+    Used when ``output_targets`` is empty (e.g. the prompt gave a placeholder path).
+    Falling back to the whole workspace can be a broad directory like D:\\Env, where
+    web_audit scans unrelated pages and never inspects the artifact just built.
+    """
+    if not workspace:
+        return []
+    try:
+        ws = os.path.realpath(workspace)
+    except OSError:
+        return []
+    roots: list[str] = []
+    html_files: list[str] = []
+    seen: set[str] = set()
+    for raw in state.get("written_paths") or []:
+        try:
+            text = str(raw)
+            full = text if os.path.isabs(text) else os.path.join(workspace, text)
+            full = os.path.abspath(full)
+            if os.path.commonpath([full, ws]) != ws:
+                continue
+        except (TypeError, ValueError):
+            continue
+        project = ""
+        directory = os.path.dirname(full)
+        for _ in range(6):
+            if any(os.path.isfile(os.path.join(directory, name)) for name in _PROJECT_MARKER_FILES):
+                project = directory
+                break
+            parent = os.path.dirname(directory)
+            if parent == directory or len(directory) <= len(ws):
+                break
+            directory = parent
+        if project:
+            key = os.path.normcase(project)
+            if key not in seen:
+                seen.add(key)
+                roots.append(project)
+        elif full.lower().endswith((".html", ".htm")):
+            key = os.path.normcase(full)
+            if key not in seen:
+                seen.add(key)
+                html_files.append(full)
+    return roots or html_files
+
+
+def _render_audit_urls(state: dict[str, Any], targets: list[str], workspace: str) -> list[str]:
+    """Resolve the URLs a headless render probe should open for a web deliverable.
+
+    Order: served URLs from shell commands, deploy-info.json in the written
+    project (or its parent), then the built HTML (dist/index.html) as file://.
+    """
+    urls: list[str] = []
+    try:
+        urls.extend(outcome_mod.collect_served_urls(state.get("shell_calls") or [], workspace))
+    except Exception:
+        pass
+    for target in targets or []:
+        try:
+            path = Path(target)
+        except (TypeError, ValueError):
+            continue
+        if path.is_dir():
+            for info_dir in (path, path.parent):
+                info = info_dir / "deploy-info.json"
+                if not info.is_file():
+                    continue
+                try:
+                    data = json.loads(info.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, ValueError):
+                    data = {}
+                if isinstance(data, dict):
+                    url = str(data.get("url") or "").strip()
+                    if url.startswith("http"):
+                        urls.append(url)
+                    elif data.get("host") and data.get("port"):
+                        urls.append(f"http://{data['host']}:{data['port']}/")
+            for rel in ("dist/index.html", "web/dist/index.html", "index.html"):
+                candidate = path / rel
+                if candidate.is_file():
+                    urls.append(candidate.as_uri())
+                    break
+        elif path.suffix.lower() in (".html", ".htm") and path.is_file():
+            urls.append(path.as_uri())
+    ordered = list(dict.fromkeys(urls))
+    http_urls = [item for item in ordered if item.lower().startswith("http")]
+    file_urls = [item for item in ordered if item.lower().startswith("file:")]
+    return http_urls + file_urls
+
+
+def _workspace_looks_like_project(workspace: str) -> bool:
+    """True when the workspace itself is a project/deliverable rather than a broad directory."""
+    try:
+        root = Path(workspace)
+    except (TypeError, ValueError):
+        return False
+    if not root.is_dir():
+        return False
+    if any((root / name).is_file() for name in _PROJECT_MARKER_FILES):
+        return True
+    if (root / "index.html").is_file():
+        try:
+            return sum(1 for _ in root.iterdir()) <= 20
+        except OSError:
+            return False
+    return False
 
 
 def output_target_ready(target: str, since: float) -> bool:
@@ -1668,6 +1803,7 @@ class AgentRuntime:
             "started_at": time.time(),
             "user_text": user_text,
             "web_audit_nudged": False,
+            "render_audit_nudges": 0,
             "diagnostic_runs": 0,
             "last_write_step": 0,
             "last_verify_step": 0,
@@ -1692,6 +1828,9 @@ class AgentRuntime:
             "output_nudges": 0,
             "tool_fp_counts": {},
             "read_path_counts": {},
+            "read_path_steps": {},
+            "last_progress_step": 0,
+            "last_step_repeated": False,
             "write_only": False,
             "stuck_streak": 0,
             "no_progress_nudges": 0,
@@ -2110,8 +2249,14 @@ class AgentRuntime:
                         await self.events.flush()
                         await self.storage.update_session(session_id, status="error", error=reason[:500])
                         return state
+                web_targets: list[str] = []
+                if not state["output_targets"] and workspace:
+                    try:
+                        web_targets = written_deliverable_targets(state, workspace)
+                    except Exception:
+                        web_targets = []
                 if (
-                    (state["output_targets"] or _looks_like_web_landing(state.get("user_text") or ""))
+                    (state["output_targets"] or web_targets or _looks_like_web_landing(state.get("user_text") or ""))
                     and not state["web_audit_nudged"]
                 ):
                     advisory = self._web_audit_advisory(session, state)
@@ -2125,6 +2270,23 @@ class AgentRuntime:
                         )
                         messages.append({"role": "user", "content": self._audit_nudge_text(advisory)})
                         continue
+                render_targets = list(state["output_targets"]) or web_targets
+                if render_targets:
+                    render_issues = await self._render_audit_advisory(session, state, render_targets)
+                    if render_issues:
+                        nudges = int(state.get("render_audit_nudges") or 0) + 1
+                        state["render_audit_nudges"] = nudges
+                        if nudges <= max(0, int(RENDER_AUDIT_NUDGE_MAX)):
+                            await self.emit(
+                                session_id,
+                                "delivery.audit",
+                                {"issues": render_issues, "nudge": "render_audit", "step": state["total_steps"]},
+                                run_id,
+                            )
+                            messages.append({"role": "user", "content": self._audit_nudge_text(render_issues)})
+                            continue
+                        reason = "deliverable incomplete: " + "; ".join(render_issues)[:600]
+                        return await self._fail_incomplete(session, run_id, state, reason)
                 if (
                     audit
                     and not state["spec_audit"]
@@ -2168,6 +2330,7 @@ class AgentRuntime:
             suppressed_paths: dict[str, int] = {}
             new_fingerprints = 0
             new_reads = 0
+            new_work_fingerprints = 0
             for call in parsed_calls:
                 fingerprint = _tool_fingerprint(call)
                 prior = state["tool_fp_counts"].get(fingerprint, 0)
@@ -2181,6 +2344,10 @@ class AgentRuntime:
                     key = _normalize_path(path, workspace)
                     seen_path = state["read_path_counts"].get(key, 0)
                     state["read_path_counts"][key] = seen_path + 1
+                    history = state.setdefault("read_path_steps", {}).setdefault(key, [])
+                    history.append(int(state["total_steps"]))
+                    if len(history) > 64:
+                        del history[:-64]
                     if seen_path == 0:
                         new_reads += 1
                     if NO_PROGRESS_GUARD and seen_path + 1 > LOOP_PATH_SUPPRESS_LIMIT:
@@ -2194,6 +2361,13 @@ class AgentRuntime:
                         )
                 if prior == 0 and not overused:
                     new_fingerprints += 1
+                    if call.name not in _PATH_READ_TOOLS:
+                        # A brand-new non-read call (new shell command, grep, glob,
+                        # ...) is exploration work even if some file was over-read.
+                        new_work_fingerprints += 1
+            state["last_step_repeated"] = bool(parsed_calls) and all(
+                call_prior.get(call.call_id, 0) > 0 for call in parsed_calls
+            )
             state["_call_prior"] = call_prior
             state["_suppressed_paths"] = suppressed_paths
 
@@ -2228,6 +2402,24 @@ class AgentRuntime:
                     if attachment:
                         messages.append({"role": "user", "content": attachment})
                 if result.ok and call.name in ("write_file", "edit_file", "apply_patch", "multi_edit"):
+                    # A write is progress only when it actually changes the file: a
+                    # suppressed call never reached disk, and rewriting identical
+                    # content every step is a spin, not progress.
+                    write_progress = not result.suppressed
+                    if write_progress and call.name == "write_file":
+                        write_args = call.arguments or {}
+                        write_key = str(write_args.get("path") or "")
+                        write_content = str(write_args.get("content") or "")
+                        if write_key:
+                            digest = hashlib.sha1(write_content.encode("utf-8", errors="replace")).hexdigest()
+                            seen_digests = state.setdefault("write_digests", {})
+                            if seen_digests.get(write_key) == digest:
+                                write_progress = False
+                            seen_digests[write_key] = digest
+                    if write_progress and "content unchanged" in str(result.result or ""):
+                        write_progress = False
+                    if write_progress:
+                        state["last_progress_step"] = state["total_steps"]
                     path = str(call.arguments.get("path") or "")
                     full = path if os.path.isabs(path) else os.path.join(workspace, path)
                     if os.path.isfile(full) and full not in state["written_paths"]:
@@ -2252,9 +2444,13 @@ class AgentRuntime:
                         # Running the script or tests is a real verification step.
                         if looks_like_verification(command) and "[exit 0]" in str(result.result):
                             state["last_verify_step"] = state["total_steps"]
+                        # A build/install that exits 0 produced artifacts.
+                        if shell_progress(command, str(result.result)):
+                            state["last_progress_step"] = state["total_steps"]
                 await self._register_generated_artifact(session_id, call, result)
 
             wrote = state["last_write_step"] == state["total_steps"]
+            build_progress = state.get("last_progress_step", 0) == state["total_steps"]
             if NO_PROGRESS_GUARD:
                 missing = missing_deliverables(state)
                 # Clear the write-only lock as soon as the deliverable exists;
@@ -2263,23 +2459,39 @@ class AgentRuntime:
                     state["write_only"] = False
                 elif (state["total_steps"] - state["delivery_start_step"]) >= DELIVERY_DEADLINE_STEPS:
                     state["write_only"] = True
+                # Over-use is judged on recent steps only: a file that was read 9
+                # times early in the run must not disable progress detection for
+                # every later command/build for the rest of the session.
+                window = max(1, REPEAT_READ_WINDOW_STEPS)
+                since_step = int(state["total_steps"]) - window
                 path_overused = any(
-                    count > REPEAT_READ_LIMIT for count in state["read_path_counts"].values()
+                    sum(1 for step_no in steps if step_no >= since_step) > REPEAT_READ_LIMIT
+                    for steps in (state.get("read_path_steps") or {}).values()
                 )
                 if state["write_only"]:
                     # In write-only mode only actually shipping the deliverable
                     # counts as progress (temp scripts and suppressed reads do not).
                     made_progress = not missing
                 else:
-                    made_progress = bool(wrote) or (
-                        (bool(new_reads) or (bool(new_fingerprints) and not path_overused))
+                    made_progress = bool(wrote or build_progress) or (
+                        (
+                            bool(new_reads)
+                            or bool(new_work_fingerprints)
+                            or (bool(new_fingerprints) and not path_overused)
+                        )
                         and not repeated_announcement
                     )
                 if made_progress:
                     state["stuck_streak"] = 0
                 else:
                     state["stuck_streak"] += 1
-                has_deliverable = bool(state["output_targets"]) and not missing
+                # A run that wrote real files but had no explicit output target still
+                # produced work: treat it like a delivered artifact so it can finish
+                # as done instead of being killed as "repeated identical tool calls".
+                work_paths = list(state["output_targets"])
+                if not work_paths and not missing:
+                    work_paths = [str(path) for path in (state.get("written_paths") or [])]
+                has_deliverable = bool(work_paths) and not missing
                 if has_deliverable and state["delivered_at_step"] is None:
                     state["delivered_at_step"] = state["total_steps"]
                 if state["stuck_streak"] >= NO_PROGRESS_STREAK:
@@ -2287,7 +2499,10 @@ class AgentRuntime:
                     state["no_progress_nudges"] += 1
                     target_hint = "、".join(missing)
                     if has_deliverable:
-                        delivered_hint = "、".join(state["output_targets"])
+                        if state["output_targets"]:
+                            delivered_hint = "、".join(state["output_targets"])
+                        else:
+                            delivered_hint = f"{len(work_paths)} file(s): " + "、".join(work_paths[-3:])
                         # The file the user asked for already exists; the model is
                         # just spinning. Give one nudge to summarize, then finish as
                         # DONE (not an error) so the user isn't told a good run failed.
@@ -2332,6 +2547,28 @@ class AgentRuntime:
                                     )
                                     messages.append({"role": "user", "content": self._audit_nudge_text(advisory)})
                                     continue
+                            delivered_render_targets = list(state["output_targets"])
+                            if not delivered_render_targets and workspace:
+                                try:
+                                    delivered_render_targets = written_deliverable_targets(state, workspace)
+                                except Exception:
+                                    delivered_render_targets = []
+                            if delivered_render_targets:
+                                render_issues = await self._render_audit_advisory(session, state, delivered_render_targets)
+                                if render_issues:
+                                    nudges = int(state.get("render_audit_nudges") or 0) + 1
+                                    state["render_audit_nudges"] = nudges
+                                    if nudges <= max(0, int(RENDER_AUDIT_NUDGE_MAX)):
+                                        await self.emit(
+                                            session_id,
+                                            "delivery.audit",
+                                            {"issues": render_issues, "nudge": "render_audit", "step": state["total_steps"]},
+                                            run_id,
+                                        )
+                                        messages.append({"role": "user", "content": self._audit_nudge_text(render_issues)})
+                                        continue
+                                    reason = "deliverable incomplete: " + "; ".join(render_issues)[:600]
+                                    return await self._fail_incomplete(session, run_id, state, reason)
                             summary = "deliverable created: " + delivered_hint
                             if CHECKPOINT_ENABLED:
                                 await durability.clear_checkpoints(self.storage, session_id)
@@ -2361,7 +2598,7 @@ class AgentRuntime:
                             {
                                 "streak": state["no_progress_nudges"],
                                 "finalize": True,
-                                "delivered": state["output_targets"],
+                                "delivered": state["output_targets"] or work_paths[-8:],
                             },
                             run_id,
                         )
@@ -2420,8 +2657,10 @@ class AgentRuntime:
                             continue
                         if missing:
                             reason = f"no progress: deliverable not created at {target_hint} after repeated retries"
-                        else:
+                        elif state.get("last_step_repeated"):
                             reason = "no progress: repeated identical tool calls"
+                        else:
+                            reason = "no progress: stalled without new files, builds or tool results"
                         return await self._finalize_partial(session, run_id, state, reason)
 
             if state["reference_paths"] and state["reference_outputs"]:
@@ -2840,6 +3079,7 @@ class AgentRuntime:
                 ok=True,
                 result=self._loop_digest(session, call, int(path_reads), state),
                 summary="path over-read; digest returned",
+                suppressed=True,
             )
         elif NO_PROGRESS_GUARD and state.get("write_only") and call.name in READONLY_TOOLS:
             suppressed = ToolResult(
@@ -2851,6 +3091,7 @@ class AgentRuntime:
                     "is still missing. Do not read again; call write_file now to create the file."
                 ),
                 summary="read disabled by no-progress guard",
+                suppressed=True,
             )
         elif NO_PROGRESS_GUARD and call.name in _DUPLICATE_TOOLS and prior >= REPEAT_TOOL_LIMIT:
             suppressed = ToolResult(
@@ -2862,6 +3103,7 @@ class AgentRuntime:
                     "history above. Do not repeat it. Use what you already have and write the deliverable."
                 ),
                 summary="duplicate call suppressed",
+                suppressed=True,
             )
         spec = self.tools.get(call.name)
         if suppressed is not None:
@@ -2910,6 +3152,7 @@ class AgentRuntime:
                 "ms": result.elapsed_ms,
                 "summary": result.summary,
                 "error": result.error,
+                "attempts": result.attempts,
             },
             run_id,
         )
@@ -3068,6 +3311,62 @@ class AgentRuntime:
             + body
         )
 
+    async def _fail_incomplete(
+        self,
+        session: dict[str, Any],
+        run_id: str,
+        state: dict[str, Any],
+        reason: str,
+    ) -> dict[str, Any]:
+        session_id = str(session.get("id") or "")
+        await self.emit(session_id, "error", {"message": reason}, run_id)
+        await self.storage.finish_run(run_id, "error", error=reason, step_count=state["total_steps"])
+        await self.events.flush()
+        await self._reconcile_plan(session, "error")
+        await self.storage.update_session(session_id, status="error", error=reason[:500])
+        return state
+
+    async def _render_audit_advisory(
+        self,
+        session: dict[str, Any],
+        state: dict[str, Any],
+        targets: list[str],
+    ) -> list[str]:
+        """Runtime visibility check for a written web deliverable (blank-site guard).
+
+        Opens the served URL (or the built dist/index.html) in headless Chrome,
+        scrolls the whole page and reports invisible text blocks / script errors /
+        near-empty pages. Returns [] when no browser is available or the probe
+        itself fails, so it never blocks non-web or browser-less environments.
+        """
+        workspace = session.get("workspace") or ""
+        try:
+            from tools import browser_probe, dev as dev_tools
+        except Exception:
+            return []
+        browser = dev_tools._find_browser()
+        if not browser:
+            return []
+        urls = _render_audit_urls(state, targets, workspace)
+        for url in urls[:2]:
+            probe = await browser_probe.inspect(
+                browser, url, width=1440, height=900, wait_ms=1500, timeout=50
+            )
+            if not probe or probe.get("error"):
+                continue
+            if url.lower().startswith("http") and int(probe.get("document_status") or 0) >= 400:
+                # A stale/404 served URL is not evidence about the artifact: fall
+                # back to the next candidate (e.g. the built dist/index.html).
+                continue
+            issues = browser_probe.summarize_issues(probe)
+            if url.lower().startswith("file:"):
+                # file:// previews cannot reach /api/*; ignore network-only noise
+                issues = [item for item in issues if "failed request" not in item.lower()]
+            if issues:
+                return [f"runtime render check failed for {url}: {item}" for item in issues]
+            return []
+        return []
+
     def _web_audit_advisory(
         self,
         session: dict[str, Any],
@@ -3083,6 +3382,11 @@ class AgentRuntime:
         threshold = max(0, int(DELIVERY_WEB_AUDIT_MIN_SCORE))
         if threshold <= 0:
             return []
+        workspace = session.get("workspace") or ""
+        try:
+            written_targets = written_deliverable_targets(state, workspace) if workspace else []
+        except Exception:
+            written_targets = []
         text = str(state.get("user_text") or "").lower()
         refs = [str(item).lower() for item in state.get("reference_paths") or []]
         web_intent = (
@@ -3091,6 +3395,9 @@ class AgentRuntime:
                 "前端", "frontend", "vue", "landing", "official", "落地页",
             ))
             or any(item.endswith((".html", ".htm")) for item in refs)
+            # Any run that wrote a web project/HTML this turn gets audited, even when
+            # the prompt wording or a placeholder output path gives no other signal.
+            or bool(written_targets)
         )
         if not web_intent:
             return []
@@ -3111,20 +3418,23 @@ class AgentRuntime:
             from tools import dev as dev_tools
         except Exception:
             return []
-        workspace = session.get("workspace") or ""
         ctx = ToolContext(runtime=self, session=session, workspace=workspace)
         seen: set[str] = set()
         issues: list[str] = []
         targets = list(state.get("output_targets") or [])
         if not targets and workspace:
             # "Build a site in this workspace" carries no absolute output path, so
-            # output_targets stays empty and the delivery audit never runs. Fall
-            # back to the workspace so completeness/build still gets checked.
-            try:
-                if Path(workspace).is_dir():
-                    targets = [str(Path(workspace))]
-            except Exception:
-                targets = []
+            # output_targets stays empty and the delivery audit never runs. Audit
+            # the project(s) written this run first; only a workspace that itself
+            # looks like a project is used as a last resort (never a broad root
+            # such as D:\Env that holds dozens of unrelated projects).
+            targets = list(written_targets)
+            if not targets:
+                try:
+                    if _workspace_looks_like_project(workspace):
+                        targets = [str(Path(workspace))]
+                except Exception:
+                    targets = []
         # Served-site delivery gate: a project with package.json but no deployed
         # entry point is not actually done — nudge build + deploy once.
         if workspace:
@@ -3182,7 +3492,14 @@ class AgentRuntime:
                         break
                     fixes.append(stripped)
                 name = os.path.basename(path)
-                detail = "; ".join(fixes[:3])
+                # Lead with the most actionable root cause (invisible/hidden content)
+                # when present, so the one-shot nudge fixes the real defect first.
+                prioritized = [
+                    line for line in fixes
+                    if "hidden-by-default" in line or "reveal" in line.lower()
+                ]
+                ordered = prioritized + [line for line in fixes if line not in prioritized]
+                detail = "; ".join(ordered[:3])
                 issues.append(
                     f"{name}: web_audit {score}/100 < {threshold}" + (f" — {detail}" if detail else "")
                 )
@@ -3310,10 +3627,13 @@ class AgentRuntime:
             if call.name != "run_shell":
                 continue
             result = results.get(call.call_id)
-            if not result or result.ok or not repair.is_test_command(str(call.arguments.get("command") or "")):
+            # run_shell reports a non-zero exit inside the result text ("[exit N]")
+            # and still returns ok=True, so the previous `result.ok` skip made this
+            # repair loop unreachable. Decide from the parsed pytest output instead.
+            if not result or not repair.is_test_command(str(call.arguments.get("command") or "")):
                 continue
             parsed = repair.parse_pytest(str(result.result))
-            if parsed["summary"]["failed"]:
+            if parsed["summary"]["failed"] or parsed["summary"].get("errors"):
                 failures.extend(parsed["failures"])
         if not failures:
             return
@@ -3703,6 +4023,17 @@ class AgentRuntime:
                     parts.append(verify_hint)
             except Exception:
                 pass
+            parts.append(
+                "\n# Web deliverables (must verify before finishing)\n"
+                "- Never hide content by default: no opacity:0/visibility:hidden resting state on sections/cards, "
+                "and no `.reveal` / `[data-reveal]` scroll or JS visibility gating. Content must be visible at first "
+                "paint without JS; if motion is needed animate transform only.\n"
+                "- Vue router renders the initial route asynchronously: a mount hook or nextTick that calls "
+                "document.querySelectorAll before router.isReady() finds nothing and the page stays blank.\n"
+                "- Before finishing, call web_screenshot on dist/index.html or the deployed URL (url=...) and require "
+                "render_ok=true: render_check.hidden_text_blocks == 0, no script/console errors, visible_chars > 0. "
+                "Fix every reported issue; the harness re-checks the deployed page and will not mark a blank page done.\n"
+            )
         if research or kind == "plan" or doc_mode:
             parts.append("\n" + RESEARCH_RULES)
         if matched:

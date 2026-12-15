@@ -48,6 +48,21 @@ def is_install_command(command: str) -> bool:
     return bool(_PIP_INSTALL_RE.search(command or ""))
 
 
+_BUILD_CMD_RE = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|install|ci)\b|"
+    r"\b(?:vite|webpack|rollup|esbuild)\s+build\b|"
+    r"\bcargo\s+(?:build|check)\b|\bgo\s+build\b|\bdotnet\s+(?:build|restore)\b|"
+    r"\bmvn\b[^\n]*\b(?:package|install|compile)\b|\bgradlew?\b[^\n]*\b(?:build|assemble)\w*\b|"
+    r"\bpython\d*\s+-m\s+(?:build|pip\s+install)\b|\bpip3?\s+install\b",
+    re.IGNORECASE,
+)
+
+
+def is_build_command(command: str) -> bool:
+    """Build/install commands that produce artifacts when they exit 0."""
+    return bool(_BUILD_CMD_RE.search(command or ""))
+
+
 def uses_venv(command: str) -> bool:
     return bool(_VENV_RE.search(command or ""))
 

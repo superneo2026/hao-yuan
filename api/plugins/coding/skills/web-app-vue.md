@@ -4,7 +4,7 @@ title: Vue3 + FastAPI Full-Stack Site Delivery
 description: Build a premium, deployable Vue3 (Vite) site with an optional FastAPI backend, correctly hosted under an arbitrary sub-path, and verify it end-to-end before finishing.
 kinds: dev
 triggers: vue3,vue,vite,前端,前端开发,单页应用,spa,官网,主站,文档站,站点,页面,落地页,fastapi,全栈,部署,响应式,设计系统,构建,build
-version: 1.3.0
+version: 1.5.0
 ---
 
 ## When this applies
@@ -83,7 +83,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8199/<subpath>/index.h
 ```
 Then confirm, with evidence:
 1. `dist/index.html` exists and references resolve (no 404 asset).
-2. Screenshots at **1440x900** and **430x900** via `web_screenshot` (use the built page); layout is not broken.
+2. Screenshots at **1440x900** and **430x900** via `web_screenshot` on the built `dist/index.html` AND — once served — on the **deployed URL** (`web_screenshot(url="http://127.0.0.1:<port>/…")`). The result is a text contract, not just a PNG: require `"render_ok": true`, i.e. `render_check.hidden_text_blocks == 0`, `hidden_samples` empty, `script_errors`/`console_errors` empty, `visible_chars > 0`. Any hidden block, script error or near-empty page is a blank-site bug — fix it before finishing (never ship `.reveal { opacity: 0 }` visibility gating; content must be visible at first paint without JS).
 3. No console errors / no horizontal overflow.
 4. If FastAPI is used: `/api/health` returns 200.
 
@@ -105,7 +105,7 @@ These are the concrete gaps that separate a premium hero from a flat one. A mode
 ## Robustness: content must be visible without JS (no scroll-gated reveal)
 A page that is blank in the middle because an animation never fired is a **FAILED delivery**. Hard rules:
 
-- **Forbid visibility gating.** Never put `opacity: 0` (or `visibility:hidden`) on sections/cards as a resting or "pre-reveal" state. Never add a `.reveal-ready` / `.is-visible` / `.is-in` gate that hides content until JS or scroll. This is the #1 cause of an empty page.
+- **Forbid visibility gating.** Never put `opacity: 0` (or `visibility:hidden`) on sections/cards as a resting or "pre-reveal" state. Never add a `.reveal-ready` / `.is-visible` / `.is-in` gate that hides content until JS or scroll — this applies to **any** selector form: `.reveal`, `[data-reveal]`, `[data-animate]`, etc. This is the #1 cause of an empty page. A mount hook or `nextTick(setupObserver)` that calls `document.querySelectorAll(...)` still fires before Vue Router's async initial route mounts, so the observer sees zero nodes and the whole page stays at `opacity: 0`; only `router.isReady()`/per-element refs would work, and not gating visibility is simpler and safer.
 - **Allowed motion = transform only, always visible.** Content must be visible at first paint with NO JavaScript. Decorative motion may use a CSS animation that keeps opacity at 1:
   ```css
   .card { opacity: 1; transform: none; }

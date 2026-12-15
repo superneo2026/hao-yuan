@@ -170,6 +170,12 @@ TOOL_COMPRESS_MAX_ERROR_LINES = int(os.getenv("HAOYUAN_TOOL_COMPRESS_MAX_ERROR_L
 # `docker inspect`) used to slip past line-count compression and blow the
 # context budget. Cap pathological line length so head/tail compression applies.
 TOOL_COMPRESS_LINE_CAP = int(os.getenv("HAOYUAN_TOOL_COMPRESS_LINE_CAP", "8000"))
+# Bounded retry for transient OS-level tool failures (Windows sharing violations
+# raised as PermissionError while an editor/AV briefly holds a handle). A tool
+# that fails with a transient error is retried this many extra times; irreversible
+# tools are never retried.
+TOOL_RETRY_ATTEMPTS = int(os.getenv("HAOYUAN_TOOL_RETRY_ATTEMPTS", "2"))
+TOOL_RETRY_BACKOFF_SEC = float(os.getenv("HAOYUAN_TOOL_RETRY_BACKOFF_SEC", "0.15"))
 TOOL_LOGS_DIR = DATA_DIR / "tool_logs"
 # Tool results shorter than this are never compacted away (keeps small reads intact).
 # When the provider-specific MAX_OUTPUT is 0 (unspecified), request this many output
@@ -318,6 +324,10 @@ NO_PROGRESS_GUARD = os.getenv("HAOYUAN_NO_PROGRESS_GUARD", "1").strip() not in {
 REPEAT_TOOL_LIMIT = int(os.getenv("HAOYUAN_REPEAT_TOOL_LIMIT", "2"))
 # Reads of the same path allowed before further reads count as no progress.
 REPEAT_READ_LIMIT = int(os.getenv("HAOYUAN_REPEAT_READ_LIMIT", "8"))
+# Only reads within this many recent steps count towards over-use. Counting the
+# whole run meant one over-read file disabled progress detection (new commands,
+# builds, greps) for the rest of the session.
+REPEAT_READ_WINDOW_STEPS = int(os.getenv("HAOYUAN_REPEAT_READ_WINDOW_STEPS", "12"))
 # Reads of the same path allowed before further reads are suppressed and answered
 # with an authoritative digest instead. Exact-argument dedupe never fired because
 # the model shifted start/end by a few lines on every call; path-level counting
@@ -353,6 +363,10 @@ DELIVERY_MIN_REFERENCE_RATIO = float(os.getenv("HAOYUAN_DELIVERY_MIN_REFERENCE_R
 # below this. It never blocks completion; it just gives the model one chance to
 # fix shared CSS, dead links, semantic sections, etc.
 DELIVERY_WEB_AUDIT_MIN_SCORE = int(os.getenv("HAOYUAN_DELIVERY_WEB_AUDIT_MIN_SCORE", "70"))
+# How many render-probe nudges a web deliverable gets when content is invisible
+# at runtime (hidden_text_blocks > 0, script errors, empty page) before the run
+# finishes as error instead of shipping a blank site.
+RENDER_AUDIT_NUDGE_MAX = int(os.getenv("HAOYUAN_RENDER_AUDIT_NUDGE_MAX", "2"))
 
 # web_fetch: read-only HTTP GET for fact verification in research/plan tasks.
 WEB_FETCH_ENABLED = os.getenv("HAOYUAN_WEB_FETCH", "1").strip() not in {"0", "false"}

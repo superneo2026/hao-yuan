@@ -195,32 +195,62 @@ def build_index(workspace: str) -> dict:
 _CACHE: dict[str, dict] = {}
 
 
+def _walk_signature(base: str) -> tuple[tuple, bool]:
+    """Stat-only signature of every indexable file (same walk rules as build_index).
+
+    Edits inside nested directories do not change the mtime of the workspace root,
+    so a root-level fingerprint used to serve a stale index after the agent edited
+    or created a file in a subdirectory. Stat'ing each indexed file keeps the cache
+    valid only while the actual sources are unchanged.
+    """
+    deadline = time.monotonic() + REPO_INDEX_TIME_BUDGET
+    entries: list[tuple[str, int, int]] = []
+    count = 0
+    for root, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in SEARCH_SKIP_DIRS)
+        for name in sorted(files):
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in _INDEX_EXTS:
+                continue
+            count += 1
+            if count > REPO_INDEX_MAX_FILES or time.monotonic() > deadline:
+                return tuple(entries), True
+            path = os.path.join(root, name)
+            try:
+                stat = os.stat(path)
+            except OSError:
+                continue
+            entries.append(
+                (os.path.relpath(path, base).replace("\\", "/"), int(stat.st_mtime_ns), int(stat.st_size))
+            )
+    return tuple(entries), False
+
+
 def _fingerprint(workspace: str) -> tuple:
     try:
         base = os.path.realpath(workspace)
-        stats = []
-        for name in sorted(os.listdir(base))[:200]:
-            path = os.path.join(base, name)
-            try:
-                stat = os.stat(path)
-                stats.append((name, int(stat.st_mtime), os.path.isdir(path)))
-            except OSError:
-                continue
-        return base, tuple(stats)
+        entries, truncated = _walk_signature(base)
+        return base, truncated, entries
     except Exception:
-        return workspace, ()
+        return workspace, True, ()
 
 
 def get_index(workspace: str, fresh: bool = False) -> dict:
     fingerprint = _fingerprint(workspace)
-    hit = _CACHE.get(workspace)
+    key = fingerprint[0] or workspace
+    hit = _CACHE.get(key)
     if hit and not fresh and hit.get("fp") == fingerprint:
         return hit["idx"]
     idx = build_index(workspace)
     if len(_CACHE) > 8:
         _CACHE.clear()
-    _CACHE[workspace] = {"fp": fingerprint, "idx": idx}
+    _CACHE[key] = {"fp": fingerprint, "idx": idx}
     return idx
+
+
+def _normalize_symbol(value: str) -> str:
+    """Separator/style-insensitive form so rateLimit/rate_limit/rate-limit match."""
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", (value or "").lower())
 
 
 def search_symbols(workspace: str, query: str, kind: str = "", limit: int = 30) -> list[dict]:
@@ -229,6 +259,7 @@ def search_symbols(workspace: str, query: str, kind: str = "", limit: int = 30) 
     if not q:
         return []
     ql = q.lower()
+    qn = _normalize_symbol(q)
     exact, prefix, sub = [], [], []
     for symbol in idx["symbols"]:
         if symbol["kind"] == "import":
@@ -237,11 +268,17 @@ def search_symbols(workspace: str, query: str, kind: str = "", limit: int = 30) 
             continue
         name = symbol["name"].lower()
         tail = name.rsplit(".", 1)[-1]
-        if name == ql or tail == ql:
+        norm_name = _normalize_symbol(symbol["name"])
+        norm_tail = _normalize_symbol(tail)
+        if name == ql or tail == ql or (qn and (norm_name == qn or norm_tail == qn)):
             exact.append(symbol)
-        elif tail.startswith(ql) or name.startswith(ql):
+        elif (
+            tail.startswith(ql)
+            or name.startswith(ql)
+            or (qn and (norm_tail.startswith(qn) or norm_name.startswith(qn)))
+        ):
             prefix.append(symbol)
-        elif ql in name:
+        elif ql in name or (qn and qn in norm_name):
             sub.append(symbol)
     return (exact + prefix + sub)[: max(1, min(limit, 60))]
 
@@ -309,7 +346,8 @@ def context_pack(
         try:
             if os.path.getsize(path) > 40000:
                 continue
-            text = open(path, "r", encoding="utf-8", errors="replace").read()
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
         except OSError:
             continue
         if not text.strip():

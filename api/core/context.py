@@ -76,7 +76,14 @@ def estimate_tokens(messages: list[dict[str, Any]]) -> int:
         content = message.get("content") or ""
         if isinstance(content, list):
             content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
-        ascii_count = sum(1 for char in content if ord(char) < 128)
+        elif not isinstance(content, str):
+            content = str(content)
+        # Count ASCII chars at C speed instead of a per-character Python loop
+        # (estimate_tokens runs on every step and inside enforce_hard_budget).
+        if content.isascii():
+            ascii_count = len(content)
+        else:
+            ascii_count = len(content.encode("ascii", "ignore"))
         total += ascii_count // 4 + (len(content) - ascii_count) + 8
         for call in message.get("tool_calls") or []:
             function = call.get("function") or {}

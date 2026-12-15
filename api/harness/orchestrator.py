@@ -530,12 +530,12 @@ async def stop_orchestration(harness, oid: str) -> dict[str, Any]:
             oid, "orchestration.task.error", {"task_id": task["id"], "stopped": True}
         )
         stopped.append(task["id"])
-    await harness.storage.update_orchestration(oid, status="error", error="stopped by user")
-    await harness.events.emit(oid, "orchestration.stopped", {"tasks": stopped})
     tasks = await harness.storage.list_orch_tasks(oid)
     await _publish_origin_summary(
         harness, {**(orch or {}), "status": "error", "error": "stopped by user"}, tasks
     )
+    await harness.storage.update_orchestration(oid, status="error", error="stopped by user")
+    await harness.events.emit(oid, "orchestration.stopped", {"tasks": stopped})
     return {"stopped": True, "status": "error", "tasks": stopped}
 
 
@@ -892,17 +892,18 @@ async def merge_all(harness, oid: str) -> bool:
         "resolved": len(resolved),
         "parallelism": ORCH_MAX_PARALLEL,
     }
-    await harness.storage.update_orchestration(oid, metrics=json.dumps(metrics, ensure_ascii=False))
     success = not conflicts and all(task["status"] in ("done", "skipped") for task in tasks)
     error_text = "" if success else f"merge conflicts: {conflicts}"
-    await harness.storage.update_orchestration(
-        oid, status="done" if success else "error", error=error_text
-    )
     orch["status"] = "done" if success else "error"
     orch["metrics"] = json.dumps(metrics, ensure_ascii=False)
     orch["error"] = error_text
-    await harness.events.emit(oid, "orchestration.done", {"metrics": metrics, "conflicts": conflicts, "resolved": resolved})
+    # Publish the origin summary BEFORE flipping the stored status: a poller that
+    # observes status=done must also see the orch-summary message (previously the
+    # summary was written after status=done, a read-after-done race).
     await _publish_origin_summary(harness, orch, tasks)
+    await harness.storage.update_orchestration(oid, metrics=orch["metrics"])
+    await harness.storage.update_orchestration(oid, status=orch["status"], error=error_text)
+    await harness.events.emit(oid, "orchestration.done", {"metrics": metrics, "conflicts": conflicts, "resolved": resolved})
     return success
 
 

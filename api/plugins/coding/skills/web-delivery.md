@@ -4,7 +4,7 @@ title: High-Quality Web Delivery
 description: Build polished, responsive HTML deliverables with a coherent design system, faithfully following any reference page.
 kinds: dev
 triggers: 网页,页面,站点,文档,可视化,大屏,落地页,设计系统,响应式,html,css,参考,格式,样式,仿照,模板
-version: 1.2.0
+version: 1.4.0
 ---
 
 ## Reference first (mandatory when a reference exists)
@@ -42,4 +42,4 @@ Every image needs alt text. Do not use color alone to convey meaning. Keep contr
 Output must be `0644` (nginx returns 403 on `600`). Verify the public URL returns 200 after the final edit.
 
 ## Audit and fidelity check
-Call `web_audit` after writing and fix every structural issue. When a reference exists, call `web_audit` with the `reference` path (or `reference_compare`) and fix palette, mode, breakpoint, and component drift before finishing. If the page contains factual claims or benchmark numbers, run `doc_consistency` (with the baseline project when available) and fix every contradiction. Check 1440 / 1000 / 900 widths for horizontal overflow. For visual delivery, call `web_screenshot` at 1440x900 and 430x900 (use `full_page` or height>=6000 for long reports); open the PNG artifacts in the UI. If a vision model or Qwen-VL sidecar is configured, call `describe_image` on the screenshot for a text description; if it returns the "multimodal not configured" notice, fall back to the static `web_audit` checks and human review.
+Call `web_audit` after writing and fix every structural issue. When a reference exists, call `web_audit` with the `reference` path (or `reference_compare`) and fix palette, mode, breakpoint, and component drift before finishing. If the page contains factual claims or benchmark numbers, run `doc_consistency` (with the baseline project when available) and fix every contradiction. Check 1440 / 1000 / 900 widths for horizontal overflow. For visual delivery, call `web_screenshot` at 1440x900 and 430x900 (use `full_page` or height>=6000 for long reports); open the PNG artifacts in the UI. `web_screenshot` also returns `render_check` (headless DOM probe after load+scroll): require `render_ok: true` — `hidden_text_blocks == 0`, no `script_errors`/`console_errors`, `visible_chars > 0`. A blank or partially hidden page (content left at `opacity:0`/`visibility:hidden` behind a scroll/JS reveal — class `.reveal` or attribute `[data-reveal]`) must be fixed before finishing; never gate visibility on IntersectionObserver, and do not rely on `nextTick` to observe router-rendered content. If a vision model or Qwen-VL sidecar is configured, call `describe_image` on the screenshot for a text description; if it returns the "multimodal not configured" notice, fall back to the static `web_audit` checks and human review.

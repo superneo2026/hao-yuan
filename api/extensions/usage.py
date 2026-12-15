@@ -44,6 +44,13 @@ async def usage_by_model():
     return ok(rows)
 
 
+@router.get("/usage/tools")
+async def usage_tools(session_id: str = "", limit: int = 5000):
+    """Per-tool observability from recent tool.end events (calls/failures/retries/latency)."""
+    harness = await get_harness()
+    return ok(await harness.storage.tool_stats(session_id=session_id, limit=limit))
+
+
 @router.get("/usage/export.csv")
 async def export_csv():
     harness = await get_harness()

@@ -670,6 +670,78 @@ class Storage:
             out.append(row)
         return out
 
+    async def tool_stats(self, session_id: str = "", limit: int = 5000) -> dict[str, Any]:
+        """Aggregate recent tool.end events into per-tool latency/failure/retry metrics.
+
+        Observability for the coding loop: which tools are slow, how often they fail,
+        and how often transient retries rescued a call. Reads only the latest ``limit``
+        tool.end events (optionally scoped to one session).
+        """
+        limit = max(1, min(int(limit or 5000), 20000))
+        params: list[Any] = []
+        sql = "SELECT payload, created_at FROM events WHERE type='tool.end'"
+        if session_id:
+            sql += " AND session_id=?"
+            params.append(session_id)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        rows = await self._fetch(sql, tuple(params))
+        buckets: dict[str, dict[str, Any]] = {}
+        total_calls = total_failures = total_retries = 0
+        for row in rows:
+            try:
+                payload = json.loads(row.get("payload") or "{}")
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            tool = str(payload.get("tool") or "") or "unknown"
+            bucket = buckets.setdefault(tool, {"calls": 0, "failures": 0, "retries": 0, "latencies": []})
+            bucket["calls"] += 1
+            total_calls += 1
+            ok = bool(payload.get("ok"))
+            if not ok:
+                bucket["failures"] += 1
+                total_failures += 1
+            try:
+                attempts = int(payload.get("attempts") or 1)
+            except (TypeError, ValueError):
+                attempts = 1
+            if attempts > 1:
+                bucket["retries"] += attempts - 1
+                total_retries += attempts - 1
+            try:
+                ms = float(payload.get("ms") or 0)
+            except (TypeError, ValueError):
+                ms = 0.0
+            bucket["latencies"].append(max(0.0, ms))
+        tools: list[dict[str, Any]] = []
+        for tool, bucket in buckets.items():
+            latencies = sorted(bucket["latencies"])
+            count = len(latencies)
+            # nearest-rank p95: ceil(0.95 * n) - 1
+            p95_index = min(count - 1, (95 * count + 99) // 100 - 1)
+            tools.append(
+                {
+                    "tool": tool,
+                    "calls": bucket["calls"],
+                    "failures": bucket["failures"],
+                    "retries": bucket["retries"],
+                    "avg_ms": round(sum(latencies) / count, 1) if count else 0.0,
+                    "p95_ms": round(latencies[p95_index], 1) if count else 0.0,
+                    "max_ms": round(latencies[-1], 1) if count else 0.0,
+                }
+            )
+        tools.sort(key=lambda item: (-item["calls"], item["tool"]))
+        return {
+            "session_id": session_id,
+            "events_scanned": len(rows),
+            "total_calls": total_calls,
+            "total_failures": total_failures,
+            "total_retries": total_retries,
+            "tools": tools,
+        }
+
     async def delete_events(self, session_id: str) -> None:
         await self._write("DELETE FROM events WHERE session_id=?", (session_id,))
 

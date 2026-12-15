@@ -57,7 +57,7 @@ class SafeWorkspace:
             return text[:max_chars] + f"\n... [truncated, original {len(text)} chars]"
         return text
 
-    def write_text(self, relative_path: str, content: str) -> Path:
+    def write_text(self, relative_path: str, content: str, newline: str | None = None) -> Path:
         target = self.resolve(relative_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -66,7 +66,7 @@ class SafeWorkspace:
             mode = 0o644
         fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".tmp_", suffix=".swp")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())

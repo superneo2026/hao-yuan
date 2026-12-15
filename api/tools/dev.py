@@ -395,20 +395,62 @@ def apply_patch(ctx: ToolContext, args: dict[str, Any]) -> str:
     return f"patched {args.get('path')} (+{added} / -{removed} lines)"
 
 
+def _eol_replace(src: str, old: str, new: str, replace_all: bool) -> tuple[str | None, int]:
+    """Replace ``old`` in ``src`` tolerating LF/CRLF differences.
+
+    Untouched lines keep their original line endings, so editing one line of an LF
+    file on Windows (or a CRLF file on any host) no longer rewrites the whole file's
+    EOL style. Returns ``(new_src, match_count)``; ``(None, 0)`` when not found.
+    """
+    if not old:
+        return None, 0
+
+    def apply(target: str, needle: str, repl: str) -> str:
+        return target.replace(needle, repl) if replace_all else target.replace(needle, repl, 1)
+
+    count = src.count(old)
+    if count:
+        return apply(src, old, new), count
+    old_lf = old.replace("\r\n", "\n").replace("\r", "\n")
+    new_lf = new.replace("\r\n", "\n").replace("\r", "\n")
+    if old_lf != old:
+        # Caller sent CRLF inside a file that stores LF.
+        count = src.count(old_lf)
+        if count:
+            return apply(src, old_lf, new_lf), count
+    if "\r\n" in src:
+        # Caller sent LF inside a file that stores CRLF.
+        old_crlf = old_lf.replace("\n", "\r\n")
+        if old_crlf != old:
+            count = src.count(old_crlf)
+            if count:
+                new_crlf = new_lf.replace("\n", "\r\n")
+                return apply(src, old_crlf, new_crlf), count
+    return None, 0
+
+
 def edit_file(ctx: ToolContext, args: dict[str, Any]) -> str:
     workspace = _workspace(ctx)
     path = workspace.resolve(args.get("path", ""))
     if not path.is_file():
         raise FileNotFoundError(f"file not found: {args.get('path')}")
-    src = path.read_text(encoding="utf-8", errors="replace")
-    old, new = args.get("old", ""), args.get("new", "")
-    count = src.count(old)
-    if count == 0:
-        raise ValueError(f"old snippet not found\n{_suggest_similar(src, old)}")
+    raw = path.read_bytes()
+    try:
+        src = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        src = raw.decode("utf-8", errors="replace")
+    old, new = args.get("old", "") or "", args.get("new", "") or ""
+    dst, count = _eol_replace(src, old, new, bool(args.get("replace_all")))
+    if count == 0 or dst is None:
+        hint = _suggest_similar(
+            src.replace("\r\n", "\n"),
+            old.replace("\r\n", "\n").replace("\r", "\n"),
+        )
+        raise ValueError(f"old snippet not found\n{hint}")
     if count > 1 and not args.get("replace_all"):
         raise ValueError(f"old snippet matched {count} places; make it unique or pass replace_all=true")
-    dst = src.replace(old, new) if args.get("replace_all") else src.replace(old, new, 1)
-    workspace.write_text(args.get("path", ""), dst)
+    # Write bytes exactly as built (newline="") so the file's EOL style is preserved.
+    workspace.write_text(args.get("path", ""), dst, newline="")
     replaced = count if args.get("replace_all") else 1
     return f"edited {args.get('path')}: replaced {replaced} (+{len(new)} / -{len(old)} chars)"
 
@@ -558,12 +600,14 @@ def _test_digest_block(stdout: str, stderr: str) -> str:
         parsed = repair.parse_pytest((stdout or "") + "\n" + (stderr or ""))
         failures = parsed.get("failures") or []
         failed = (parsed.get("summary") or {}).get("failed", 0)
-        if not failures and not failed:
+        errors = (parsed.get("summary") or {}).get("errors", 0)
+        if not failures and not failed and not errors:
             return ""
         lines = ["[structured test failure digest]"]
         if parsed.get("summary"):
             lines.append(
                 f"- summary: {parsed['summary']['failed']} failed / {parsed['summary']['passed']} passed"
+                + (f" / {errors} errors" if errors else "")
             )
         for failure in failures[:8]:
             loc = f" @ {failure['locations'][0]}" if failure.get("locations") else ""
@@ -576,14 +620,9 @@ def _test_digest_block(stdout: str, stderr: str) -> str:
 
 
 def is_test_command(command: str) -> bool:
-    lowered = (command or "").lower()
-    return any(
-        hint in lowered
-        for hint in (
-            "pytest", "unittest", "jest", "vitest", "mocha", "go test", "cargo test",
-            "mvn test", "gradle test", "dotnet test", "tox ", "nosetests",
-        )
-    )
+    from harness import repair
+
+    return repair.is_test_command(command)
 
 
 _BLOCKED_COMMANDS = (
@@ -736,6 +775,21 @@ def _is_peer_escape(resolved: Path, root: Path) -> bool:
     return False
 
 
+def _is_windows_non_path(token: str) -> bool:
+    """True for tokens that are never real absolute paths on Windows.
+
+    Windows CLI switches (``dir /b``, ``findstr /n /r``, ``icacls /T /inheritance:r``),
+    regex literals (``matchAll(/([.#].../``) and script expressions
+    (``pathlib.Path('a')/'b'``) all start with ``/``. Treating them as POSIX
+    absolute paths resolved them against the current drive and wrongly reported a
+    peer-directory escape whenever the workspace sat under a drive root.
+    POSIX keeps the original strict behaviour.
+    """
+    if os.name != "nt":
+        return False
+    return token.startswith("/")
+
+
 def _guard_shell_escape(command: str, root: Path) -> None:
     """Reject shell commands that touch peer/ancestor directories outside the
     session workspace. Disable with HAOYUAN_SHELL_SIBLING_GUARD=0."""
@@ -765,6 +819,8 @@ def _guard_shell_escape(command: str, root: Path) -> None:
         if token in seen:
             continue
         seen.add(token)
+        if _is_windows_non_path(token):
+            continue
         try:
             path = Path(token).expanduser()
             resolved = path.resolve() if path.is_absolute() else (root / path).resolve()
@@ -1243,6 +1299,126 @@ def _deploy_audit(base: Path) -> list[str]:
     return lines
 
 
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_CSS_CLASS_RULE_RE = re.compile(r"\.([A-Za-z_][\w-]*)\s*\{([^{}]*)\}")
+_CSS_ATTR_RULE_RE = re.compile(r"\[([A-Za-z_][\w-]*)(?:[~|^$*]?=[^\]]*)?\]\s*\{([^{}]*)\}")
+_HIDDEN_DECL_RE = re.compile(
+    r"(?:^|[;\s{])opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)|(?:^|[;\s{])visibility\s*:\s*hidden\s*(?:;|$)"
+)
+_QUERY_SELECTOR_RE = re.compile(r"document\.querySelector(?:All)?\(\s*['\"`]([^'\"`]+)['\"`]\s*\)")
+_REVEAL_SOURCE_EXTS = (".vue", ".html", ".htm", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+_REVEAL_SKIP_DIRS = {".git", "node_modules", "dist", "build", "__pycache__", ".venv", "venv", "env1", ".haoyuan"}
+
+
+def _selector_uses_hidden_token(selector: str, kind: str, name: str) -> bool:
+    if kind == "class":
+        return bool(re.search(r"(?:^|[^\w-])\." + re.escape(name) + r"(?![\w-])", selector))
+    # attribute selector: [data-reveal] / [data-reveal="1"] / [data-reveal~=...]
+    return bool(re.search(r"\[\s*" + re.escape(name) + r"(?![\w-])", selector))
+
+
+def _markup_uses_hidden_token(text: str, kind: str, name: str) -> bool:
+    if kind == "class":
+        class_values = re.findall(r"class\s*=\s*[\"']([^\"']*)[\"']", text)
+        return any(name in value.split() for value in class_values)
+    # attribute written inside a tag: <div class="x" data-reveal>
+    return bool(re.search(r"<[^>]*\b" + re.escape(name) + r"(?![\w-])", text))
+
+
+def _reveal_visibility_issues(base: str, css_text: str) -> list[str]:
+    """Flag content hidden by default (opacity:0 / visibility:hidden) behind a
+    reveal gating token (``.reveal`` class OR ``[data-reveal]`` attribute) that
+    only a one-shot ``document.querySelectorAll`` on mount reveals.
+
+    Observed failures:
+      * a Vue site hid all sections with ``.reveal{opacity:0}`` and an App.vue
+        mount hook queried ``.reveal`` before ``<router-view>`` rendered the page;
+      * another used ``[data-reveal]{opacity:0}`` with ``nextTick(setupObserver)``
+        — still before the async initial route mounted — so 25 blocks stayed
+        invisible.
+    """
+    if not base or not os.path.isdir(base) or not css_text:
+        return []
+    if re.search(r"scripting\s*:\s*none", css_text, re.I):
+        return []  # explicit no-JS fallback exists
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    hidden_tokens: list[tuple[str, str]] = []
+    for kind, pattern in (("class", _CSS_CLASS_RULE_RE), ("attr", _CSS_ATTR_RULE_RE)):
+        for match in pattern.finditer(cleaned):
+            name, body = match.group(1), match.group(2)
+            if (kind, name) in hidden_tokens:
+                continue
+            declarations = re.sub(r"\s+", " ", body).strip()
+            if _HIDDEN_DECL_RE.search(" ; " + declarations + " ;"):
+                hidden_tokens.append((kind, name))
+    if not hidden_tokens:
+        return []
+    sources: dict[str, str] = {}
+    scanned = 0
+    for root, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in _REVEAL_SKIP_DIRS and not d.startswith("."))
+        for filename in sorted(files):
+            if not filename.lower().endswith(_REVEAL_SOURCE_EXTS):
+                continue
+            full = os.path.join(root, filename)
+            try:
+                if os.path.getsize(full) > 1_000_000:
+                    continue
+                with open(full, "r", encoding="utf-8", errors="ignore") as handle:
+                    sources[os.path.relpath(full, base).replace("\\", "/")] = handle.read()
+            except OSError:
+                continue
+            scanned += 1
+            if scanned >= 300:
+                break
+        if scanned >= 300:
+            break
+    if not sources:
+        return []
+    router_present = any("<router-view" in text or "createRouter(" in text for text in sources.values())
+    issues: list[str] = []
+    for kind, hidden in hidden_tokens:
+        query_file = query_line = ""
+        for rel, text in sources.items():
+            for match in _QUERY_SELECTOR_RE.finditer(text):
+                selector = match.group(1)
+                if _selector_uses_hidden_token(selector, kind, hidden):
+                    query_file = rel
+                    query_line = text.count("\n", 0, match.start()) + 1
+                    break
+            if query_file:
+                break
+        if not query_file:
+            continue
+        toggle = ""
+        for match in re.finditer(r"classList\.(?:add|toggle)\(\s*['\"]([\w-]+)['\"]", sources.get(query_file, "")):
+            toggle = match.group(1)
+            break
+        usage_files: list[str] = []
+        for rel, text in sources.items():
+            if rel == query_file:
+                continue
+            if _markup_uses_hidden_token(text, kind, hidden):
+                usage_files.append(rel)
+        if not usage_files:
+            continue
+        if len(usage_files) == 1 and not router_present and usage_files[0] == query_file:
+            continue
+        sample = ", ".join(usage_files[:3]) + (" …" if len(usage_files) > 3 else "")
+        label = f"class '.{hidden}'" if kind == "class" else f"attribute '[{hidden}]'"
+        usage = f".{hidden}" if kind == "class" else f"[{hidden}]"
+        issues.append(
+            f"hidden-by-default {label} (opacity:0/visibility:hidden) is only revealed via "
+            f"a one-shot document.querySelector in {query_file}:{query_line}"
+            + (f" (classList '{toggle}')" if toggle else "")
+            + f"; {len(usage_files)} other source file(s) render {usage} ({sample})"
+            + (" and the app renders routes asynchronously (<router-view>/createRouter)" if router_present else "")
+            + ". Elements mounted after that query never become visible — do not hide content by default; "
+            "if motion is needed animate transform only, or reveal per element after the route is ready (router.isReady())."
+        )
+    return issues
+
+
 def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
     workspace = _workspace(ctx)
     base = workspace.resolve((args.get("path") or ".").strip() or ".")
@@ -1252,6 +1428,16 @@ def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
     if base.is_file():
         if base.suffix.lower() in (".html", ".htm"):
             html_files.append(base)
+        # A single-file target (e.g. dist/index.html) still belongs to a project:
+        # collect sibling stylesheets so design-system and visibility checks see them.
+        parent = base.parent
+        for root, dirs, files in os.walk(parent):
+            dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
+            for name in files:
+                if name.lower().endswith(".css"):
+                    css_files.append(os.path.join(root, name))
+            if len(css_files) >= 40:
+                break
     else:
         for root, dirs, files in os.walk(base):
             dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
@@ -1287,7 +1473,8 @@ def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
             pass
     css_has_media = "@media" in css_blob
     css_has_vars = ":root" in css_blob and "--" in css_blob
-    issues = []
+    scan_root = base if base.is_dir() else base.parent
+    issues = _reveal_visibility_issues(str(scan_root), css_blob)
     pages = []
     shared_refs: dict[str, int] = {}
     total_inline = total_svg = total_table = 0
@@ -1554,19 +1741,34 @@ def _find_browser() -> str | None:
 
 async def web_screenshot(ctx: ToolContext, args: dict[str, Any]) -> str:
     workspace = _workspace(ctx)
-    target = workspace.resolve(args.get("path") or "")
-    if not target.is_file():
-        raise FileNotFoundError(f"file not found: {args.get('path')}")
-    if target.suffix.lower() not in (".html", ".htm"):
-        raise ValueError("web_screenshot only supports .html/.htm files")
     browser = _find_browser()
     if not browser:
         return (
             "[web_screenshot] no Chrome/Edge executable found. Install Chrome/Edge or set "
             "HAOYUAN_BROWSER to the browser executable."
         )
+    url_arg = str(args.get("url") or "").strip()
+    if url_arg:
+        if not url_arg.lower().startswith(("http://", "https://", "file:///")):
+            raise ValueError("url must start with http://, https:// or file:///")
+        url = url_arg
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", url.split("://", 1)[-1])[:60].strip("-") or "page"
+    else:
+        raw_path = str(args.get("path") or "").strip()
+        if not raw_path:
+            raise ValueError("web_screenshot requires either path (workspace HTML file) or url")
+        target = workspace.resolve(raw_path)
+        if target.is_dir():
+            target = target / "index.html"
+        if not target.is_file():
+            raise FileNotFoundError(f"file not found: {args.get('path')}")
+        if target.suffix.lower() not in (".html", ".htm"):
+            raise ValueError("web_screenshot only supports .html/.htm files")
+        url = target.as_uri()
+        slug = target.stem
     width = max(320, min(int(args.get("width") or 1440), 2560))
     height = max(240, min(int(args.get("height") or (6000 if args.get("full_page") else 900)), 20000))
+    settle_ms = max(500, min(int(args.get("wait_ms") or 3000), 15000))
     # Keep the screenshot inside the workspace so describe_image can read it
     # through SafeWorkspace; the hidden folder is ignored by web_audit.
     out_dir = workspace.root / ".haoyuan" / "screenshots"
@@ -1575,8 +1777,7 @@ async def web_screenshot(ctx: ToolContext, args: dict[str, Any]) -> str:
     if not ignore.exists():
         ignore.write_text("*\n", encoding="utf-8")
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    out = out_dir / f"{target.stem}-{width}x{height}-{stamp}.png"
-    url = target.as_uri()
+    out = out_dir / f"{slug}-{width}x{height}-{stamp}.png"
     with tempfile.TemporaryDirectory(prefix="haoyuan-shot-") as profile:
         command = [
             browser,
@@ -1584,6 +1785,11 @@ async def web_screenshot(ctx: ToolContext, args: dict[str, Any]) -> str:
             "--disable-gpu",
             "--hide-scrollbars",
             "--no-sandbox",
+            # Let module scripts load from file:// and give the app time to mount:
+            # without these two flags a Vite dist produced a blank 5.8 KB PNG.
+            "--allow-file-access-from-files",
+            "--disable-background-networking",
+            f"--virtual-time-budget={settle_ms}",
             f"--user-data-dir={profile}",
             f"--window-size={width},{height}",
             f"--screenshot={out}",
@@ -1604,6 +1810,24 @@ async def web_screenshot(ctx: ToolContext, args: dict[str, Any]) -> str:
         if not out.is_file() or out.stat().st_size == 0:
             detail = (proc.stderr or proc.stdout or "").strip()[:800]
             return f"[web_screenshot] capture failed (exit {proc.returncode}): {detail}"
+    # Text-readable DOM probe: a screenshot alone tells a text-only model nothing,
+    # and a blank/partially-hidden page must be reported as a failure to fix.
+    probe: dict[str, Any] = {}
+    issues: list[str] = []
+    try:
+        from tools import browser_probe
+
+        probe = await browser_probe.inspect(
+            browser,
+            url,
+            width=width,
+            height=max(600, min(height, 1400)),
+            wait_ms=min(settle_ms, 4000),
+            timeout=60,
+        )
+        issues = browser_probe.summarize_issues(probe)
+    except Exception as exc:  # noqa: BLE001 - probe failure must not lose the screenshot
+        probe = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200], "url": url}
     try:
         record = await ctx.runtime.storage.create_artifact(
             ctx.session_id, str(out), "screenshot", out.name, out.stat().st_size
@@ -1618,10 +1842,18 @@ async def web_screenshot(ctx: ToolContext, args: dict[str, Any]) -> str:
             "ok": True,
             "path": str(out),
             "artifact_id": artifact_id,
+            "url": url,
             "width": width,
             "height": height,
             "bytes": out.stat().st_size,
-            "note": "Screenshot saved as an artifact. Open it in the UI for visual verification; text-only models cannot inspect the image.",
+            "render_ok": not issues,
+            "issues": issues,
+            "render_check": probe,
+            "note": (
+                "Screenshot saved as an artifact. render_check is a headless-Chrome DOM probe after load+scroll: "
+                "require render_ok=true (render_check.hidden_text_blocks==0, no script/console errors, "
+                "visible_chars>0) before claiming visual delivery; fix every issue."
+            ),
         },
         ensure_ascii=False,
     )
@@ -1790,12 +2022,14 @@ def tool_specs(source: str = "coding") -> list[ToolSpec]:
             "path": {"type": "string", "description": "Generated plan/report HTML file."},
             "baseline": {"type": "string", "description": "Optional baseline project directory for data-card cross-checks."},
         }, ["path"], readonly=True, source=source),
-        _spec("web_screenshot", "Capture a workspace HTML page with headless Chrome/Edge at a viewport (default 1440x900). Use height>=6000 or full_page for long reports. Saves a PNG artifact for visual verification and delivery.", {
-            "path": {"type": "string", "description": "HTML file inside the workspace."},
+        _spec("web_screenshot", "Capture a workspace HTML page or an http(s) URL with headless Chrome/Edge at a viewport (default 1440x900). Use height>=6000 or full_page for long reports. Saves a PNG artifact AND returns render_check (DOM probe after load+scroll: hidden_text_blocks, hidden_samples, script/console errors, visible_chars, sections) so text-only models can detect blank or hidden content.", {
+            "path": {"type": "string", "description": "HTML file inside the workspace (or a directory containing index.html)."},
+            "url": {"type": "string", "description": "Optional http(s)/file URL to capture instead of a workspace path (e.g. the deployed site)."},
             "width": {"type": "integer", "description": "Viewport width; default 1440."},
             "height": {"type": "integer", "description": "Viewport height; default 900, or 6000 with full_page."},
             "full_page": {"type": "boolean", "description": "Use a tall viewport for a full-report capture."},
-        }, ["path"], readonly=True, source=source),
+            "wait_ms": {"type": "integer", "description": "Settle time for scripts/animations before capture; default 3000."},
+        }, [], readonly=True, source=source),
         _spec("describe_image", "Understand an image (screenshot/photo) with the hybrid vision path: if the main model supports vision, attach the image to the next model call (native); otherwise use the Qwen-VL sidecar and return text; if neither is configured, return a clear text-only notice.", {
             "path": {"type": "string", "description": "Image file inside the workspace (png/jpg/webp/gif)."},
             "prompt": {"type": "string", "description": "What to look for; default describes layout and visible problems."},

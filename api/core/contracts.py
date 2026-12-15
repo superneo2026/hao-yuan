@@ -37,6 +37,8 @@ class ToolResult(BaseModel):
     summary: str = ""
     artifact_id: str | None = None
     elapsed_ms: int = 0
+    attempts: int = 1
+    suppressed: bool = False
 
 
 class AgentSpec(BaseModel):

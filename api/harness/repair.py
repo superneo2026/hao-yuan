@@ -7,6 +7,10 @@ import re
 from configs.configs import REPAIR_REPEAT_ESCALATE
 
 _FAIL_RE = re.compile(r"^FAILED\s+(?P<node>[^\s]+)\s*-\s*(?P<err>.+)$", re.M)
+# pytest short summary also reports collection/import errors as:
+#   ERROR tests/test_order.py - ImportError: cannot import name 'x'
+#   ERROR tests/test_order.py::test_case - RuntimeError: ...
+_ERROR_RE = re.compile(r"^ERROR\s+(?P<node>[^\s:][^\s]*)(?:\s+-\s+(?P<err>.+))?$", re.M)
 _SECTION_RE = re.compile(r"^_{5,}\s*(?P<title>.+?)\s*_{5,}\s*$", re.M)
 _LOC_RE = re.compile(
     r"(?P<file>[\w./\\-]+\.(?:py|js|ts|tsx|java|go|rs|c|cpp))[\"']?,\s*line\s+(?P<line>\d+)"
@@ -17,43 +21,82 @@ _SHORT_TB_RE = re.compile(
 )
 _SHORT_LOC_RE = re.compile(r"(?P<file>[\w./\\-]+\.(?:py|js|ts|tsx|java|go|rs)):(?P<line>\d+):", re.M)
 _ASSERT_RE = re.compile(r"^\s*E\s+(?P<expr>.+)$", re.M)
-_SUMMARY_RE = re.compile(
-    r"(?P<failed>\d+)\s+failed(?:.*?(?P<passed>\d+)\s+passed)?.*?in\s+[\d.]+s", re.S
+# Any pytest summary line (e.g. "1 failed, 2 passed in 0.12s", "3 errors in 0.5s",
+# "1 failed, 1 error in 0.2s"). Collection-only runs report errors without "failed".
+_SUMMARY_LINE_RE = re.compile(
+    r"^(?=.*\b(?:failed|passed|errors?|skipped|deselected)\b).*\bin\s+[\d.]+s.*$",
+    re.M,
 )
+_COLLECT_PREFIX_RE = re.compile(r"^ERROR\s+collecting\s+", re.I)
 
 
 def parse_pytest(output: str) -> dict:
     text = output or ""
-    result: dict = {"summary": {"failed": 0, "passed": 0}, "failures": [], "raw_tail": text[-1500:]}
+    result: dict = {
+        "summary": {"failed": 0, "passed": 0, "errors": 0},
+        "failures": [],
+        "raw_tail": text[-1500:],
+    }
     try:
-        match = _SUMMARY_RE.search(text)
-        if match:
-            result["summary"]["failed"] = int(match.group("failed") or 0)
-            result["summary"]["passed"] = int(match.group("passed") or 0)
+        summary_lines = _SUMMARY_LINE_RE.findall(text)
+        if summary_lines:
+            line = summary_lines[-1]
+            failed = re.search(r"(\d+)\s+failed", line)
+            passed = re.search(r"(\d+)\s+passed", line)
+            errors = re.search(r"(\d+)\s+errors?", line)
+            result["summary"]["failed"] = int(failed.group(1)) if failed else 0
+            result["summary"]["passed"] = int(passed.group(1)) if passed else 0
+            result["summary"]["errors"] = int(errors.group(1)) if errors else 0
         nodes: dict[str, dict] = {}
         order: list[dict] = []
 
-        def node_info(node: str, error: str = "") -> dict:
+        def node_info(node: str, error: str = "", kind: str = "failed") -> dict:
             info = nodes.get(node)
             if info is None:
-                info = {"node": node, "error": error.strip()[:240], "exc": "", "locations": [], "asserts": []}
+                info = {
+                    "node": node,
+                    "kind": kind,
+                    "error": error.strip()[:240],
+                    "exc": "",
+                    "locations": [],
+                    "asserts": [],
+                }
                 nodes[node] = info
                 order.append(info)
             return info
 
-        for match in _FAIL_RE.finditer(text):
-            info = node_info(match.group("node"), match.group("err"))
-            exc_match = re.match(r"(?P<typ>[\w.]+(?:Error|Exception|Interrupt))\s*:?\s*(?P<rest>.*)", info["error"])
+        def fill_exc(info: dict) -> None:
+            exc_match = re.match(
+                r"(?P<typ>[\w.]+(?:Error|Exception|Interrupt))\s*:?\s*(?P<rest>.*)", info["error"]
+            )
             if exc_match:
                 info["exc"] = exc_match.group("typ")
+
+        for match in _FAIL_RE.finditer(text):
+            info = node_info(match.group("node"), match.group("err"))
+            fill_exc(info)
+
+        for match in _ERROR_RE.finditer(text):
+            node = match.group("node")
+            if node.lower() in ("collecting", "collecting:"):
+                continue
+            info = node_info(node, match.group("err") or "", kind="error")
+            fill_exc(info)
 
         parts = _SECTION_RE.split(text)
         for index in range(1, len(parts) - 1, 2):
             title, body = parts[index].strip(), parts[index + 1]
+            clean_title = _COLLECT_PREFIX_RE.sub("", title).strip()
             target = None
             for info in order:
                 tail = info["node"].split("::")[-1]
-                if tail == title or tail.split("[")[0] == title:
+                if (
+                    tail == title
+                    or tail.split("[")[0] == title
+                    or info["node"] == clean_title
+                    or tail == clean_title
+                    or tail.split("[")[0] == clean_title
+                ):
                     target = info
                     break
             if target is None:
@@ -98,7 +141,9 @@ def repair_guidance(failures: list[dict], history: list[tuple[str, int]]) -> str
     for known, attempts in history or []:
         if known == fingerprint:
             count = max(count, attempts + 1)
-    lines = [f"[repair loop] {len(failures)} failing test(s) detected:"]
+    has_errors = any(failure.get("kind") == "error" for failure in failures)
+    label = "failing test(s)/error(s)" if has_errors else "failing test(s)"
+    lines = [f"[repair loop] {len(failures)} {label} detected:"]
     for failure in failures[:5]:
         loc = f" @ {failure['locations'][0]}" if failure.get("locations") else ""
         lines.append(
@@ -148,9 +193,42 @@ def test_snippet(workspace: str, failures: list[dict], max_chars: int = 1600) ->
         return ""
 
 
+# Single source of truth for "does this shell command run tests". The repair loop
+# and the shell failure digest must agree, otherwise one of them silently skips
+# failures for a runner the other one recognises.
+_TEST_COMMAND_PATTERNS = (
+    r"\bpytest\b",
+    r"\bpy\.test\b",
+    r"\bunittest\b",
+    r"\bnose(?:tests)?\b",
+    r"\btox\b\s+",
+    r"\bnox\b\s+",
+    r"\bjest\b",
+    r"\bvitest\b",
+    r"\bmocha\b",
+    r"\bjasmine\b",
+    r"\bkarma\b",
+    r"\bnode\s+--test\b",
+    r"\bdeno\s+test\b",
+    r"\bplaywright\s+test\b",
+    r"\bnpm\s+(?:run\s+)?t(?:est)?\b",
+    r"\bpnpm\s+(?:run\s+)?t(?:est)?\b",
+    r"\byarn\s+(?:run\s+)?t(?:est)?\b",
+    r"\bbun\s+(?:run\s+)?test\b",
+    r"\bgo\s+test\b",
+    r"\bcargo\s+(?:test|nextest)\b",
+    r"\bmvn\b[^\n]*\btest\b",
+    r"\bgradlew?\b[^\n]*\btest\b",
+    r"\bdotnet\s+test\b",
+    r"\bphpunit\b",
+    r"\brspec\b",
+    r"\bmix\s+test\b",
+    r"\bctest\b",
+    r"\bflutter\s+test\b",
+    r"\bswift\s+test\b",
+)
+_TEST_COMMAND_RE = re.compile("|".join(_TEST_COMMAND_PATTERNS), re.I)
+
+
 def is_test_command(command: str) -> bool:
-    lowered = (command or "").lower()
-    return any(
-        hint in lowered
-        for hint in ("pytest", "unittest", "jest", "vitest", "mocha", "go test", "cargo test", "mvn test", "dotnet test")
-    )
+    return bool(_TEST_COMMAND_RE.search(command or ""))
