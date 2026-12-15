@@ -264,7 +264,7 @@ watch(
 <template>
   <aside class="kwt">
     <div class="kwt-head">
-      <button type="button" class="kwt-icon" title="收起侧栏" @click="emit('toggle-panel')"><KbIcon name="sidebar-out" :size="16" /></button>
+      <button type="button" class="kwt-icon" title="收起侧栏 (Ctrl+\)" aria-label="收起侧栏" @click="emit('toggle-panel')"><KbIcon name="sidebar-out" :size="16" /></button>
       <button type="button" class="kwt-icon" title="知识库首页" @click="emit('go-home')"><KbIcon name="home" :size="16" /></button>
       <span class="kwt-brand">豪源知识库</span>
       <div class="kwt-modes">
@@ -374,7 +374,7 @@ watch(
 
     <template v-else>
       <div class="kwt-outline">
-        <button type="button" class="kwt-outline-collapse" title="收起侧栏" @click="emit('toggle-panel')"><KbIcon name="chevron-left" :size="16" /></button>
+        <button type="button" class="kwt-outline-collapse" title="收起侧栏 (Ctrl+\)" aria-label="收起侧栏" @click="emit('toggle-panel')"><KbIcon name="chevron-left" :size="16" /></button>
         <div class="kwt-outline-title">{{ docTitle || '无标题页面' }}</div>
         <div class="kwt-scroll">
           <button

@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import { toast } from '../stores/app'
 import { useKnowledge } from '../knowledge/store.js'
 import { copyText } from '../knowledge/utils.js'
+import KbIcon from '../components/KbIcon.vue'
 import KnowledgeTree from '../components/knowledge/KnowledgeTree.vue'
 import KnowledgeDoc from '../components/knowledge/KnowledgeDoc.vue'
 import KnowledgeBase from '../components/knowledge/KnowledgeBase.vue'
@@ -69,6 +70,11 @@ function togglePanel() {
   }
   panelOpen.value = !panelOpen.value
   writePref(PANEL_KEY, panelOpen.value)
+}
+
+function expandPanel() {
+  panelOpen.value = true
+  writePref(PANEL_KEY, true)
 }
 
 function setTreeMode(mode) {
@@ -223,6 +229,17 @@ onBeforeUnmount(() => {
     </div>
 
     <main class="kws-main">
+      <button
+        v-if="!isMobile && !panelOpen"
+        type="button"
+        class="kws-expand-fab"
+        title="展开目录 (Ctrl+\)"
+        aria-label="展开目录"
+        @click="expandPanel"
+      >
+        <KbIcon name="sidebar-in" :size="16" />
+        <span>展开目录</span>
+      </button>
       <KnowledgeDoc
         v-if="isDoc"
         ref="docRef"
@@ -262,14 +279,45 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .kws { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; background: var(--kb-bg); color: var(--kb-ink); }
-.kws-tree { flex: 0 0 auto; display: flex; min-height: 0; }
-.kws-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.kws-tree { flex: 0 0 auto; display: flex; min-height: 0; width: 280px; overflow: hidden; transition: width .22s ease, opacity .18s ease; }
+.kws-main { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .kws-scrim { position: fixed; inset: 0; z-index: 60; background: rgba(31, 35, 41, .38); backdrop-filter: blur(2px); }
+.kws-expand-fab {
+  position: absolute;
+  top: 68px;
+  left: 14px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px 0 9px;
+  border: 1px solid var(--kb-line);
+  border-radius: 99px;
+  background: var(--kb-bg);
+  color: var(--kb-ink-2);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  box-shadow: var(--kb-shadow);
+  animation: kws-fab-in .18s ease-out;
+  transition: color .14s, border-color .14s, box-shadow .14s, transform .12s;
+}
+.kws-expand-fab:hover { color: var(--kb-blue); border-color: var(--kb-blue-line); box-shadow: var(--kb-shadow-lg); transform: translateY(-1px); }
+.kws-expand-fab:active { transform: translateY(0); }
+@keyframes kws-fab-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to { opacity: 1; transform: none; }
+}
 
+@media (min-width: 861px) {
+  .kws.panel-closed .kws-tree { width: 0; opacity: 0; pointer-events: none; }
+}
 .kws.mobile .kws-tree {
   position: fixed;
   inset: 0 auto 0 0;
   z-index: 70;
+  width: 280px;
   transform: translateX(-100%);
   transition: transform .22s ease;
   box-shadow: var(--kb-shadow-lg);

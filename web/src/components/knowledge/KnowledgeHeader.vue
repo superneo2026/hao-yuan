@@ -185,7 +185,15 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
 <template>
   <header ref="root" class="kwh">
     <div class="kwh-left">
-      <button type="button" class="kwh-icon" :title="panelOpen ? '收起目录' : '展开目录'" @click="emit('toggle-panel')">
+      <button
+        type="button"
+        class="kwh-icon kwh-panel-toggle"
+        :class="{ closed: !panelOpen }"
+        :title="panelOpen ? '收起目录 (Ctrl+\\)' : '展开目录 (Ctrl+\\)'"
+        :aria-label="panelOpen ? '收起目录' : '展开目录'"
+        :aria-expanded="panelOpen"
+        @click="emit('toggle-panel')"
+      >
         <KbIcon :name="panelOpen ? 'sidebar-out' : 'sidebar-in'" :size="17" />
       </button>
       <nav class="kwh-crumbs">
@@ -396,10 +404,12 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
 .kwh-mode { padding: 0 6px; border-radius: 99px; background: var(--kb-blue-soft); color: var(--kb-blue); font-size: 11px; }
 
 .kwh-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.kwh-icon { width: 32px; height: 32px; display: grid; place-items: center; border: none; border-radius: 8px; background: transparent; color: var(--kb-muted); cursor: pointer; }
+.kwh-icon { width: 32px; height: 32px; display: grid; place-items: center; border: none; border-radius: 8px; background: transparent; color: var(--kb-muted); cursor: pointer; transition: background .14s, color .14s; }
 .kwh-icon:hover,
 .kwh-icon.active { background: var(--kb-hover); color: var(--kb-ink); }
 .kwh-icon.on { color: var(--kb-blue); }
+.kwh-panel-toggle.closed { background: var(--kb-blue-soft); color: var(--kb-blue); }
+.kwh-panel-toggle.closed:hover { background: var(--kb-hover); color: var(--kb-blue); }
 .kwh-share {
   display: inline-flex;
   align-items: center;
