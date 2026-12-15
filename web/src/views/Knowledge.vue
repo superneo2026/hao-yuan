@@ -995,7 +995,7 @@ onMounted(async () => {
     </aside>
 
     <section class="kb-body">
-      <header class="kb-toolbar">
+      <header class="kb-toolbar" :class="{ 'is-home': nav === 'home' }">
         <button class="icon-btn menu-btn" title="菜单" @click="sidebarOpen = true"><Icon name="menu" :size="17" /></button>
         <button v-if="sideCollapsed" class="icon-btn side-open-btn" title="展开知识树" @click="expandSidebar"><Icon name="panel" :size="17" /></button>
         <div class="crumbs">
@@ -1004,20 +1004,22 @@ onMounted(async () => {
             <span class="crumb" :class="{ last: index === crumbs.length - 1 }">{{ crumb }}</span>
           </template>
         </div>
-        <div class="tool-search">
-          <Icon name="search" :size="15" />
-          <input
-            v-model="query"
-            placeholder="搜索全部知识库…"
-            @input="onQueryInput"
-            @keydown.enter="doSearch"
-          />
-          <button v-if="query" class="clear-mini" @click="resetSearch"><Icon name="close" :size="12" /></button>
-        </div>
-        <div class="tool-actions">
-          <button class="btn ghost sm hide-sm" :disabled="loading" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
-          <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建</button>
-        </div>
+        <template v-if="nav !== 'home'">
+          <div class="tool-search">
+            <Icon name="search" :size="15" />
+            <input
+              v-model="query"
+              placeholder="搜索全部知识库…"
+              @input="onQueryInput"
+              @keydown.enter="doSearch"
+            />
+            <button v-if="query" class="clear-mini" @click="resetSearch"><Icon name="close" :size="12" /></button>
+          </div>
+          <div class="tool-actions">
+            <button class="btn ghost sm hide-sm" :disabled="loading" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
+            <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建</button>
+          </div>
+        </template>
       </header>
 
       <div ref="scrollRef" class="kb-scroll">
@@ -1036,6 +1038,7 @@ onMounted(async () => {
               <div class="hero-actions">
                 <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建文档</button>
                 <button class="btn ghost sm" @click="openBaseModal()"><Icon name="database" :size="14" /> 创建知识库</button>
+                <button class="btn ghost sm" :disabled="loading" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
               </div>
             </div>
 
@@ -1443,6 +1446,7 @@ onMounted(async () => {
 /* ---------- Body / toolbar ---------- */
 .kb-body { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .kb-toolbar { display: flex; align-items: center; gap: 12px; padding: 11px 20px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 72%, transparent); backdrop-filter: blur(14px); flex-shrink: 0; }
+.kb-toolbar.is-home { border-bottom: none; background: transparent; backdrop-filter: none; padding-top: 8px; padding-bottom: 0; }
 .kb-toolbar .menu-btn { display: none; }
 .kb-toolbar .side-open-btn { display: none; }
 .crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 1; }
