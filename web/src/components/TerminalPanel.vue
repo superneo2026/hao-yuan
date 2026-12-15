@@ -299,17 +299,31 @@ function handleKey(surface, event) {
     resetViewOffset(surface, true)
     return false
   }
-  if (meta && event.shiftKey && key === 'c' && surface.term.hasSelection()) {
+  if (meta && key === 'c' && event.shiftKey && surface.term.hasSelection()) {
     event.preventDefault()
     navigator.clipboard?.writeText(surface.term.getSelection()).catch(() => {})
     return false
   }
-  if (meta && event.shiftKey && key === 'v') {
+  if (meta && key === 'insert' && surface.term.hasSelection()) {
+    event.preventDefault()
+    navigator.clipboard?.writeText(surface.term.getSelection()).catch(() => {})
+    return false
+  }
+  if (event.key === 'Enter' && event.shiftKey && !meta) {
+    event.preventDefault()
+    event.stopPropagation()
+    sendInput(surface, '\n')
+    return false
+  }
+  if ((meta && key === 'v') || (!meta && event.shiftKey && key === 'insert')) {
     event.preventDefault()
     navigator.clipboard
       ?.readText()
       .then((text) => {
-        if (text) surface.term.paste(text)
+        if (text) {
+          surface.term.paste(text)
+          surface.term.focus()
+        }
       })
       .catch(() => {})
     return false

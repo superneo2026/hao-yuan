@@ -774,7 +774,10 @@ def _normalize_output_target(raw: str) -> str | None:
     if duplicate:
         value = duplicate.group(1)
     if _DRIVE_PATH_RE.match(value):
-        return os.path.normpath(value.replace("/", "\\"))
+        normalized = os.path.normpath(value.replace("/", "\\"))
+        if len(normalized) > 3 and normalized.endswith(("\\", "/")):
+            normalized = normalized.rstrip("\\/")
+        return normalized
     return os.path.normpath(value) if os.path.isabs(value) else None
 
 

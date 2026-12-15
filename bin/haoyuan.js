@@ -289,7 +289,7 @@ async function web(options = {}) {
   });
 }
 
-async function ensureServer() {
+async function ensureServer(options = {}) {
   const running = await healthyPort(readApiPort());
   if (running) return { port: running, child: null };
 
@@ -350,7 +350,7 @@ async function ensureServer() {
     });
   });
 
-  log(`服务已就绪: http://127.0.0.1:${port}`);
+  if (!options.quiet) log(`服务已就绪: http://127.0.0.1:${port}`);
   return { port, child };
 }
 
@@ -539,7 +539,57 @@ function configCommand({ open = false } = {}) {
   );
 }
 
+async function tuiChat(options = {}) {
+  const existing = await healthyPort(readApiPort());
+  if (!existing) {
+    process.stdout.write(`${C.dim}[HaoYuan] 正在启动本地服务（首次运行可能需要一些时间）...${C.reset}\n`);
+  }
+  const { port, child: serverChild } = await ensureServer({ quiet: true });
+  const { runTui } = require("./tui");
+  const code = await runTui({
+    version: VERSION,
+    root: ROOT,
+    cwd: process.cwd(),
+    port,
+    serverChild,
+    modelOption: options.model || "",
+    apiJson: (method, apiPath, body) => apiJson(port, method, apiPath, body),
+    headers: apiHeaders,
+    openBrowser: (url) => openBrowser(url),
+    stopServer: () => {
+      if (serverChild) stopLocalServer(port);
+    },
+    checkUpdate: () => {
+      const invocation = engineInvocation(["update", "--check", "--json"]);
+      if (!invocation) throw new Error("未找到 Python，无法检查更新。");
+      const checked = spawnSync(invocation.cmd, invocation.args, {
+        cwd: ROOT,
+        encoding: "utf8",
+        env: process.env,
+      });
+      try {
+        return JSON.parse(String(checked.stdout || "").trim());
+      } catch {
+        return null;
+      }
+    },
+    applyUpdate: () => runEngine(["update", "--yes"], { stdio: "inherit" }),
+  });
+  if (code) process.exitCode = code;
+}
+
 async function chat(options = {}) {
+  const useTui =
+    options.tui !== false &&
+    !options.plain &&
+    process.stdin.isTTY &&
+    process.stdout.isTTY &&
+    !process.env.HAOYUAN_PLAIN &&
+    process.env.TERM !== "dumb";
+  if (useTui) {
+    await tuiChat(options);
+    return;
+  }
   const { port, child: serverChild } = await ensureServer();
 
   const die = (msg) => {
@@ -1314,7 +1364,7 @@ function printHelp() {
       "用法: haoyuan [命令] [选项]",
       "",
       "命令:",
-      "  haoyuan          终端对话（默认）",
+      "  haoyuan          终端对话（默认，交互式 TUI）",
       "  haoyuan web      启动服务并打开网页",
       "  haoyuan version  显示版本号",
       "  haoyuan status   查看统一引擎状态",
@@ -1332,6 +1382,7 @@ function printHelp() {
       "选项:",
       "  -V, --version    显示版本号",
       "  --model x/y      指定模型（如 --model deepseek/deepseek-flash）",
+      "  --plain          使用纯文本终端模式（也可设置 HAOYUAN_PLAIN=1）",
       "  --no-open        web 启动后不打开浏览器",
       "  --no-build       setup 时跳过前端构建",
       "",
@@ -1366,7 +1417,7 @@ async function main() {
     return;
   }
   if (command === "" || command === "chat" || command === "--model") {
-    await chat({ model: modelFlag });
+    await chat({ model: modelFlag, plain: flags.has("--plain") });
     return;
   }
   if (command === "web" || command === "start" || command === "serve") {

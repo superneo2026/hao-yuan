@@ -128,8 +128,9 @@ haoyuan web
 
 | Command | Purpose |
 |---|---|
-| `haoyuan` | Terminal chat (streaming output, tool calls, approval prompts) |
+| `haoyuan` | Terminal chat (interactive full-screen TUI: streaming Markdown, tool cards, modal approvals, model/session switchers) |
 | `haoyuan --model x/y` | Start chat with a specific model (e.g. `--model deepseek/deepseek-flash`) |
+| `haoyuan --plain` | Plain-text terminal mode (or `HAOYUAN_PLAIN=1`; non-TTY falls back automatically) |
 | `haoyuan web` | Start the service and open the web UI automatically |
 | `haoyuan web --no-open` | Start the service without opening a browser |
 | `haoyuan --version` / `-V` | Show the version |
@@ -138,7 +139,9 @@ haoyuan web
 | `haoyuan setup` | Install dependencies only |
 | `haoyuan help` | Show help |
 
-In-terminal commands: `/models` to view/select a model (choose by number, or `/model x/y` to select directly), `/new` to create a session, `/web` to open the current session in a browser, `/cancel` to cancel the current task, `/exit` to quit (Ctrl+C also works).
+The default terminal experience is an opencode / Hermes / Claude Code-aligned full-screen TUI: truecolor (24-bit) with automatic 256-color fallback, gradient header/logo/prompt accents, streaming Markdown with headings/lists/quotes/tables and syntax-highlighted full-width code blocks, collapsible reasoning (`Ctrl+O`), colored tool cards with icons, diff previews with addition/deletion counts in approval modals, a live right-hand plan sidebar fed by `plan.updated` (progress bar, current step, done/failed/skipped states, `Ctrl+B` toggle, automatic hide with header progress on narrow terminals), arrow-key approval/question modals (custom answers and skip supported), `/` command completion, `Ctrl+P` command palette, `Ctrl+R` history search, searchable model picker and session switcher, multiline input (`Ctrl+J` / `Shift+Enter`), clipboard paste (`Ctrl+V` / `Shift+Insert`, reading the system clipboard or OSC 52, and `Ctrl+V` in the web terminal), context usage bar and cost, completion duration/tool counts, input history, `PgUp`/`PgDn` and mouse-wheel scrolling limited to the conversation area (bottom prompt, right plan sidebar, and top status bar stay fixed), status badges, git branch display, resize-aware layout, and terminal restoration on exit.
+
+In-terminal commands: `/models` or `/model [x/y]` to select/switch models, `/new` to create a session, `/sessions` to switch recent sessions, `/web` to open the current session in a browser, `/cancel` to cancel the current task, `/help` for shortcuts, `/update` to check for updates, `/exit` to quit (Ctrl+C also works; `Ctrl+X N/M/L` for new/model/sessions).
 
 The web UI defaults to `http://127.0.0.1:8030` and increments the port automatically when it is in use. Without a model key, the built-in `mock` model still runs sessions, tool calls, approvals, and the frontend end to end.
 

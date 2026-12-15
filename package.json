@@ -35,7 +35,7 @@
     "start": "node bin/haoyuan.js start",
     "engine": "node bin/haoyuan-engine.js",
     "doctor": "node bin/haoyuan-engine.js doctor",
-    "test": "node --test tests/version.test.js"
+    "test": "node --test tests/version.test.js tests/tui.test.js"
   },
   "engines": {
     "node": ">=18"
