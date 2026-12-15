@@ -128,6 +128,14 @@ const connectorMessages = {
 
 // 角色/知识库等新增能力的补充翻译（不在主 messages 大表内，避免逐块改动）
 const EXTRA_I18N = {
+  'supervisor.clearChat': { 'zh-CN': '清空消息', 'zh-TW': '清空訊息', en: 'Clear messages' },
+  'supervisor.clearChatConfirm': {
+    'zh-CN': '确定清空当前对话的全部消息？此操作不可恢复。',
+    'zh-TW': '確定清空目前對話的全部訊息？此操作不可復原。',
+    en: 'Clear all messages in this conversation? This cannot be undone.'
+  },
+  'supervisor.cleared': { 'zh-CN': '消息已清空', 'zh-TW': '訊息已清空', en: 'Messages cleared' },
+  'supervisor.noMessages': { 'zh-CN': '当前没有可清空的消息', 'zh-TW': '目前沒有可清空的訊息', en: 'No messages to clear' },
   'nav.knowledge': { 'zh-CN': '知识库', 'zh-TW': '知識庫', en: 'Knowledge', ja: 'ナレッジ', de: 'Wissen', ko: '지식 베이스', fr: 'Connaissances', es: 'Conocimiento', 'pt-BR': 'Conhecimento', it: 'Conoscenza', pl: 'Wiedza' },
   'nav.data': { 'zh-CN': '数据管理', 'zh-TW': '資料管理', en: 'Data', ja: 'データ管理', de: 'Daten', ko: '데이터 관리', fr: 'Données', es: 'Datos', 'pt-BR': 'Dados', it: 'Dati', pl: 'Dane' },
   'chat.kbLabel': { 'zh-CN': '知识库', 'zh-TW': '知識庫', en: 'Knowledge', ja: 'ナレッジ', de: 'Wissen', ko: '지식 베이스', fr: 'Connaissances', es: 'Conocimiento', 'pt-BR': 'Conhecimento', it: 'Conoscenza', pl: 'Wiedza' },

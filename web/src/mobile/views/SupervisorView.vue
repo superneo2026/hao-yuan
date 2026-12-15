@@ -139,6 +139,24 @@ function resetChat() {
   question.value = ''
 }
 
+async function clearMessages() {
+  if (busy.value) return
+  if (!messages.value.length) {
+    toast(t('supervisor.noMessages'), 'info')
+    return
+  }
+  if (!window.confirm(t('supervisor.clearChatConfirm'))) return
+  try {
+    if (chatId.value) await api.supervisorClearMessages(chatId.value)
+    messages.value = []
+    question.value = ''
+    scrollDown()
+    toast(t('supervisor.cleared'), 'good', 1800)
+  } catch (error) {
+    toast(error.message, 'bad')
+  }
+}
+
 function fillHint(key) {
   question.value = (t(key) || '').replace(/[“”"]/g, '')
   send()
@@ -239,6 +257,15 @@ onMounted(() => {
           {{ t('supervisor.summary', { active, alerts }) }}
         </span>
       </div>
+      <button
+        type="button"
+        class="sup-icon"
+        :aria-label="t('supervisor.clearChat')"
+        :disabled="busy || !messages.length"
+        @click="clearMessages"
+      >
+        <Icon name="trash2" :size="19" />
+      </button>
       <button type="button" class="sup-icon" :aria-label="t('supervisor.newChat')" @click="resetChat">
         <Icon name="plus" :size="19" />
       </button>
@@ -344,6 +371,7 @@ onMounted(() => {
 .sup-head-copy span { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 10.5px; }
 .sup-icon { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface) 70%, transparent); color: var(--ink-2); }
 .sup-icon:active { background: var(--surface-3); }
+.sup-icon:disabled { opacity: .35; }
 .sup-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 8px 12px 6px; }
 .sup-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
 .sup-empty b { font-size: 18px; letter-spacing: -.03em; }

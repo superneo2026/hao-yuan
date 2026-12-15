@@ -379,6 +379,7 @@ export const api = {
   supervisorChats: () => request('/api/supervisor/chats'),
   supervisorMessages: (chatId) => request(`/api/supervisor/chats/${encodeURIComponent(chatId)}/messages`),
   supervisorCreateChat: () => request('/api/supervisor/chats', { method: 'POST' }),
+  supervisorClearMessages: (chatId) => request(`/api/supervisor/chats/${encodeURIComponent(chatId)}/messages`, { method: 'DELETE' }),
   supervisorDeleteChat: (chatId) => request(`/api/supervisor/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' }),
 
   orchestrations: (params = {}) => request(`/api/orchestrations${qs(params)}`),

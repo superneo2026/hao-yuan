@@ -387,6 +387,17 @@ async def chat_messages(chat_id: str):
     return _envelope(rows)
 
 
+@router.delete("/supervisor/chats/{chat_id}/messages")
+async def clear_chat_messages(chat_id: str):
+    harness = harness_instance()
+    await harness.storage._write("DELETE FROM supervisor_messages WHERE chat_id=?", (chat_id,))
+    await harness.storage._write(
+        "UPDATE supervisor_chats SET title=?, updated_at=? WHERE id=?",
+        ("New conversation", now(), chat_id),
+    )
+    return _envelope({"cleared": chat_id})
+
+
 @router.delete("/supervisor/chats/{chat_id}")
 async def delete_chat(chat_id: str):
     harness = harness_instance()

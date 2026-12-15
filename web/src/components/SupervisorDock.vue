@@ -277,6 +277,24 @@ function resetChat() {
   view.value = 'chat'
 }
 
+async function clearMessages() {
+  if (busy.value) return
+  if (!messages.value.length) {
+    toast(t('supervisor.noMessages'), 'info')
+    return
+  }
+  if (!window.confirm(t('supervisor.clearChatConfirm'))) return
+  try {
+    if (chatId.value) await api.supervisorClearMessages(chatId.value)
+    messages.value = []
+    question.value = ''
+    view.value = 'chat'
+    toast(t('supervisor.cleared'), 'good', 1800)
+  } catch (error) {
+    toast(error.message, 'bad')
+  }
+}
+
 async function openHistory() {
   view.value = 'history'
   await loadChats()
@@ -558,6 +576,14 @@ onBeforeUnmount(() => {
           >
             <Icon :name="expanded ? 'minimize' : 'maximize'" :size="14" />
           </button>
+          <button
+            class="icon-btn"
+            :title="t('supervisor.clearChat')"
+            :disabled="busy || !messages.length"
+            @click="clearMessages"
+          >
+            <Icon name="trash2" :size="14" />
+          </button>
           <button class="icon-btn" :title="t('supervisor.newChat')" @click="resetChat">
             <Icon name="plus" :size="14" />
           </button>
@@ -778,6 +804,7 @@ onBeforeUnmount(() => {
 .sup-title b { font-size: 13px; letter-spacing: -.01em; }
 .sup-title span { font-size: 10.5px; color: var(--muted); }
 .sup-head .icon-btn { width: 27px; height: 27px; }
+.sup-head .icon-btn:disabled { opacity: .35; cursor: not-allowed; }
 .sup-meta {
   display: flex;
   align-items: center;
