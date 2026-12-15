@@ -1238,10 +1238,31 @@ class TuiApp {
     this.runCommand(chosen ? chosen.cmd : "");
   }
 
+  async exitTerminal() {
+    this.clearInput();
+    if (this.state.busy && this.state.sessionId && this.opts && this.opts.apiJson) {
+      try {
+        await Promise.race([
+          Promise.resolve(
+            this.opts.apiJson("POST", `/api/sessions/${encodeURIComponent(this.state.sessionId)}/cancel`, {})
+          ).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1200)),
+        ]);
+      } catch {
+        /* ignore cancel failure while exiting */
+      }
+    }
+    this.shutdown(0);
+  }
+
   async submitInput() {
     const raw = this.input.text;
     const text = raw.trim();
     if (!text) return;
+    if (/^(exit|quit)$/i.test(text)) {
+      await this.exitTerminal();
+      return;
+    }
     if (text.startsWith("/")) {
       this.clearInput();
       await this.runCommand(text);
@@ -1265,7 +1286,7 @@ class TuiApp {
     const cmd = parts[0].toLowerCase();
     const arg = (parts[1] || "").trim();
     if (cmd === "/exit" || cmd === "/quit") {
-      this.shutdown(0);
+      await this.exitTerminal();
       return;
     }
     if (cmd === "/help") {
@@ -3071,7 +3092,7 @@ class TuiApp {
       `  ${ansi({ fg: P.bright, bold: true }, "/web")}             在浏览器打开当前会话`,
       `  ${ansi({ fg: P.bright, bold: true }, "/cancel")}          取消当前任务`,
       `  ${ansi({ fg: P.bright, bold: true }, "/update")}          检查并更新豪源`,
-      `  ${ansi({ fg: P.bright, bold: true }, "/exit")}            退出终端对话`,
+      `  ${ansi({ fg: P.bright, bold: true }, "/exit")}            退出终端对话（输入 exit / quit 同样退出）`,
     ];
   }
 

@@ -226,7 +226,7 @@ function stopLocalServer(port) {
       }
       return pids.size > 0;
     }
-    const result = spawnSync("lsof", ["-ti", `tcp:${port}`], { encoding: "utf8" });
+    const result = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" });
     const pids = (result.stdout || "").split(/\s+/).filter((pid) => /^\d+$/.test(pid));
     for (const pid of pids) {
       spawnSync("kill", ["-TERM", pid], { stdio: "ignore" });
@@ -557,7 +557,19 @@ async function tuiChat(options = {}) {
     headers: apiHeaders,
     openBrowser: (url) => openBrowser(url),
     stopServer: () => {
-      if (serverChild) stopLocalServer(port);
+      if (!serverChild) return;
+      try {
+        serverChild.kill("SIGTERM");
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (serverChild.stdout) serverChild.stdout.destroy();
+        if (serverChild.stderr) serverChild.stderr.destroy();
+        serverChild.unref();
+      } catch {
+        /* ignore */
+      }
     },
     checkUpdate: () => {
       const invocation = engineInvocation(["update", "--check", "--json"]);
@@ -575,7 +587,7 @@ async function tuiChat(options = {}) {
     },
     applyUpdate: () => runEngine(["update", "--yes"], { stdio: "inherit" }),
   });
-  if (code) process.exitCode = code;
+  process.exit(code || 0);
 }
 
 async function chat(options = {}) {

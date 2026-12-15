@@ -644,7 +644,7 @@ def _pids_on_port(port: int) -> set[int]:
     if lsof:
         try:
             result = subprocess.run(
-                [lsof, "-ti", f"tcp:{port}"],
+                [lsof, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
                 capture_output=True,
                 text=True,
                 timeout=15,

@@ -269,6 +269,17 @@ test("clipboard shortcuts paste system or OSC52 clipboard text", () => {
   assert.equal(app.input.cursor, "hello\nworld".length);
 });
 
+test("exit, quit, /exit and /quit all quit the terminal", async () => {
+  const app = makeApp();
+  const exits = [];
+  app.shutdown = (code) => exits.push(code);
+  for (const value of ["exit", "quit", "/exit", "/quit", " EXIT "]) {
+    app.input = { text: value, cursor: value.length };
+    await app.submitInput();
+  }
+  assert.deepEqual(exits, [0, 0, 0, 0, 0]);
+});
+
 test("wheel keys scroll only the conversation viewport", () => {
   const app = makeApp();
   app.rows = 20;
