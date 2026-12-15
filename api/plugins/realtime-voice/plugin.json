@@ -1,0 +1,15 @@
+{
+  "name": "realtime-voice",
+  "title": "Realtime Voice Kit",
+  "version": "1.0.0",
+  "description": "Realtime voice conversation kit: KWS/ASR/TTS model manager with health readiness, client_msg_id idempotent message merge, pure white theme, task panels and >=25-item selftest.",
+  "author": "HaoYuan",
+  "requires": ["coding"],
+  "default_enabled": true,
+  "backend": "plugin.py",
+  "contributes": {
+    "tools": ["realtime_voice_kit"],
+    "skills": true
+  },
+  "permissions": ["tools", "skills"]
+}

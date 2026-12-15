@@ -40,6 +40,30 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"((?:令牌|密钥|密码|口令|私钥)\s*[:：]\s*)([^\s，。；;\"']{8,})"),
         r"\1" + _MASK,
     ),
+    # Uppercase env-style credentials: DEEPSEEK_API_KEY=... / GITEE_TOKEN=...
+    # (handles both `=` and `:` and quoted JSON/Python dict forms).
+    (
+        re.compile(
+            r"((?<![A-Za-z0-9_])(?:[A-Za-z0-9]+_)*(?:API_KEY|SECRET_KEY|ACCESS_KEY|PRIVATE_KEY|"
+            r"SECRET|TOKEN|PASSWORD|PASSWD)\s*[\"']?\s*[:=]\s*[\"']?)"
+            r"([^\s\"'`,;#）)\]}]{4,})",
+            re.I,
+        ),
+        r"\1" + _MASK,
+    ),
+    # Standalone provider tokens (OpenAI/DeepSeek style `sk-...`, `ghp_...`).
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), _MASK),
+    (re.compile(r"\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{12,}"), _MASK),
+    # Bare Bearer tokens outside an Authorization header (logs, curl output).
+    (re.compile(r"(\bBearer\s+)([A-Za-z0-9._\-+/=]{8,})", re.I), r"\1" + _MASK),
+    # PEM private key blocks (multiline body masked, keep markers).
+    (
+        re.compile(
+            r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)(.*?)(-----END [A-Z ]*PRIVATE KEY-----)",
+            re.S,
+        ),
+        r"\1\n" + _MASK + r"\n\3",
+    ),
 )
 
 

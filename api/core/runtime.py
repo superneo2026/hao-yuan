@@ -77,6 +77,8 @@ from core.context import compress_tool_output
 from core.contracts import ToolCall, ToolContext, ToolResult
 from core.diagnostics import collect as collect_diagnostics
 from core.instructions import addition_message, classify_instruction, interrupt_message, interrupt_notice
+from core.links import truncate_preserving_url
+from core.redact import redact_text, redact_value
 from harness import deliverable as deliverable_check
 from harness import durability, reference, repair, repoindex, sysinfo, vision
 from harness.skills import SkillLibrary
@@ -1171,7 +1173,7 @@ def task_summary_text(
     lines = ["## 任务收尾总结", "", f"**状态**：{labels.get(status, status or '未知')}"]
     goal = re.sub(r"\s+", " ", str(session.get("first_question") or state.get("user_text") or "")).strip()
     if goal:
-        lines.append(f"**目标**：{goal[:220]}{'…' if len(goal) > 220 else ''}")
+        lines.append(f"**目标**：{truncate_preserving_url(goal, 220)}")
     if state.get("started_at"):
         seconds = max(0, int(time.time() - float(state["started_at"])))
         suffix = f" · {state.get('total_steps')} 步" if state.get("total_steps") else ""
@@ -2975,7 +2977,7 @@ class AgentRuntime:
         delivery["status"] = status
         goal = re.sub(r"\s+", " ", str(session.get("first_question") or state.get("user_text") or "")).strip()
         if goal:
-            delivery["goal"] = goal[:220]
+            delivery["goal"] = truncate_preserving_url(goal, 220)
         if state.get("started_at"):
             try:
                 delivery["elapsed_s"] = max(0, int(time.time() - float(state["started_at"])))
@@ -3417,6 +3419,14 @@ class AgentRuntime:
             run_id=state.get("run_id") or "",
         )
         result = await self.tools.execute(call, ctx, timeout_s=self._call_timeout(call))
+        if isinstance(result.result, str):
+            result.result = redact_text(result.result)
+        elif result.result is not None:
+            result.result = redact_value(result.result)
+        if isinstance(result.error, str) and result.error:
+            result.error = redact_text(result.error)
+        if isinstance(result.summary, str) and result.summary:
+            result.summary = redact_text(result.summary)
         if result.ok and call.name in IDEMPOTENT_TOOLS:
             await durability.record_effect(self.storage, session["id"], state["total_steps"], call.name, call.arguments, str(result.result), workspace)
         return result
@@ -3431,7 +3441,7 @@ class AgentRuntime:
             directory = TOOL_LOGS_DIR / self._safe_component(session_id, "session")
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / f"{self._safe_component(call_id, uuid.uuid4().hex[:12])}.log"
-            path.write_text(text, encoding="utf-8", errors="replace")
+            path.write_text(redact_text(text), encoding="utf-8", errors="replace")
             return str(path)
         except OSError:
             return ""
@@ -3475,6 +3485,7 @@ class AgentRuntime:
                 if log_path:
                     compressed += f"\n[full output: {log_path}]"
             payload["result"] = compressed
+        payload = redact_value(payload)
         text = json.dumps(payload, ensure_ascii=False, default=str)
         if len(text) > TOOL_RESULT_CONTEXT_CHARS:
             # Cut at a line boundary when possible so the model never sees half a line.

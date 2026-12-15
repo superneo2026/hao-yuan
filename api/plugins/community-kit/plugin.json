@@ -1,0 +1,15 @@
+{
+  "name": "community-kit",
+  "title": "Full-stack Community Kit",
+  "version": "1.0.0",
+  "description": "Complete FastAPI+SQLite+Vue community template: auth/login, RBAC, posts, replies, likes, favorites, notifications, accepted answers, admin moderation, search, tags, profiles, leaderboard and pytest flows.",
+  "author": "HaoYuan",
+  "requires": ["coding"],
+  "default_enabled": true,
+  "backend": "plugin.py",
+  "contributes": {
+    "tools": ["community_kit"],
+    "skills": true
+  },
+  "permissions": ["tools", "skills"]
+}

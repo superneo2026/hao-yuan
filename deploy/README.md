@@ -46,3 +46,28 @@ python api/haoyuan_engine.py deploy                    # update / deploy
 部署在 nginx Basic Auth 后面时，这两个精确路径需要在站点配置里 `auth_basic off`，
 否则爬虫只会拿到 401 而放弃收录；站点其余路径（`/`、`/assets/` 等）的
 Basic Auth 保持不变。
+
+## 交付门禁与发布闭环
+
+上线前固定执行：
+
+```
+cd api && python -m pytest -q
+cd web && npm run build
+python api/haoyuan_engine.py doctor
+python api/haoyuan_engine.py serve --port 0 --detach --no-web --data-dir <tmp>   # 然后 status → stop
+node web/scripts/ui-gate.mjs http://127.0.0.1:8030
+python api/haoyuan_engine.py deploy --no-pull --detach --no-open
+```
+
+部署后验证 `http://127.0.0.1:8030/`、`/api/health`、`/api/models` 返回 200，
+核对 `api/data/runtime.json` 中 `api_port`/`server_pid`/`version` 与实际监听一致。
+回滚：停止服务后 `git checkout <上一版本>`，恢复 `api/data` 备份，再重新构建前端并启动。
+
+## 通用交付 Kit（默认启用）
+
+- `web-delivery`：`static-server.mjs`（gzip/br、CSP、immutable 缓存、SPA 回退、robots/sitemap）、平衡标题 Hero、Gallery/Lightbox、`self-test.mjs`。
+- `community-kit`：FastAPI + SQLite + Vue 社区模板（认证/RBAC/发帖/回复/点赞/收藏/通知/采纳/审核/搜索/个人主页/榜单）。
+- `realtime-voice`：KWS/ASR 模型管理器（`你好豪源`）、`client_msg_id` 去重、纯白主题、≥25 项自测模板。
+
+每个 Kit 均可通过对应工具 `web_delivery_kit` / `community_kit` / `realtime_voice_kit` 查看与安装到工作区。

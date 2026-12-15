@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { toast } from '../stores/app'
 import { t } from '../i18n'
+import { sanitizeHttpUrl } from '../utils/links'
 import Icon from './Icon.vue'
 
 const props = defineProps({
@@ -12,10 +13,13 @@ const copiedKey = ref('')
 let copiedTimer = null
 
 const access = computed(() => props.delivery?.access || {})
-const deployUrl = computed(() => String(access.value.deploy_url || ''))
+const deployUrl = computed(() => sanitizeHttpUrl(access.value.deploy_url || ''))
+const deployUrlRaw = computed(() => String(access.value.deploy_url || ''))
 const previews = computed(() => {
   const list = Array.isArray(access.value.previews) ? access.value.previews : []
-  return list.filter((url) => url && url !== deployUrl.value)
+  return list
+    .map((url) => sanitizeHttpUrl(url))
+    .filter((url) => url && url !== deployUrl.value)
 })
 const state = computed(() => String(access.value.state || (deployUrl.value ? 'unverified' : 'none')))
 const stateLabel = computed(() => {
@@ -47,7 +51,7 @@ const unverified = computed(() => {
   const list = props.delivery?.unverified || props.delivery?.unverified_items || []
   return Array.isArray(list) ? list.filter(Boolean) : []
 })
-const hasDeploy = computed(() => !!deployUrl.value)
+const hasDeploy = computed(() => !!deployUrlRaw.value)
 
 async function copy(text, key) {
   const value = String(text || '')
@@ -95,8 +99,9 @@ onBeforeUnmount(() => {
     <div v-if="hasDeploy" class="delivery-row primary">
       <span class="row-label">{{ t('delivery.accessUrl', {}, '访问链接') }}</span>
       <div class="row-value">
-        <a class="delivery-link" :href="deployUrl" target="_blank" rel="noopener noreferrer">{{ deployUrl }}</a>
-        <button type="button" class="delivery-copy" :title="t('common.copy', {}, '复制')" @click="copy(deployUrl, 'deploy')">
+        <a v-if="deployUrl" class="delivery-link" :href="deployUrl" target="_blank" rel="noopener noreferrer">{{ deployUrl }}</a>
+        <code v-else class="delivery-code">{{ deployUrlRaw }}</code>
+        <button v-if="deployUrl" type="button" class="delivery-copy" :title="t('common.copy', {}, '复制')" @click="copy(deployUrl, 'deploy')">
           <Icon :name="copiedKey === 'deploy' ? 'check' : 'copy'" :size="12" />
           <span>{{ copiedKey === 'deploy' ? t('delivery.copied', {}, '已复制') : t('common.copy', {}, '复制') }}</span>
         </button>

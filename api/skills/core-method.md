@@ -22,6 +22,9 @@ Deliver the requested content, nothing extra. Do not append unrequested sections
 ## Evidence over claims
 Any statement of completion must name the verification command and its result. If verification was impossible, say what is unverified.
 
+## Quality gate (P0 = 0)
+Before claiming completion, run the platform quality gate (`api/skills/platform-quality-gate.md`): links valid, secrets redacted, no writes outside the workspace root, message deduplication, KWS readiness, pure white realtime theme, zero console/request errors and zero mobile overflow. P0 issues must be fixed before delivery; report exact test commands, outputs and any unverified items.
+
 ## Context hygiene
 Do not repeat large tool outputs. Summarize what matters: file paths, line numbers, decisions, remaining risk.
 

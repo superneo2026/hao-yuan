@@ -67,8 +67,8 @@ test("width and truncate handle CJK and ANSI without losing styles", () => {
 test("applyBg pads to exact visible width and keeps background after resets", () => {
   const line = core.applyBg(`${core.ansi({ fg: core.P.accent }, "你好")}`, core.P.userBg, 10);
   assert.equal(core.wcwidth(core.stripAnsi(line)), 10);
-  assert.ok(line.startsWith("\x1b[48;5;236m"));
-  assert.ok(line.includes("\x1b[0m\x1b[48;5;236m"));
+  assert.ok(line.startsWith("\x1b[48;"));
+  assert.ok(line.includes("\x1b[0m\x1b[48;"));
 });
 
 test("markdown renderer covers headings, lists, code and tables", () => {

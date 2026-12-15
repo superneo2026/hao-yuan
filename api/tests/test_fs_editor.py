@@ -19,7 +19,7 @@ def _read(client, workspace, path):
 def test_editor_save_and_conflict(client, tmp_path):
     workspace = _workspace(tmp_path)
     target = workspace / "a.py"
-    target.write_text("print(1)\n", encoding="utf-8")
+    target.write_bytes(b"print(1)\n")
 
     opened = _read(client, workspace, "a.py")
     assert opened["code"] == 200

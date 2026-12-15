@@ -1,0 +1,15 @@
+{
+  "name": "web-delivery",
+  "title": "Web Delivery Kit",
+  "version": "1.0.0",
+  "description": "Production static/Vue delivery kit: gzip/brotli server with CSP and immutable caching, responsive landing sections, lightbox gallery, robots/sitemap and reusable self-test.",
+  "author": "HaoYuan",
+  "requires": ["coding"],
+  "default_enabled": true,
+  "backend": "plugin.py",
+  "contributes": {
+    "tools": ["web_delivery_kit"],
+    "skills": true
+  },
+  "permissions": ["tools", "skills"]
+}

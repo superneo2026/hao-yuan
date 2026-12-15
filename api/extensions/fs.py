@@ -178,7 +178,7 @@ async def workspace_save(body: FileSaveBody):
                 current = int(target.stat().st_mtime)
                 if current != int(body.base_mtime):
                     return fail("file changed on disk", 409, {"mtime": current})
-        safe.write_text(body.path, _normalize_eol(body.content, body.eol))
+        safe.write_text(body.path, _normalize_eol(body.content, body.eol), newline="")
         stat = target.stat()
         return ok(
             {
@@ -211,7 +211,7 @@ async def workspace_create(body: PathCreateBody):
         else:
             if len(body.content or "") > MAX_WRITE_CHARS:
                 return fail("file is too large to save", 413)
-            safe.write_text(body.path, _normalize_eol(body.content or "", "\n"))
+            safe.write_text(body.path, _normalize_eol(body.content or "", "\n"), newline="")
         return ok({"path": safe.lexical_relative(body.path), "type": "dir" if kind == "dir" else "file"})
     except WorkspaceError as exc:
         return fail(str(exc), 400)

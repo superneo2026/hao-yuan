@@ -73,10 +73,14 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
         ├── plans       方案工具 + Planner Agent
         ├── supervisor  巡检 + 控制台路由
         ├── orchestrator 任务 DAG + worktree + 合并
+        ├── web-delivery 官网/静态站生产线（gzip/br、CSP、immutable、Gallery、self-test）
+        ├── community-kit 全栈社区模板（认证/RBAC/互动/通知/采纳/审核/搜索）
+        ├── realtime-voice 实时语音模板（KWS/ASR、client_msg_id 去重、纯白主题）
         └── embodied    具身 Agent Harness（默认关闭，可安装启用）
 ```
 
 插件可以贡献：工具、Agent、HTTP 路由、技能目录、事件订阅、生命周期钩子、前端导航/命令元数据。单个插件加载失败不会拖垮内核。
+平台级质量门禁与安全基线：链接完整性（前后端统一 URL 清洗/渲染）、密钥全链路脱敏、工作区写入隔离（根外写入硬失败）、`node web/scripts/ui-gate.mjs` 双视口回归门禁。
 
 ![Plugins](docs/screenshots/plugins.png)
 

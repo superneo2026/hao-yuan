@@ -1,7 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { getLayoutPref, isMobileDevice, isMobilePath } from '../utils/layout'
-import Roles from '../views/Roles.vue'
-import RoleEditor from '../views/RoleEditor.vue'
 
 const CHUNK_RELOAD_KEY = 'hy.chunk.reload.at'
 const CHUNK_RELOAD_COOLDOWN = 15000
@@ -74,12 +72,12 @@ const routes = [
   { path: '/ide', name: 'ide', component: () => import('../views/IdeView.vue') },
   { path: '/console', name: 'console', component: () => import('../views/Console.vue') },
   { path: '/skills', name: 'skills', component: () => import('../views/Skills.vue') },
-  { path: '/roles', name: 'roles', component: Roles },
-  { path: '/teams', name: 'teams', component: Roles },
-  { path: '/roles/new', name: 'role-new', component: RoleEditor },
-  { path: '/roles/:name/edit', name: 'role-edit', component: RoleEditor },
-  { path: '/teams/new', name: 'team-new', component: RoleEditor },
-  { path: '/teams/:name/edit', name: 'team-edit', component: RoleEditor },
+  { path: '/roles', name: 'roles', component: () => import('../views/Roles.vue') },
+  { path: '/teams', name: 'teams', component: () => import('../views/Roles.vue') },
+  { path: '/roles/new', name: 'role-new', component: () => import('../views/RoleEditor.vue') },
+  { path: '/roles/:name/edit', name: 'role-edit', component: () => import('../views/RoleEditor.vue') },
+  { path: '/teams/new', name: 'team-new', component: () => import('../views/RoleEditor.vue') },
+  { path: '/teams/:name/edit', name: 'team-edit', component: () => import('../views/RoleEditor.vue') },
   { path: '/knowledge', name: 'knowledge', component: () => import('../views/Knowledge.vue') },
   { path: '/knowledge/base/:baseId', name: 'knowledge-base', component: () => import('../views/KnowledgeWorkspace.vue') },
   { path: '/knowledge/doc/:docId', name: 'knowledge-doc', component: () => import('../views/KnowledgeWorkspace.vue') },

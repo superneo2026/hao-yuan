@@ -15,6 +15,17 @@ class SafeWorkspace:
     def __init__(self, root: str | Path):
         self.root = Path(root).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.audit: list[dict[str, Any]] = []
+
+    def _record(self, action: str, path: object, allowed: bool, reason: str = "") -> None:
+        self.audit.append(
+            {
+                "action": action,
+                "path": str(path or ""),
+                "allowed": allowed,
+                "reason": reason,
+            }
+        )
 
     def resolve(self, relative_path: str | None) -> Path:
         raw = (relative_path or ".").strip()
@@ -24,6 +35,7 @@ class SafeWorkspace:
         else:
             target = (self.root / candidate).resolve()
         if target != self.root and self.root not in target.parents:
+            self._record("resolve", relative_path, False, "path escapes workspace")
             raise WorkspaceError(f"path escapes workspace: {relative_path}")
         return target
 
@@ -59,6 +71,7 @@ class SafeWorkspace:
 
     def write_text(self, relative_path: str, content: str, newline: str | None = None) -> Path:
         target = self.resolve(relative_path)
+        self._record("write", relative_path, True)
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             mode = target.stat().st_mode & 0o777
@@ -86,7 +99,9 @@ class SafeWorkspace:
         import shutil
 
         target = self.resolve(relative_path)
+        self._record("delete", relative_path, True)
         if target == self.root:
+            self._record("delete", relative_path, False, "refusing to delete workspace root")
             raise WorkspaceError("refusing to delete workspace root")
         if target.is_dir():
             if recursive:
@@ -106,6 +121,7 @@ class SafeWorkspace:
         target = self.resolve(dst)
         if not source.exists():
             raise WorkspaceError(f"source not found: {src}")
+        self._record("move", f"{src} -> {dst}", True)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(source), str(target))
         return f"moved {src} -> {dst}"

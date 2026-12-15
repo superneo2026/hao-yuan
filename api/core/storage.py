@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_session_role ON messages(session_id, role, created_at);
 
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,6 +121,7 @@ CREATE TABLE IF NOT EXISTS events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_run ON events(session_id, run_id, id);
 
 CREATE TABLE IF NOT EXISTS approvals (
     id TEXT PRIMARY KEY,
@@ -328,6 +330,7 @@ class Storage:
         db = await aiosqlite.connect(self.db_path)
         db.row_factory = aiosqlite.Row
         await db.execute("PRAGMA busy_timeout=10000")
+        await db.execute("PRAGMA mmap_size=268435456")
         # WAL + NORMAL 在保证崩溃安全的前提下显著降低每步事件/消息落盘延迟。
         await db.execute("PRAGMA synchronous=NORMAL")
         await db.execute("PRAGMA temp_store=MEMORY")
@@ -533,7 +536,9 @@ class Storage:
         elif isinstance(tool_args, str):
             tool_args = redact_text(tool_args)
         if meta is not None and not isinstance(meta, str):
-            meta = json.dumps(meta, ensure_ascii=False)
+            meta = json.dumps(redact_value(meta), ensure_ascii=False)
+        elif isinstance(meta, str):
+            meta = redact_text(meta)
         await self._write(
             "INSERT INTO messages(id, session_id, run_id, role, content, reasoning, tool_call_id, tool_name,"
             " tool_args, meta, kind, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -571,11 +576,21 @@ class Storage:
             ),
         )
 
+    @staticmethod
+    def _redact_message_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for row in rows:
+            for field in ("content", "reasoning", "tool_args", "meta"):
+                value = row.get(field)
+                if isinstance(value, str) and value:
+                    row[field] = redact_text(value)
+        return rows
+
     async def list_messages(self, session_id: str, after_rowid: int = 0, limit: int = 5000) -> list[dict[str, Any]]:
-        return await self._fetch(
+        rows = await self._fetch(
             "SELECT rowid AS seq, * FROM messages WHERE session_id=? AND rowid>? ORDER BY rowid ASC LIMIT ?",
             (session_id, after_rowid, limit),
         )
+        return self._redact_message_rows(rows)
 
     async def list_messages_tail(
         self, session_id: str, limit: int = 200, before_rowid: int = 0
@@ -594,7 +609,7 @@ class Storage:
             tuple(params),
         )
         rows.reverse()
-        return rows
+        return self._redact_message_rows(rows)
 
     async def delete_messages(self, session_id: str) -> None:
         await self._write("DELETE FROM messages WHERE session_id=?", (session_id,))
@@ -614,7 +629,7 @@ class Storage:
     ) -> int:
         return await self._write(
             "INSERT INTO events(session_id, run_id, type, payload, created_at) VALUES (?,?,?,?,?)",
-            (session_id, run_id, event_type, json.dumps(payload or {}, ensure_ascii=False), now()),
+            (session_id, run_id, event_type, json.dumps(redact_value(payload or {}), ensure_ascii=False), now()),
         )
 
     async def append_events_batch(self, items: list[dict[str, Any]]) -> None:
@@ -630,7 +645,7 @@ class Storage:
                             item["session_id"],
                             item.get("run_id", ""),
                             item["type"],
-                            json.dumps(item.get("payload") or {}, ensure_ascii=False),
+                            json.dumps(redact_value(item.get("payload") or {}), ensure_ascii=False),
                             item.get("created_at") or now(),
                         )
                         for item in items
@@ -671,7 +686,7 @@ class Storage:
             )
         for row in rows:
             try:
-                row["payload"] = json.loads(row.get("payload") or "{}")
+                row["payload"] = redact_value(json.loads(row.get("payload") or "{}"))
             except (ValueError, TypeError):
                 row["payload"] = {}
         return rows
@@ -690,7 +705,7 @@ class Storage:
         out = []
         for row in rows:
             try:
-                row["payload"] = json.loads(row.get("payload") or "{}")
+                row["payload"] = redact_value(json.loads(row.get("payload") or "{}"))
             except (ValueError, TypeError):
                 row["payload"] = {}
             out.append(row)

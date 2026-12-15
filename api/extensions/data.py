@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Query
 
 from configs.configs import prefix
 from core.harness import get_harness
+from core.redact import redact_text
 from extensions.common import fail, ok
 
 router = APIRouter(prefix=prefix, tags=["data"])
@@ -352,7 +353,8 @@ async def conversation_messages(
     messages: list[dict[str, Any]] = []
     for item in raw:
         role = item["role"]
-        content = item["content"] or ""
+        content = redact_text(item["content"] or "")
+        tool_args = redact_text(item["tool_args"] or "")
         record: dict[str, Any] = {
             "id": item["id"],
             "role": role,
@@ -365,12 +367,12 @@ async def conversation_messages(
                     "text": text,
                     "ok": tool_ok,
                     "tool_name": item["tool_name"] or "",
-                    "arguments": _shorten(item["tool_args"] or "", 1200),
+                    "arguments": _shorten(tool_args, 1200),
                 }
             )
         elif role == "assistant":
             record["text"] = _shorten(content, 20000)
-            record["tool_calls"] = _parse_tool_calls(item["tool_args"])
+            record["tool_calls"] = _parse_tool_calls(tool_args)
         else:
             record["text"] = _shorten(content, 20000)
         messages.append(record)

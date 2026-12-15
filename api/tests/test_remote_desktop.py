@@ -94,7 +94,7 @@ def test_agent_safe_join(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
     inside = agent._safe_join(str(root), "HaoYuanDownloads/a.txt")
-    assert inside.endswith("HaoYuanDownloads/a.txt")
+    assert Path(inside).as_posix().endswith("HaoYuanDownloads/a.txt")
     assert inside.startswith(str(root.resolve()))
     absolute = agent._safe_join(str(root), "/etc/passwd")
     assert absolute == str((root / "etc" / "passwd").resolve())

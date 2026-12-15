@@ -3,7 +3,24 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { i18n, t } from '../i18n'
-import { resolveMessageLinks } from '../utils/links'
+import { resolveMessageLinks, sanitizeHttpUrl } from '../utils/links'
+
+marked.use({
+  walkTokens(token) {
+    if (token.type === 'link' && token.href && /^https?:/i.test(String(token.href))) {
+      const clean = sanitizeHttpUrl(token.href)
+      if (!clean) {
+        token.type = 'text'
+        token.text = token.raw || token.text || ''
+        delete token.href
+        delete token.tokens
+        return
+      }
+      token.href = clean
+      if (token.text && /^https?:/i.test(token.text)) token.text = clean
+    }
+  }
+})
 
 const props = defineProps({
   content: { type: String, default: '' },
@@ -26,7 +43,18 @@ function decorate() {
     const el = root.value
     if (!el) return
     el.querySelectorAll('a[href]').forEach((link) => {
-      if (link.getAttribute('href')?.startsWith('http')) {
+      const href = link.getAttribute('href') || ''
+      if (/^https?:/i.test(href)) {
+        const clean = sanitizeHttpUrl(href)
+        if (!clean) {
+          const span = document.createElement('span')
+          span.textContent = link.textContent
+          link.replaceWith(span)
+          return
+        }
+        link.setAttribute('href', clean)
+        const label = (link.textContent || '').trim()
+        if (/^https?:/i.test(label) && label !== clean) link.textContent = clean
         link.setAttribute('target', '_blank')
         link.setAttribute('rel', 'noopener noreferrer')
       }

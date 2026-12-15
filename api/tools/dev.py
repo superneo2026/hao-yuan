@@ -41,6 +41,7 @@ from configs.configs import (
 )
 from core import self_restart
 from core.contracts import ToolContext, ToolSpec
+from core.redact import redact_text
 from harness import evidence as evidence_analysis
 from harness import reference as reference_analysis
 from harness import vision as vision_analysis
@@ -216,7 +217,7 @@ def read_file(ctx: ToolContext, args: dict[str, Any]) -> str:
     path = workspace.resolve(args.get("path", ""))
     if not path.is_file():
         raise FileNotFoundError(f"file not found: {args.get('path')}")
-    content = path.read_text(encoding="utf-8", errors="replace")
+    content = redact_text(path.read_text(encoding="utf-8", errors="replace"))
     lines = content.splitlines(keepends=True)
     offset = max(int(args.get("offset") or 1), 1)
     limit = int(args.get("limit") or 400)
@@ -247,7 +248,7 @@ def read_range(ctx: ToolContext, args: dict[str, Any]) -> str:
     path = workspace.resolve(args.get("path", ""))
     if not path.is_file():
         raise FileNotFoundError(f"file not found: {args.get('path')}")
-    content = path.read_text(encoding="utf-8", errors="replace")
+    content = redact_text(path.read_text(encoding="utf-8", errors="replace"))
     lines = content.splitlines(keepends=True)
     start = max(int(args.get("start") or 1), 1)
     end = int(args.get("end") or (start + 119))
@@ -536,6 +537,7 @@ def grep_search(ctx: ToolContext, args: dict[str, Any]) -> str:
     chars = 0
     for rel, items in by_file.items():
         if want_content:
+            items = [(index, redact_text(text)) for index, text in items]
             body = "\n".join(f"{rel}:{index}: {text}" for index, text in items)
         else:
             nums = ", ".join(str(index) for index, _ in items[:20])
@@ -790,6 +792,73 @@ def _is_windows_non_path(token: str) -> bool:
     return token.startswith("/")
 
 
+_SHELL_WRITE_MARKERS = re.compile(
+    r"(?is)(?:"
+    r"\b(?:set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|"
+    r"remove-item|clear-content|tee-object|tee|cp|mv|rm|rmdir|mkdir|touch|install|ln|chmod|chown)\b"
+    r"|\b(?:write_text|write_bytes|writefile|writefilesync|appendfilesync|unlink|rmtree|"
+    r"os\.remove|os\.rename|shutil\.(?:copy|move|rmtree)|fs\.(?:write|unlink|rm)|"
+    r"open\s*\([^)]*,\s*['\"][wax])"
+    r"|(?<![0-9&])>{1,2}(?![&])"
+    r")"
+)
+
+
+def _shell_path_candidates(command: str) -> list[str]:
+    tokens: list[str] = []
+    for raw in re.split(r"[\s;|&()<>`]+", command or ""):
+        token = raw.strip().strip("'\"")
+        if token and not token.startswith("-"):
+            tokens.append(token)
+    tokens.extend(re.findall(r"(?<![\w./-])(/[^\s;|&()<>`'\"]+)", command or ""))
+    tokens.extend(re.findall(r"(?<![\w./-])([A-Za-z]:[\\/][^\s;|&()<>`'\"]+)", command or ""))
+    tokens.extend(re.findall(r"(?:\.\./)+[^\s;|&()<>`'\"]+", command or ""))
+    return tokens
+
+
+def _guard_shell_writes(command: str, root: Path) -> None:
+    """Hard-fail shell commands that write outside the session workspace.
+
+    Reads of system paths remain allowed (toolchains need them); writes are
+    restricted to the unique workspace root, matching SafeWorkspace for file
+    tools. Disable with HAOYUAN_SANDBOX_WRITE_GUARD=0.
+    """
+    if os.getenv("HAOYUAN_SANDBOX_WRITE_GUARD", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return
+    if not _SHELL_WRITE_MARKERS.search(command or ""):
+        return
+    try:
+        base = Path(root).resolve()
+    except Exception:
+        return
+    devnull = {"nul", "/dev/null", os.devnull}
+    for token in _shell_path_candidates(command):
+        looks_path = (
+            token.startswith(("/", "~"))
+            or re.match(r"^[A-Za-z]:[\\/]", token)
+            or ".." in token
+        )
+        if not looks_path:
+            continue
+        if _is_windows_non_path(token):
+            continue
+        if token.strip("'\"").lower() in devnull:
+            continue
+        try:
+            candidate = Path(token).expanduser()
+            resolved = candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
+        except Exception:
+            continue
+        if resolved == base or base in resolved.parents:
+            continue
+        if str(resolved).lower() in devnull:
+            continue
+        raise ValueError(
+            "blocked by workspace policy: write operation targets a path outside the session "
+            f"workspace ({token}). Only write inside the workspace root; use a relative path there."
+        )
+
+
 def _guard_shell_escape(command: str, root: Path) -> None:
     """Reject shell commands that touch peer/ancestor directories outside the
     session workspace. Disable with HAOYUAN_SHELL_SIBLING_GUARD=0."""
@@ -874,6 +943,7 @@ def run_shell(ctx: ToolContext, args: dict[str, Any]) -> str:
         return deferred
     workspace = _workspace(ctx)
     _guard_shell_escape(command, workspace.root)
+    _guard_shell_writes(command, workspace.root)
     workdir = str(args.get("workdir") or args.get("cwd") or "").strip()
     cwd = str(workspace.resolve(workdir)) if workdir else str(workspace.root)
     env = _child_env()

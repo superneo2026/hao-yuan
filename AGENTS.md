@@ -38,4 +38,6 @@
 - After frontend changes: run `npm run build` in `web/`.
 - After engine/launcher changes: run `python api/haoyuan_engine.py doctor` and a temp-data smoke test (`serve --detach --no-web --port 0 --data-dir <tmp>` → `status` → `stop`).
 - For UI changes, take Playwright screenshots at 1440x900 and 430x900 with the local Chrome executable, and verify there are no console errors or 404 resources.
+- Platform quality gate: `node web/scripts/ui-gate.mjs` (HTTP + Playwright dual-viewport console/error/overflow/link-integrity checks) and `python -m pytest tests/test_quality_gates.py tests/test_kits.py tests/test_load_smoke.py -q` in `api/`.
+- Delivery kits (plugins, enabled by default): `web-delivery`, `community-kit`, `realtime-voice`; reusable skills live in `api/skills/` (`platform-quality-gate.md`, `link-integrity.md`, `sandbox-secrets.md`).
 - Never claim live-model verification without a configured API key; use mock-mode tests and state that limitation explicitly.

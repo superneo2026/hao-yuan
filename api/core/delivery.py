@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 import httpx
 
 from core import outcome as outcome_mod
+from core.links import format_access_line, normalize_http_url
 
 DEPLOY_INFO_NAMES = ("deploy-info.json",)
 RUNTIME_NAMES = ("runtime.json",)
@@ -487,7 +488,7 @@ def render_delivery_lines(delivery: dict[str, Any] | None) -> list[str]:
     if not isinstance(access, dict):
         return []
     lines: list[str] = []
-    deploy_url = str(access.get("deploy_url") or "")
+    deploy_url = normalize_http_url(access.get("deploy_url") or "") or str(access.get("deploy_url") or "")
     state = str(access.get("state") or "")
     state_label = _STATE_LABELS.get(state, state or "未知")
     if deploy_url:
@@ -501,7 +502,7 @@ def render_delivery_lines(delivery: dict[str, Any] | None) -> list[str]:
             parts.append(f"PID {access.get('pid')}")
         if access.get("source"):
             parts.append(f"来源 {access.get('source')}")
-        lines.append(f"- **访问链接**：{deploy_url}（{' · '.join(parts)}）")
+        lines.append(format_access_line(deploy_url, parts))
         if access.get("start_command") and state in {"stopped", "unhealthy", "unverified"}:
             lines.append(f"- **启动命令**：`{str(access.get('start_command'))[:240]}`")
         if access.get("verified") is False and state == "stopped":
@@ -509,15 +510,23 @@ def render_delivery_lines(delivery: dict[str, Any] | None) -> list[str]:
     else:
         previews = [str(url) for url in (access.get("previews") or []) if url]
         if previews:
+            safe_previews = [
+                f"<{normalize_http_url(url)}>" if normalize_http_url(url) else url
+                for url in previews[:4]
+            ]
             lines.append(
                 "- **访问链接**：未检测到带 deploy-info.json/runtime.json 的主部署链接；"
-                "仅发现预览地址（非交付链接）：" + " / ".join(previews[:4])
+                "仅发现预览地址（非交付链接）：" + " / ".join(safe_previews)
             )
         else:
             lines.append("- **访问链接**：未检测到可验证的部署服务（无 deploy-info.json/runtime.json/服务端口）。")
     previews = [str(url) for url in (access.get("previews") or []) if url and url != deploy_url]
     if deploy_url and previews:
-        lines.append("- **预览链接**（审计临时预览，不作为交付主链接）：" + " / ".join(previews[:4]))
+        safe_previews = [
+            f"<{normalize_http_url(url)}>" if normalize_http_url(url) else url
+            for url in previews[:4]
+        ]
+        lines.append("- **预览链接**（审计临时预览，不作为交付主链接）：" + " / ".join(safe_previews))
     contract_issues = access.get("contract_issues") or []
     if contract_issues:
         lines.append("- **部署契约告警**：" + "；".join(str(item) for item in contract_issues[:4]))

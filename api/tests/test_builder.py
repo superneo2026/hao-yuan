@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import uuid
@@ -125,7 +126,8 @@ def test_finalize_skill_writes_into_ai_library(client):
         skill = harness.skills.get(name)
         assert skill is not None
         assert skill.source == "ai"
-        assert target.stat().st_mode & 0o777 == 0o644
+        expected_mode = 0o666 if os.name == "nt" else 0o644
+        assert target.stat().st_mode & 0o777 == expected_mode
     finally:
         target.unlink(missing_ok=True)
         harness.skills.load_all()
