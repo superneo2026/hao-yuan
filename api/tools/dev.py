@@ -1419,6 +1419,182 @@ def _reveal_visibility_issues(base: str, css_text: str) -> list[str]:
     return issues
 
 
+_BARE_FR_RE = re.compile(r"grid-template-columns\s*:\s*([^;}{]+)", re.IGNORECASE)
+
+
+def _layout_antipattern_issues(css_blob: str) -> list[str]:
+    """Static guards for the responsive overflow patterns seen in real deliveries."""
+    issues: list[str] = []
+    if not css_blob:
+        return issues
+    bare_grid = any(
+        re.search(r"(?<![a-z])1fr\b", match.group(1), re.IGNORECASE)
+        and "minmax(" not in match.group(1).lower()
+        for match in _BARE_FR_RE.finditer(css_blob)
+    )
+    has_pre = bool(re.search(r"white-space\s*:\s*pre(?:\s*;|\s*})", css_blob, re.IGNORECASE))
+    has_min_width_zero = bool(
+        re.search(r"min-width\s*:\s*0(?:px|rem|em)?\s*(?:;|})", css_blob, re.IGNORECASE)
+    )
+    hides_overflow = bool(re.search(r"overflow-x\s*:\s*hidden", css_blob, re.IGNORECASE))
+    if bare_grid and has_pre and not has_min_width_zero:
+        issues.append(
+            "layout overflow risk: grid-template-columns uses bare 1fr together with white-space:pre "
+            "and no min-width:0; use repeat(2, minmax(0,1fr)) and set min-width:0; max-width:100% "
+            "on grid children / code blocks, plus a single-column mobile breakpoint"
+        )
+    elif bare_grid and hides_overflow and not has_min_width_zero:
+        issues.append(
+            "layout overflow risk: bare 1fr grid + body overflow-x:hidden without min-width:0; "
+            "overflow-x:hidden only hides the symptom - use minmax(0,1fr) and min-width:0 on children"
+        )
+    return issues
+
+
+_CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
+_CSS_CLASS_RE = re.compile(r"\.([A-Za-z_][\w-]*)")
+
+
+def _class_tokens_from_template(text: str) -> tuple[set[str], list[str]]:
+    """Return (all class tokens used, root element classes) for a Vue/HTML file."""
+    used: set[str] = set()
+    root_classes: list[str] = []
+    for match in re.finditer(r'(?:^|\s)class\s*=\s*["\']([^"\']*)["\']', text, re.I):
+        for token in match.group(1).split():
+            if re.match(r"^[A-Za-z_][\w-]*$", token):
+                used.add(token)
+    for match in re.finditer(r':class\s*=\s*"([^"]+)"', text, re.I):
+        for token in re.findall(r"['\"]([A-Za-z_][\w-]*)['\"]", match.group(1)):
+            used.add(token)
+        for token in re.findall(r"\b([A-Za-z_][\w-]*)\b", match.group(1)):
+            if token not in {"true", "false", "open", "active", "error", "hidden"}:
+                used.add(token)
+    template = re.search(r"<template[^>]*>(.*)</template>", text, re.S | re.I)
+    if template:
+        body = template.group(1)
+        root = re.search(r"<\s*([A-Za-z][\w-]*)([^>]*)>", body)
+        if root:
+            attrs = root.group(2) or ""
+            static = re.search(r'(?:^|\s)class\s*=\s*["\']([^"\']*)["\']', attrs, re.I)
+            if static:
+                root_classes = [token for token in static.group(1).split() if token]
+            dynamic = re.search(r':class\s*=\s*"([^"]+)"', attrs, re.I)
+            if dynamic:
+                for token in re.findall(r"['\"]([A-Za-z_][\w-]*)['\"]", dynamic.group(1)):
+                    if token not in root_classes:
+                        root_classes.append(token)
+    return used, root_classes
+
+
+def _frontend_layout_issues(scan_root: str) -> list[str]:
+    """Detect CSS/template layout wiring bugs in Vue/JSX frontend projects.
+
+    A realtime delivery defined the 3-column layout on `.cockpit` in CSS but
+    rendered the root element as `<div class="shell">`; every page check passed
+    while the desktop layout collapsed into stacked full-width rows. This lint
+    compares CSS layout classes against template class usage so that class
+    contract mismatches become a CRITICAL must-fix item.
+    """
+    root = Path(scan_root)
+    if not root.is_dir():
+        return []
+    vue_files: list[Path] = []
+    css_text = ""
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = [
+            d for d in dirs
+            if d not in {".git", "node_modules", "dist", "build", "__pycache__", ".venv", "venv", "public"}
+            and not d.startswith(".")
+        ]
+        for name in files:
+            full = Path(directory) / name
+            lowered = name.lower()
+            if lowered.endswith((".vue", ".jsx", ".tsx")):
+                vue_files.append(full)
+            elif lowered.endswith(".css"):
+                try:
+                    css_text += "\n" + full.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
+        if len(vue_files) > 200:
+            break
+    if not vue_files:
+        return []
+    used_classes: set[str] = set()
+    root_classes: list[tuple[str, str]] = []
+    for path in vue_files[:200]:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        used, roots = _class_tokens_from_template(text)
+        used_classes.update(used)
+        for token in roots:
+            root_classes.append((path.name, token))
+        for style in re.findall(r"<style[^>]*>(.*?)</style>", text, re.S | re.I):
+            css_text += "\n" + style
+    if not css_text.strip():
+        return []
+    css_classes: set[str] = set()
+    layout_classes: set[str] = set()
+    layout_name_re = re.compile(
+        r"^(?:cockpit|app[-_]?shell|shell|layout|app[-_]?layout|workspace|dashboard|sidebar|side[-_]?panel|panel|main[-_]?layout)$",
+        re.IGNORECASE,
+    )
+    for match in _CSS_RULE_RE.finditer(css_text):
+        selector, body = match.group(1), match.group(2)
+        if selector.strip().startswith("@"):
+            continue
+        classes = set(_CSS_CLASS_RE.findall(selector))
+        if not classes:
+            continue
+        css_classes.update(classes)
+        lowered_body = body.lower()
+        is_layout = (
+            re.search(r"display\s*:\s*(?:grid|flex)", lowered_body)
+            or "grid-template" in lowered_body
+            or re.search(r"flex-direction\s*:", lowered_body)
+            or re.search(r"position\s*:\s*fixed", lowered_body)
+            or re.search(r"height\s*:\s*100(?:vh|dvh)", lowered_body)
+        )
+        if is_layout:
+            layout_classes.update(name for name in classes if layout_name_re.search(name))
+    # Keep layout-critical classes that actually define the page shell/layout.
+    unused_layout = sorted(
+        name for name in layout_classes
+        if name not in used_classes and name not in {"open", "active", "show", "hidden", "error", "loading"}
+    )
+    undefined_roots = [
+        (file_name, token)
+        for file_name, token in root_classes
+        if token not in css_classes and re.search(r"shell|cockpit|layout|app|page|workspace|dashboard", token, re.I)
+    ]
+    issues: list[str] = []
+    if unused_layout:
+        displayed = ", ".join(f".{name}" for name in unused_layout[:4])
+        if undefined_roots:
+            file_name, token = undefined_roots[0]
+            issues.append(
+                f"CRITICAL layout class mismatch: CSS defines layout class(es) {displayed} but no template uses them; "
+                f"{file_name} renders root class `.{token}` which has no CSS rule. Apply the defined layout class to "
+                f"the root element (or rename the CSS selectors to `.{token}`) so the desktop grid/sidebar layout actually applies."
+            )
+        else:
+            issues.append(
+                f"CRITICAL layout class mismatch: CSS defines layout class(es) {displayed} but no template references them; "
+                "wire the layout class onto the root/shell element so columns/sidebar rules apply."
+            )
+    elif undefined_roots and layout_classes:
+        # Root class undefined while some layout CSS exists: likely the same rename bug.
+        file_name, token = undefined_roots[0]
+        sample = ", ".join(f".{name}" for name in sorted(layout_classes)[:3])
+        issues.append(
+            f"CRITICAL layout class mismatch: {file_name} root uses `.{token}` with no CSS rule while layout CSS "
+            f"defines {sample}; align the root class name with the stylesheet."
+        )
+    return issues
+
+
 def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
     workspace = _workspace(ctx)
     base = workspace.resolve((args.get("path") or ".").strip() or ".")
@@ -1475,6 +1651,9 @@ def web_audit(ctx: ToolContext, args: dict[str, Any]) -> str:
     css_has_vars = ":root" in css_blob and "--" in css_blob
     scan_root = base if base.is_dir() else base.parent
     issues = _reveal_visibility_issues(str(scan_root), css_blob)
+    issues.extend(_layout_antipattern_issues(css_blob))
+    frontend_issues = _frontend_layout_issues(str(scan_root))
+    issues.extend(frontend_issues)
     pages = []
     shared_refs: dict[str, int] = {}
     total_inline = total_svg = total_table = 0
@@ -1814,6 +1993,25 @@ async def web_screenshot(ctx: ToolContext, args: dict[str, Any]) -> str:
     # and a blank/partially-hidden page must be reported as a failure to fix.
     probe: dict[str, Any] = {}
     issues: list[str] = []
+    advisories: list[str] = []
+    viewport_widths: list[int] = []
+    raw_viewports = args.get("viewports")
+    if isinstance(raw_viewports, list):
+        for item in raw_viewports:
+            try:
+                value = int(item)
+            except (TypeError, ValueError):
+                continue
+            if value >= 240 and value not in viewport_widths:
+                viewport_widths.append(value)
+    if not viewport_widths:
+        if args.get("full_page") or args.get("responsive") is False:
+            viewport_widths = [width]
+        else:
+            viewport_widths = [width]
+            for candidate in (1440, 1024, 768, 390):
+                if candidate >= 240 and candidate not in viewport_widths:
+                    viewport_widths.append(candidate)
     try:
         from tools import browser_probe
 
@@ -1824,8 +2022,10 @@ async def web_screenshot(ctx: ToolContext, args: dict[str, Any]) -> str:
             height=max(600, min(height, 1400)),
             wait_ms=min(settle_ms, 4000),
             timeout=60,
+            viewports=viewport_widths,
         )
         issues = browser_probe.summarize_issues(probe)
+        advisories = browser_probe.a11y_issues(probe)
     except Exception as exc:  # noqa: BLE001 - probe failure must not lose the screenshot
         probe = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200], "url": url}
     try:
@@ -1848,15 +2048,45 @@ async def web_screenshot(ctx: ToolContext, args: dict[str, Any]) -> str:
             "bytes": out.stat().st_size,
             "render_ok": not issues,
             "issues": issues,
+            "advisories": advisories,
+            "overflow_x": int(probe.get("overflow_x") or 0),
+            "overflow_offenders": probe.get("overflow_offenders") or [],
+            "layout_warnings": probe.get("layout_warnings") or [],
+            "viewports": (
+                (probe.get("layout") or {}).get("viewports")
+                if isinstance(probe.get("layout"), dict)
+                else probe.get("viewports")
+            )
+            or [],
             "render_check": probe,
             "note": (
-                "Screenshot saved as an artifact. render_check is a headless-Chrome DOM probe after load+scroll: "
-                "require render_ok=true (render_check.hidden_text_blocks==0, no script/console errors, "
-                "visible_chars>0) before claiming visual delivery; fix every issue."
+                "Screenshot saved as an artifact. render_check is a headless-Chrome DOM probe after load+scroll "
+                "across multiple viewports (default 1440/1024/768/390): require render_ok=true "
+                "(hidden_text_blocks==0, no script/console errors, visible_chars>0, horizontal overflow_x<=1px) "
+                "before claiming visual delivery; fix every issue."
             ),
         },
         ensure_ascii=False,
     )
+
+
+async def web_smoke(ctx: ToolContext, args: dict[str, Any]) -> str:
+    from tools import smoke
+
+    url = str(args.get("url") or "").strip()
+    if not url:
+        raise ValueError("web_smoke requires url (the deployed app base URL)")
+    try:
+        timeout = float(args.get("timeout") or 8.0)
+    except (TypeError, ValueError):
+        timeout = 8.0
+    report = await smoke.run_app_smoke(
+        str(args.get("app_type") or "auto"),
+        url,
+        timeout=timeout,
+        require_ws=args.get("require_ws") is not False,
+    )
+    return json.dumps(report, ensure_ascii=False)
 
 
 def _unified(old: str, new: str, path: str, max_lines: int = 60) -> str:
@@ -2022,14 +2252,22 @@ def tool_specs(source: str = "coding") -> list[ToolSpec]:
             "path": {"type": "string", "description": "Generated plan/report HTML file."},
             "baseline": {"type": "string", "description": "Optional baseline project directory for data-card cross-checks."},
         }, ["path"], readonly=True, source=source),
-        _spec("web_screenshot", "Capture a workspace HTML page or an http(s) URL with headless Chrome/Edge at a viewport (default 1440x900). Use height>=6000 or full_page for long reports. Saves a PNG artifact AND returns render_check (DOM probe after load+scroll: hidden_text_blocks, hidden_samples, script/console errors, visible_chars, sections) so text-only models can detect blank or hidden content.", {
+        _spec("web_screenshot", "Capture a workspace HTML page or an http(s) URL with headless Chrome/Edge at a viewport (default 1440x900). Use height>=6000 or full_page for long reports. Saves a PNG artifact AND returns render_check (multi-viewport DOM probe after load+scroll: hidden_text_blocks, hidden_samples, script/console errors, visible_chars, sections, horizontal overflow_x + overflow_offenders at 1440/1024/768/390, a11y) so text-only models can detect blank/hidden content and responsive overflow.", {
             "path": {"type": "string", "description": "HTML file inside the workspace (or a directory containing index.html)."},
             "url": {"type": "string", "description": "Optional http(s)/file URL to capture instead of a workspace path (e.g. the deployed site)."},
             "width": {"type": "integer", "description": "Viewport width; default 1440."},
             "height": {"type": "integer", "description": "Viewport height; default 900, or 6000 with full_page."},
             "full_page": {"type": "boolean", "description": "Use a tall viewport for a full-report capture."},
+            "viewports": {"type": "array", "items": {"type": "integer"}, "description": "Optional responsive widths for the layout probe; defaults to width + 1024/768/390 (single width when full_page)."},
+            "responsive": {"type": "boolean", "description": "Set false to probe only the requested width."},
             "wait_ms": {"type": "integer", "description": "Settle time for scripts/animations before capture; default 3000."},
         }, [], readonly=True, source=source),
+        _spec("web_smoke", "Run core happy-path smoke checks against a deployed app base URL: site (page + health), discussion (list, invalid input and not-found HTTP semantics via OpenAPI), realtime (health, WAV upload to /api/asr, WebSocket /ws/live hello). Returns JSON checks/issues; run it before claiming a running app is delivered.", {
+            "url": {"type": "string", "description": "Deployed base URL, e.g. http://127.0.0.1:20668/."},
+            "app_type": {"type": "string", "enum": ["auto", "site", "discussion", "realtime"], "description": "Application type; auto detects from OpenAPI paths."},
+            "timeout": {"type": "number", "description": "Per-request timeout in seconds (default 8)."},
+            "require_ws": {"type": "boolean", "description": "For realtime apps, require /ws/live hello handshake (default true)."},
+        }, ["url"], readonly=True, timeout_s=45, source=source),
         _spec("describe_image", "Understand an image (screenshot/photo) with the hybrid vision path: if the main model supports vision, attach the image to the next model call (native); otherwise use the Qwen-VL sidecar and return text; if neither is configured, return a clear text-only notice.", {
             "path": {"type": "string", "description": "Image file inside the workspace (png/jpg/webp/gif)."},
             "prompt": {"type": "string", "description": "What to look for; default describes layout and visible problems."},
@@ -2079,6 +2317,7 @@ EXECUTORS = {
     "baseline_audit": baseline_audit,
     "doc_consistency": doc_consistency,
     "web_screenshot": web_screenshot,
+    "web_smoke": web_smoke,
     "describe_image": describe_image,
     "ask_user": ask_user,
     "task": task_placeholder,

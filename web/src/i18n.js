@@ -213,7 +213,24 @@ const EXTRA_I18N = {
   'settings.updateShowLogs': { 'zh-CN': '查看更新日志', 'zh-TW': '檢視更新日誌', en: 'Show logs' },
   'settings.updateHideLogs': { 'zh-CN': '收起日志', 'zh-TW': '收合日誌', en: 'Hide logs' },
   'settings.updateLogEmpty': { 'zh-CN': '暂无日志', 'zh-TW': '尚無日誌', en: 'No logs yet' },
-  'settings.updateRestartWait': { 'zh-CN': '服务重启中，请稍候…', 'zh-TW': '服務重新啟動中，請稍候…', en: 'Service restarting, please wait…' }
+  'settings.updateRestartWait': { 'zh-CN': '服务重启中，请稍候…', 'zh-TW': '服務重新啟動中，請稍候…', en: 'Service restarting, please wait…' },
+  'delivery.title': { 'zh-CN': '交付与运行', 'zh-TW': '交付與運行', en: 'Delivery & runtime' },
+  'delivery.accessUrl': { 'zh-CN': '访问链接', 'zh-TW': '存取連結', en: 'Access URL' },
+  'delivery.previews': { 'zh-CN': '预览链接', 'zh-TW': '預覽連結', en: 'Preview URLs' },
+  'delivery.previewOnly': { 'zh-CN': '仅预览地址', 'zh-TW': '僅預覽位址', en: 'Preview only' },
+  'delivery.noDeployUrl': { 'zh-CN': '未检测到 deploy-info.json / runtime.json 主部署记录，以下为审计预览地址：', 'zh-TW': '未偵測到 deploy-info.json / runtime.json 主部署記錄，以下為稽核預覽位址：', en: 'No deploy-info.json / runtime.json record found; these are audit preview URLs only:' },
+  'delivery.noService': { 'zh-CN': '未检测到可验证的部署服务（无 deploy-info.json / runtime.json / 服务端口）。', 'zh-TW': '未偵測到可驗證的部署服務（無 deploy-info.json / runtime.json / 服務埠）。', en: 'No verifiable deployed service found (no deploy-info.json / runtime.json / service port).' },
+  'delivery.startCommand': { 'zh-CN': '启动命令', 'zh-TW': '啟動命令', en: 'Start command' },
+  'delivery.manifest': { 'zh-CN': '交付清单', 'zh-TW': '交付清單', en: 'Delivery manifest' },
+  'delivery.unverified': { 'zh-CN': '未验证项', 'zh-TW': '未驗證項', en: 'Unverified' },
+  'delivery.stateRunning': { 'zh-CN': '运行中', 'zh-TW': '運行中', en: 'Running' },
+  'delivery.stateStopped': { 'zh-CN': '已停止', 'zh-TW': '已停止', en: 'Stopped' },
+  'delivery.stateUnhealthy': { 'zh-CN': '响应异常', 'zh-TW': '回應異常', en: 'Unhealthy' },
+  'delivery.stateUnverified': { 'zh-CN': '未验证', 'zh-TW': '未驗證', en: 'Unverified' },
+  'delivery.stateNone': { 'zh-CN': '未部署', 'zh-TW': '未部署', en: 'Not deployed' },
+  'delivery.source': { 'zh-CN': '来源 {source}', 'zh-TW': '來源 {source}', en: 'Source {source}' },
+  'delivery.copied': { 'zh-CN': '已复制', 'zh-TW': '已複製', en: 'Copied' },
+  'delivery.copyFailed': { 'zh-CN': '复制失败', 'zh-TW': '複製失敗', en: 'Copy failed' }
 }
 
 export function t(key, params = {}, fallback = null) {

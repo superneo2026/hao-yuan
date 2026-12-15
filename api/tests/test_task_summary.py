@@ -82,12 +82,12 @@ def test_ensure_task_summary_persists_on_error(client):
     assert "boom" in rows[-1]["content"]
 
 
-def test_ensure_task_summary_skips_done_with_final_text(client):
+def test_ensure_task_summary_persists_done_delivery_summary(client):
     harness = harness_instance()
     session = asyncio.run(
         harness.manager.create_session(
             kind="plan",
-            title="closure skip",
+            title="closure done",
             provider="mock",
             model="mock-deterministic",
             workspace="",
@@ -97,13 +97,19 @@ def test_ensure_task_summary_skips_done_with_final_text(client):
     async def go():
         await harness.runtime._ensure_task_summary(
             session["id"],
-            "r_test_skip",
+            "r_test_done",
             session,
             {"output_targets": [], "total_steps": 2, "final_text": "已经完成并验证。"},
             status="done",
             error="",
         )
-        return await harness.storage.list_messages_tail(session["id"], limit=5)
+        rows = await harness.storage.list_messages_tail(session["id"], limit=5)
+        fresh = await harness.storage.get_session(session["id"])
+        return rows, fresh
 
-    rows = asyncio.run(go())
-    assert not any("任务收尾总结" in (row.get("content") or "") for row in rows)
+    rows, fresh = asyncio.run(go())
+    assert rows and rows[-1]["role"] == "assistant"
+    assert "任务收尾总结" in rows[-1]["content"]
+    assert rows[-1].get("kind") == "delivery_summary"
+    assert "访问链接" in rows[-1]["content"]
+    assert '"access"' in (fresh.get("delivery_json") or "")

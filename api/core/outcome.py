@@ -203,6 +203,7 @@ def build_manifest(
     out_of_workspace: Iterable[str],
     shell_calls: Iterable[str],
     extra: dict[str, Any] | None = None,
+    access: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     produced_list = [str(p) for p in produced]
     missing_list = [str(m) for m in missing]
@@ -233,7 +234,7 @@ def build_manifest(
         "workspace": workspace,
         "produced": produced_list,
         "missing": missing_list,
-        "access": {"served_urls": urls},
+        "access": {**(access or {}), "served_urls": urls},
         "out_of_workspace_writes": flagged,
         "install_loop": install_loop(recent_calls),
         "recent_shell_calls": recent_calls,

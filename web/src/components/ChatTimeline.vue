@@ -5,6 +5,7 @@ import { t } from '../i18n'
 import { agentClass } from '../utils/agent'
 import { resolveMessageLinks } from '../utils/links'
 import AiOrb from './AiOrb.vue'
+import DeliveryCard from './DeliveryCard.vue'
 import TeamSummaryCard from './TeamSummaryCard.vue'
 import ExecutionTrace from './ExecutionTrace.vue'
 import Icon from './Icon.vue'
@@ -237,6 +238,12 @@ const runTokens = computed(() => Number(currentSession.value?.total_prompt || 0)
 const showSummary = computed(() => {
   const status = currentSession.value?.status
   return !isBusy.value && (status === 'done' || status === 'error') && toolTotal.value > 0
+})
+const delivery = computed(() => {
+  const raw = state.delivery || currentSession.value?.delivery || null
+  if (!raw) return null
+  if (typeof raw === 'string') return parseJson(raw, null)
+  return typeof raw === 'object' ? raw : null
 })
 
 function groupDuration(tools) {
@@ -575,6 +582,8 @@ function openSentPreview(group) {
             </div>
           </div>
         </div>
+
+        <DeliveryCard v-if="delivery && !isBusy" :delivery="delivery" />
 
         <div v-if="showSummary" class="run-summary" :class="{ hasError: runHasError, hasWarn: runWarned }">
           <Icon :name="runHasError || runWarned ? 'alert' : 'check'" :size="13" />

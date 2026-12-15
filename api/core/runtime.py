@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 
 from configs.configs import (
     AGENT_MAX_STEPS,
@@ -70,7 +70,9 @@ from configs.configs import (
     VERIFY_MAX_NUDGE,
 )
 from configs.models import PROVIDERS, THINKING_OFF_PROVIDERS, effective_default_model, resolve
+from core import delivery as delivery_mod
 from core import outcome as outcome_mod
+from core import requirements as requirements_mod
 from core.context import compress_tool_output
 from core.contracts import ToolCall, ToolContext, ToolResult
 from core.diagnostics import collect as collect_diagnostics
@@ -315,6 +317,30 @@ def wants_document_workflow(text: str, write_required: bool, kind: str, output_t
     return research and wants_web_tools(text or "")
 
 
+def curate_skills(skills: list, text: str) -> list:
+    """Keep one coherent playbook family instead of stacking conflicting ones.
+
+    A realtime cockpit prompt matched web-realtime-app + web-app-vue +
+    web-delivery; the generic landing-page rules then fought the cockpit
+    blueprint and the 8k budget truncated all three. Specific blueprints win.
+    """
+    names = [getattr(skill, "name", "") for skill in skills]
+    web_family = {"web-app-vue", "web-delivery", "web-realtime-app", "web-product-ui"}
+    if "web-realtime-app" in names:
+        return [skill for skill in skills if getattr(skill, "name", "") == "web-realtime-app"]
+    if "web-product-ui" in names:
+        keep = {"web-product-ui", "web-app-vue"}
+        kept = [skill for skill in skills if getattr(skill, "name", "") in keep]
+        return kept or skills
+    if any(name in web_family for name in names):
+        # Drop generic release/python auxiliary playbooks for web delivery tasks;
+        # keeping the two web playbooks within the 16k budget avoids truncating
+        # the user-facing design/verification sections.
+        kept = [skill for skill in skills if getattr(skill, "name", "") in web_family]
+        return kept or skills
+    return skills
+
+
 def relevant_skills(skills: list, text: str) -> list:
     """Drop domain skills that BM25 pulled in on incidental keyword overlap.
 
@@ -353,6 +379,8 @@ SYSTEM_RULES = """You are HaoYuan (豪源), an autonomous AI coding agent. You w
 - Use web_fetch to verify external facts you cannot find in the workspace (licenses, model specs, dataset sizes, API docs). If a fetch fails, label the fact as unverified instead of guessing.
 - Use plan_task for multi-step work and update_plan as you progress.
 - Match effort to size: a one-symbol fix needs no plan and no whole-repo scan; a multi-file feature needs a short plan and a checklist.
+- Complex product/web tasks: first restate the user's delivery checklist (exact paths/folders, required pages/sections/features, port/deploy-info rules) and design the module/component structure before coding. Build the complete feature set, not a minimal demo shell.
+- Before claiming completion on a complex web/app task: run `web_audit` (fix CRITICAL layout class mismatches and any missing required section), run `web_screenshot` (require render_ok=true, overflow_x<=1, no hidden blocks/errors, empty layout_warnings), run the project tests/build, and for a running app run `web_smoke` (health/asr/ws or list/error-code checks). Write a valid `deploy-info.json` with url/host/port/pid/health_url/status/start_command when a server is started, verify HTTP 200 + PID alive, and show the verified URL. Never claim verified if a check returned issues.
 - Numeric fidelity: for a computed value, write full precision unless the task explicitly specifies rounding; never round intermediate results. If a task asks for a numeric value without specifying rounding, write at least 6 significant digits (e.g. 11.428571); never round to 2 decimal places by habit. Check units and axis semantics before computing (e.g. wavelength vs reciprocal-wavelength/Raman shift, log vs linear, encoded categories) and derive the coordinate the task actually names.
 - Peak/curve fitting: use a window wide enough to include the baseline on both sides (about 10-20x the peak half-width), fit the background and peak together, and report the background evaluated at the peak center as offset; never take offset from a narrow window.
 - Cap exploratory sweeps: after at most two variants of the same analysis/search, commit to the best one, verify it, and finish instead of running another sweep.
@@ -876,45 +904,36 @@ def written_deliverable_targets(state: dict[str, Any], workspace: str) -> list[s
 def _render_audit_urls(state: dict[str, Any], targets: list[str], workspace: str) -> list[str]:
     """Resolve the URLs a headless render probe should open for a web deliverable.
 
-    Order: served URLs from shell commands, deploy-info.json in the written
-    project (or its parent), then the built HTML (dist/index.html) as file://.
+    Order: unified delivery resolution (deploy-info.json/runtime.json first,
+    shell commands as fallback), then the built HTML (dist/index.html) as file://.
     """
-    urls: list[str] = []
+    http_urls: list[str] = []
     try:
-        urls.extend(outcome_mod.collect_served_urls(state.get("shell_calls") or [], workspace))
+        resolved = delivery_mod.resolve_delivery(
+            state.get("shell_calls") or [], workspace, targets or [], probe=False
+        )
+        access = resolved.get("access") or {}
+        for url in [access.get("deploy_url"), *(access.get("previews") or []), *(access.get("all") or [])]:
+            text = str(url or "")
+            if text.lower().startswith("http") and text not in http_urls:
+                http_urls.append(text)
     except Exception:
         pass
+    file_urls: list[str] = []
     for target in targets or []:
         try:
             path = Path(target)
         except (TypeError, ValueError):
             continue
         if path.is_dir():
-            for info_dir in (path, path.parent):
-                info = info_dir / "deploy-info.json"
-                if not info.is_file():
-                    continue
-                try:
-                    data = json.loads(info.read_text(encoding="utf-8", errors="replace"))
-                except (OSError, ValueError):
-                    data = {}
-                if isinstance(data, dict):
-                    url = str(data.get("url") or "").strip()
-                    if url.startswith("http"):
-                        urls.append(url)
-                    elif data.get("host") and data.get("port"):
-                        urls.append(f"http://{data['host']}:{data['port']}/")
             for rel in ("dist/index.html", "web/dist/index.html", "index.html"):
                 candidate = path / rel
                 if candidate.is_file():
-                    urls.append(candidate.as_uri())
+                    file_urls.append(candidate.as_uri())
                     break
         elif path.suffix.lower() in (".html", ".htm") and path.is_file():
-            urls.append(path.as_uri())
-    ordered = list(dict.fromkeys(urls))
-    http_urls = [item for item in ordered if item.lower().startswith("http")]
-    file_urls = [item for item in ordered if item.lower().startswith("file:")]
-    return http_urls + file_urls
+            file_urls.append(path.as_uri())
+    return list(dict.fromkeys(http_urls)) + list(dict.fromkeys(file_urls))
 
 
 def _workspace_looks_like_project(workspace: str) -> bool:
@@ -1145,11 +1164,12 @@ def task_summary_text(
     state: dict[str, Any],
     status: str,
     error: str = "",
+    delivery: dict[str, Any] | None = None,
 ) -> str:
     """Deterministic closing summary shown even when the model never wrote one."""
     labels = {"done": "已完成", "error": "失败", "cancelled": "已取消"}
     lines = ["## 任务收尾总结", "", f"**状态**：{labels.get(status, status or '未知')}"]
-    goal = re.sub(r"\s+", " ", str(session.get("first_question") or "")).strip()
+    goal = re.sub(r"\s+", " ", str(session.get("first_question") or state.get("user_text") or "")).strip()
     if goal:
         lines.append(f"**目标**：{goal[:220]}{'…' if len(goal) > 220 else ''}")
     if state.get("started_at"):
@@ -1210,6 +1230,20 @@ def task_summary_text(
         lines.extend(missing)
     if not produced and not written and not missing:
         lines.append("**产出**：本轮没有生成可交付文件。")
+
+    delivery_block = delivery_mod.render_delivery_lines(delivery or state.get("delivery"))
+    if delivery_block:
+        lines.append("**交付与运行**：")
+        lines.extend(delivery_block)
+    manifest_path = str(state.get("manifest_path") or (delivery or {}).get("manifest_path") or "")
+    if manifest_path:
+        lines.append(f"**交付清单**：`{manifest_path}`")
+    verification = state.get("verification")
+    if isinstance(verification, dict) and verification:
+        lines.append("**验证结果**：" + json.dumps(verification, ensure_ascii=False)[:600])
+    unverified = state.get("unverified")
+    if isinstance(unverified, list) and unverified:
+        lines.append("**未验证项**：" + "；".join(str(item) for item in unverified[:6]))
 
     error = (error or str(session.get("error") or "")).strip()
     if error:
@@ -1382,6 +1416,7 @@ class AgentRuntime:
             requested, text, selected_skills
         )
         matched = relevant_skills(matched, text)
+        matched = curate_skills(matched, text)
         payload_skills = [{"name": skill.name, "title": skill.title, "source": skill.source} for skill in matched]
         await self.storage.update_session(session_id, skills_used=json.dumps(payload_skills, ensure_ascii=False), lite_mode=1 if lite else 0)
         await self.emit(session_id, "skills.matched", {"skills": payload_skills, "how": skill_how, "kind": requested}, run_id)
@@ -1690,6 +1725,7 @@ class AgentRuntime:
                 reference_paths = []
                 reference_text = ""
         output_targets = extract_output_targets(user_text, workspace) if write_required else []
+        requirements = requirements_mod.extract_requirements(user_text, workspace)
         if orch_role in ("research", "reviewer"):
             # Research/review workers report findings back to the writer; they must
             # not be forced to reproduce the final deliverable file.
@@ -1721,6 +1757,9 @@ class AgentRuntime:
         contract = budget_contract(user_text)
         if contract:
             system += contract
+        requirements_contract = requirements_mod.render_contract(requirements)
+        if requirements_contract:
+            system += requirements_contract
         if output_targets and _contains_date_placeholder(user_text):
             system += (
                 "\n\n# Resolved delivery paths (date placeholders expanded)\n"
@@ -1802,6 +1841,8 @@ class AgentRuntime:
             "total_steps": 0,
             "started_at": time.time(),
             "user_text": user_text,
+            "requirements": requirements,
+            "requirement_nudges": 0,
             "web_audit_nudged": False,
             "render_audit_nudges": 0,
             "diagnostic_runs": 0,
@@ -2249,6 +2290,21 @@ class AgentRuntime:
                         await self.events.flush()
                         await self.storage.update_session(session_id, status="error", error=reason[:500])
                         return state
+                requirement_issues = await self._requirement_advisory(session, state)
+                if requirement_issues:
+                    nudges = int(state.get("requirement_nudges") or 0) + 1
+                    state["requirement_nudges"] = nudges
+                    if nudges <= 2:
+                        await self.emit(
+                            session_id,
+                            "delivery.audit",
+                            {"issues": requirement_issues, "nudge": "requirements", "step": state["total_steps"]},
+                            run_id,
+                        )
+                        messages.append({"role": "user", "content": self._audit_nudge_text(requirement_issues)})
+                        continue
+                    reason = "deliverable incomplete: " + "; ".join(requirement_issues)[:600]
+                    return await self._fail_incomplete(session, run_id, state, reason)
                 web_targets: list[str] = []
                 if not state["output_targets"] and workspace:
                     try:
@@ -2287,6 +2343,21 @@ class AgentRuntime:
                             continue
                         reason = "deliverable incomplete: " + "; ".join(render_issues)[:600]
                         return await self._fail_incomplete(session, run_id, state, reason)
+                smoke_issues = await self._smoke_advisory(session, state)
+                if smoke_issues:
+                    nudges = int(state.get("smoke_nudges") or 0) + 1
+                    state["smoke_nudges"] = nudges
+                    if nudges <= 2:
+                        await self.emit(
+                            session_id,
+                            "delivery.audit",
+                            {"issues": smoke_issues, "nudge": "smoke", "step": state["total_steps"]},
+                            run_id,
+                        )
+                        messages.append({"role": "user", "content": self._audit_nudge_text(smoke_issues)})
+                        continue
+                    reason = "deliverable incomplete: " + "; ".join(smoke_issues)[:600]
+                    return await self._fail_incomplete(session, run_id, state, reason)
                 if (
                     audit
                     and not state["spec_audit"]
@@ -2535,6 +2606,21 @@ class AgentRuntime:
                                 await self._reconcile_plan(session, "error")
                                 await self.storage.update_session(session_id, status="error", error=reason[:500])
                                 return state
+                            requirement_issues = await self._requirement_advisory(session, state)
+                            if requirement_issues:
+                                nudges = int(state.get("requirement_nudges") or 0) + 1
+                                state["requirement_nudges"] = nudges
+                                if nudges <= 2:
+                                    await self.emit(
+                                        session_id,
+                                        "delivery.audit",
+                                        {"issues": requirement_issues, "nudge": "requirements", "step": state["total_steps"]},
+                                        run_id,
+                                    )
+                                    messages.append({"role": "user", "content": self._audit_nudge_text(requirement_issues)})
+                                    continue
+                                reason = "deliverable incomplete: " + "; ".join(requirement_issues)[:600]
+                                return await self._fail_incomplete(session, run_id, state, reason)
                             if not state["web_audit_nudged"]:
                                 advisory = self._web_audit_advisory(session, state)
                                 if advisory:
@@ -2569,9 +2655,27 @@ class AgentRuntime:
                                         continue
                                     reason = "deliverable incomplete: " + "; ".join(render_issues)[:600]
                                     return await self._fail_incomplete(session, run_id, state, reason)
+                            smoke_issues = await self._smoke_advisory(session, state)
+                            if smoke_issues:
+                                nudges = int(state.get("smoke_nudges") or 0) + 1
+                                state["smoke_nudges"] = nudges
+                                if nudges <= 2:
+                                    await self.emit(
+                                        session_id,
+                                        "delivery.audit",
+                                        {"issues": smoke_issues, "nudge": "smoke", "step": state["total_steps"]},
+                                        run_id,
+                                    )
+                                    messages.append({"role": "user", "content": self._audit_nudge_text(smoke_issues)})
+                                    continue
+                                reason = "deliverable incomplete: " + "; ".join(smoke_issues)[:600]
+                                return await self._fail_incomplete(session, run_id, state, reason)
                             summary = "deliverable created: " + delivered_hint
                             if CHECKPOINT_ENABLED:
                                 await durability.clear_checkpoints(self.storage, session_id)
+                            await self._ensure_task_summary(
+                                session_id, run_id, session, state, status="done"
+                            )
                             await self.storage.finish_run(
                                 run_id, "done", output=summary, step_count=state["total_steps"]
                             )
@@ -2737,6 +2841,7 @@ class AgentRuntime:
         if CHECKPOINT_ENABLED:
             await durability.clear_checkpoints(self.storage, session_id)
         await self._emit_done_manifest(session, session_id, run_id, state, "done", "turn complete")
+        await self._ensure_task_summary(session_id, run_id, session, state, status="done")
         await self.storage.finish_run(run_id, "done", output=state["final_text"], step_count=state["total_steps"])
         await self.emit(session_id, "done", {"summary": "turn complete", "text": state["final_text"]}, run_id)
         await self.emit(session_id, "session.status", {"status": "done"}, run_id)
@@ -2799,6 +2904,139 @@ class AgentRuntime:
         except Exception:
             pass
 
+    async def _write_delivery_manifest(
+        self,
+        session: dict[str, Any],
+        session_id: str,
+        run_id: str,
+        state: dict[str, Any],
+        status: str,
+        reason: str,
+        *,
+        produced: list[str] | None = None,
+        missing: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Resolve delivery access once and persist manifest + session delivery."""
+        workspace = session.get("workspace") or ""
+        try:
+            since = float(state.get("delivery_since") or state.get("started_at") or 0.0)
+        except (KeyError, TypeError, ValueError):
+            since = 0.0
+        if produced is None:
+            produced = []
+            for target in state.get("output_targets") or []:
+                try:
+                    if output_target_ready(target, since):
+                        produced.append(str(target))
+                except OSError:
+                    continue
+            if not produced:
+                for path in state.get("written_paths") or []:
+                    name = os.path.basename(str(path))
+                    if deliverable_check.is_temp_file(name):
+                        continue
+                    full = path if os.path.isabs(str(path)) else os.path.join(workspace, str(path))
+                    if os.path.isfile(full):
+                        produced.append(str(full))
+        if missing is None:
+            try:
+                missing = missing_deliverables(state)
+            except Exception:
+                missing = []
+        targets: list[str] = []
+        for item in state.get("output_targets") or []:
+            text = str(item or "")
+            if text and text not in targets:
+                targets.append(text)
+        if workspace:
+            try:
+                for item in written_deliverable_targets(state, workspace):
+                    if item not in targets:
+                        targets.append(item)
+            except Exception:
+                pass
+        for item in (produced or [])[:8]:
+            if str(item) not in targets:
+                targets.append(str(item))
+        try:
+            delivery = await asyncio.to_thread(
+                delivery_mod.resolve_delivery,
+                list(state.get("shell_calls") or []),
+                workspace,
+                targets,
+            )
+        except Exception:
+            try:
+                delivery = delivery_mod.resolve_delivery(
+                    list(state.get("shell_calls") or []), workspace, targets, probe=False
+                )
+            except Exception:
+                delivery = {"generated_at": "", "access": {"deploy_url": "", "previews": [], "all": [], "served_urls": []}}
+        delivery["status"] = status
+        goal = re.sub(r"\s+", " ", str(session.get("first_question") or state.get("user_text") or "")).strip()
+        if goal:
+            delivery["goal"] = goal[:220]
+        if state.get("started_at"):
+            try:
+                delivery["elapsed_s"] = max(0, int(time.time() - float(state["started_at"])))
+            except (TypeError, ValueError):
+                pass
+        delivery["steps"] = int(state.get("total_steps") or 0)
+        delivery["deliverables"] = [
+            {"path": str(item), "kind": "app" if os.path.isdir(str(item)) else "file", "verified": True}
+            for item in (produced or [])[:8]
+        ]
+        if isinstance(state.get("verification"), dict):
+            delivery["verification"] = state["verification"]
+        if isinstance(state.get("unverified"), list):
+            delivery["unverified"] = state["unverified"]
+        access = delivery.get("access") or {}
+        urls = list(access.get("served_urls") or access.get("all") or [])
+        try:
+            manifest = outcome_mod.build_manifest(
+                session_id=session_id,
+                run_id=str(state.get("run_id") or ""),
+                status=status,
+                reason=reason,
+                steps=int(state.get("total_steps") or 0),
+                workspace=workspace,
+                produced=produced or [],
+                missing=missing or [],
+                served_urls=urls,
+                out_of_workspace=outcome_mod.out_of_workspace_writes(state.get("written_paths") or [], workspace),
+                shell_calls=state.get("shell_calls") or [],
+                access=access,
+            )
+            manifest_path = outcome_mod.write_manifest(workspace, session_id, manifest)
+            if manifest_path:
+                manifest["manifest_path"] = manifest_path
+                delivery["manifest_path"] = manifest_path
+                state["manifest_path"] = manifest_path
+        except Exception:
+            manifest = {}
+        state["delivery"] = delivery
+        try:
+            await self.storage.update_session(
+                session_id, delivery_json=json.dumps(delivery, ensure_ascii=False)
+            )
+        except Exception:
+            pass
+        try:
+            await self.emit(
+                session_id,
+                "task.manifest",
+                {
+                    "path": manifest.get("manifest_path") or "",
+                    "status": status,
+                    "access": urls,
+                    "delivery": delivery,
+                },
+                run_id,
+            )
+        except Exception:
+            pass
+        return delivery
+
     async def _emit_done_manifest(
         self,
         session: dict[str, Any],
@@ -2808,61 +3046,17 @@ class AgentRuntime:
         status: str,
         reason: str,
     ) -> list[str]:
-        """Write the machine-readable manifest and surface access URLs (HY-10/15).
-
-        Used on clean completion so *every* finished run leaves a manifest and a
-        real, clickable access link when it started a server. Never raises: a
-        manifest problem must not turn a good run into a failure.
-        """
-        workspace = session.get("workspace") or ""
+        """Write the machine-readable manifest and surface access URLs (HY-10/15)."""
         try:
-            since = float(state.get("delivery_since") or state["started_at"])
-        except (KeyError, TypeError, ValueError):
-            since = 0.0
-        produced: list[str] = []
-        for target in state.get("output_targets") or []:
-            try:
-                if output_target_ready(target, since):
-                    produced.append(str(target))
-            except OSError:
-                continue
-        if not produced:
-            for path in state.get("written_paths") or []:
-                name = os.path.basename(str(path))
-                if deliverable_check.is_temp_file(name):
-                    continue
-                full = path if os.path.isabs(str(path)) else os.path.join(workspace, str(path))
-                if os.path.isfile(full):
-                    produced.append(str(full))
-        try:
-            urls = outcome_mod.collect_served_urls(state.get("shell_calls") or [], workspace)
-            manifest = outcome_mod.build_manifest(
-                session_id=session_id,
-                run_id=str(state.get("run_id") or ""),
-                status=status,
-                reason=reason,
-                steps=int(state.get("total_steps") or 0),
-                workspace=workspace,
-                produced=produced,
-                missing=missing_deliverables(state),
-                served_urls=urls,
-                out_of_workspace=outcome_mod.out_of_workspace_writes(state.get("written_paths") or [], workspace),
-                shell_calls=state.get("shell_calls") or [],
-            )
-            path = outcome_mod.write_manifest(workspace, session_id, manifest)
-            if path:
-                manifest["manifest_path"] = path
-                await self.emit(
-                    session_id,
-                    "task.manifest",
-                    {"path": path, "status": status, "access": urls},
-                    run_id,
-                )
+            delivery = await self._write_delivery_manifest(session, session_id, run_id, state, status, reason)
         except Exception:
             return []
-        if urls:
+        access = delivery.get("access") or {}
+        urls = list(access.get("served_urls") or [])
+        links = delivery_mod.primary_links(delivery)
+        if links:
             text = state.get("final_text") or ""
-            extra = [url for url in urls if url not in text]
+            extra = [url for url in links if url not in text]
             if extra:
                 state["final_text"] = (text + "\n\n访问链接：" + " / ".join(extra)).strip()
         return urls
@@ -2908,31 +3102,20 @@ class AgentRuntime:
         # HY-10/15/16: always emit a machine-readable manifest and surface the
         # real access URL(s) the run started, so a finished site ships its link
         # and a failed run still records the blocker + minimal next step.
-        served_urls = outcome_mod.collect_served_urls(state.get("shell_calls") or [], workspace)
-        out_of_workspace = outcome_mod.out_of_workspace_writes(state.get("written_paths") or [], workspace)
         manifest_status = "partial" if ready else "error"
-        manifest = outcome_mod.build_manifest(
-            session_id=session_id,
-            run_id=str(state.get("run_id") or ""),
-            status=manifest_status,
-            reason=reason,
-            steps=int(state.get("total_steps") or 0),
-            workspace=workspace,
+        delivery = await self._write_delivery_manifest(
+            session,
+            session_id,
+            run_id,
+            state,
+            manifest_status,
+            reason,
             produced=ready,
             missing=missing,
-            served_urls=served_urls,
-            out_of_workspace=out_of_workspace,
-            shell_calls=state.get("shell_calls") or [],
         )
-        manifest_path = outcome_mod.write_manifest(workspace, session_id, manifest)
-        if manifest_path:
-            manifest["manifest_path"] = manifest_path
-            await self.emit(
-                session_id,
-                "task.manifest",
-                {"path": manifest_path, "status": manifest_status, "access": served_urls},
-                run_id,
-            )
+        access = delivery.get("access") or {}
+        served_urls = list(access.get("served_urls") or [])
+        manifest_path = str(delivery.get("manifest_path") or "")
 
         lines = [
             "## 任务已完成（预算/循环保护收尾）" if ready else "## 任务未完成（预算/循环保护）",
@@ -2945,16 +3128,33 @@ class AgentRuntime:
         if missing:
             lines.append("- 仍缺失：")
             lines.extend(f"  - `{item}`" for item in missing[:8])
-        lines.extend(outcome_mod.summary_lines(manifest))
+        lines.extend(delivery_mod.render_delivery_lines(delivery))
+        if manifest_path:
+            lines.append(f"- 交付清单：`{manifest_path}`")
         lines.append("- 可以回复“继续”沿用当前会话与检查点继续；已完成的文件不会被删除。")
         summary = "\n".join(lines)
         state["final_text"] = summary
+        state["_summary_finalized"] = True
         try:
-            row = await self.storage.add_message(session_id, run_id, "assistant", summary)
+            row = await self.storage.add_message(
+                session_id,
+                run_id,
+                "assistant",
+                summary,
+                meta={"kind": "delivery_summary"},
+                kind="delivery_summary",
+            )
             await self.emit(
                 session_id,
                 "message.saved",
-                {"msg_id": row["id"], "role": "assistant", "content": summary, "has_tools": False},
+                {
+                    "msg_id": row["id"],
+                    "role": "assistant",
+                    "content": summary,
+                    "has_tools": False,
+                    "kind": "delivery_summary",
+                    "meta": {"kind": "delivery_summary"},
+                },
                 run_id,
             )
         except Exception:
@@ -2966,7 +3166,13 @@ class AgentRuntime:
             await self.emit(
                 session_id,
                 "task.summary",
-                {"status": "partial", "text": summary, "manifest": manifest.get("manifest_path") or "", "access": served_urls},
+                {
+                    "status": "partial",
+                    "text": summary,
+                    "manifest": manifest_path,
+                    "access": served_urls,
+                    "delivery": delivery,
+                },
                 run_id,
             )
             await self.emit(
@@ -2980,7 +3186,13 @@ class AgentRuntime:
             await self.emit(
                 session_id,
                 "task.summary",
-                {"status": "error", "text": summary, "manifest": manifest.get("manifest_path") or "", "access": served_urls},
+                {
+                    "status": "error",
+                    "text": summary,
+                    "manifest": manifest_path,
+                    "access": served_urls,
+                    "delivery": delivery,
+                },
                 run_id,
             )
             await self.emit(session_id, "error", {"message": summary}, run_id)
@@ -3326,6 +3538,114 @@ class AgentRuntime:
         await self.storage.update_session(session_id, status="error", error=reason[:500])
         return state
 
+    async def _requirement_advisory(self, session: dict[str, Any], state: dict[str, Any]) -> list[str]:
+        """Verify explicit user constraints (folder layout, sections, deploy-info)."""
+        reqs = state.get("requirements")
+        if not isinstance(reqs, dict) or not reqs:
+            reqs = requirements_mod.extract_requirements(
+                str(state.get("user_text") or session.get("first_question") or ""),
+                session.get("workspace") or "",
+            )
+            state["requirements"] = reqs
+        if not any(
+            [
+                reqs.get("frontend_dir"),
+                reqs.get("requires_deploy_info"),
+                reqs.get("sections"),
+                reqs.get("content_groups"),
+            ]
+        ):
+            return []
+        workspace = session.get("workspace") or ""
+        roots = requirements_mod.infer_project_roots(state, workspace)
+        deploy_problems: list[str] = []
+        deploy_verified: bool | None = None
+        if reqs.get("requires_deploy_info"):
+            found = False
+            for root in roots:
+                info = os.path.join(root, "deploy-info.json")
+                if not os.path.isfile(info):
+                    continue
+                found = True
+                try:
+                    data = json.loads(Path(info).read_text(encoding="utf-8-sig", errors="replace"))
+                except (OSError, ValueError) as exc:
+                    deploy_problems.append(f"deploy-info.json is not readable JSON: {type(exc).__name__}")
+                    continue
+                if isinstance(data, dict):
+                    deploy_problems.extend(delivery_mod.validate_deploy_info(data))
+                else:
+                    deploy_problems.append("deploy-info.json must be a JSON object")
+            if found:
+                try:
+                    delivery = await asyncio.to_thread(
+                        delivery_mod.resolve_delivery,
+                        list(state.get("shell_calls") or []),
+                        workspace,
+                        roots or list(state.get("output_targets") or []),
+                    )
+                    access = delivery.get("access") or {}
+                    deploy_verified = bool(access.get("verified"))
+                except Exception:
+                    deploy_verified = None
+        return requirements_mod.requirement_issues(
+            reqs,
+            state,
+            workspace,
+            deploy_verified=deploy_verified,
+            deploy_problems=deploy_problems,
+        )
+
+    async def _smoke_advisory(self, session: dict[str, Any], state: dict[str, Any]) -> list[str]:
+        """Run core happy-path smoke when a realtime/discussion app is verified live."""
+        text = str(state.get("user_text") or "").lower()
+        if any(hint in text for hint in ("实时", "语音", "voice", "realtime", "asr", "tts", "唤醒", "对话")):
+            app_type = "realtime"
+        elif any(hint in text for hint in ("讨论", "论坛", "社区", "discussion", "forum", "topic", "post")):
+            app_type = "discussion"
+        else:
+            return []
+        workspace = session.get("workspace") or ""
+        targets: list[str] = [str(item) for item in (state.get("output_targets") or []) if item]
+        if workspace:
+            try:
+                for item in written_deliverable_targets(state, workspace):
+                    if item not in targets:
+                        targets.append(item)
+            except Exception:
+                pass
+        try:
+            delivery = await asyncio.to_thread(
+                delivery_mod.resolve_delivery,
+                list(state.get("shell_calls") or []),
+                workspace,
+                targets,
+            )
+        except Exception:
+            return []
+        access = delivery.get("access") or {}
+        deploy_url = str(access.get("deploy_url") or "")
+        if not deploy_url or not access.get("verified"):
+            return []
+        try:
+            parsed = urlparse(deploy_url)
+            base = f"{parsed.scheme}://{parsed.netloc}/"
+            from tools import smoke
+
+            report = await smoke.run_app_smoke(app_type, base, timeout=8.0, require_ws=True)
+        except Exception:
+            return []
+        verification = state.get("verification")
+        if not isinstance(verification, dict):
+            verification = {}
+            state["verification"] = verification
+        verification["smoke"] = report.get("verified") or {}
+        verification["smoke_ok"] = bool(report.get("ok"))
+        if report.get("ok"):
+            return []
+        issues = [str(item) for item in (report.get("issues") or ["smoke failed"])]
+        return [f"core smoke ({app_type}) failed: {item}" for item in issues[:6]]
+
     async def _render_audit_advisory(
         self,
         session: dict[str, Any],
@@ -3350,7 +3670,13 @@ class AgentRuntime:
         urls = _render_audit_urls(state, targets, workspace)
         for url in urls[:2]:
             probe = await browser_probe.inspect(
-                browser, url, width=1440, height=900, wait_ms=1500, timeout=50
+                browser,
+                url,
+                width=1440,
+                height=900,
+                wait_ms=1500,
+                timeout=50,
+                viewports=[1440, 1024, 768, 390],
             )
             if not probe or probe.get("error"):
                 continue
@@ -3401,19 +3727,27 @@ class AgentRuntime:
         )
         if not web_intent:
             return []
-        # Official/landing sites must cover the sections a visitor expects; a
-        # missing pricing/download/contact block is a completeness defect the
-        # structural audit alone never catches.
+        reqs = state.get("requirements")
+        if not isinstance(reqs, dict):
+            reqs = requirements_mod.extract_requirements(str(state.get("user_text") or ""), workspace)
+        explicit_sections = requirements_mod.section_requirements(
+            reqs.get("sections") or [], reqs.get("content_groups") or []
+        )
         marketing_intent = any(hint in text for hint in (
             "官网", "主站", "官方", "品牌", "landing", "official", "marketing", "落地页", "首页", "网站",
         ))
-        required_sections = [
-            "产品/能力/功能/product/feature",
-            "价格/定价/pricing/plan/套餐",
-            "下载/download",
-            "关于/about",
-            "联系/contact/email/邮箱",
-        ] if marketing_intent else []
+        if explicit_sections:
+            required_sections = explicit_sections
+        elif marketing_intent:
+            required_sections = [
+                "产品/能力/功能/product/feature",
+                "价格/定价/pricing/plan/套餐",
+                "下载/download",
+                "关于/about",
+                "联系/contact/email/邮箱",
+            ]
+        else:
+            required_sections = []
         try:
             from tools import dev as dev_tools
         except Exception:
@@ -3475,7 +3809,11 @@ class AgentRuntime:
                     line.strip() for line in report.splitlines()
                     if "missing required content section" in line
                 ]
-                if score >= threshold and not missing_sections:
+                critical_lines = [
+                    line.strip() for line in report.splitlines()
+                    if "CRITICAL" in line
+                ]
+                if score >= threshold and not missing_sections and not critical_lines:
                     continue
                 fixes: list[str] = []
                 in_fix = False
@@ -3496,13 +3834,21 @@ class AgentRuntime:
                 # when present, so the one-shot nudge fixes the real defect first.
                 prioritized = [
                     line for line in fixes
-                    if "hidden-by-default" in line or "reveal" in line.lower()
+                    if "CRITICAL" in line
+                ]
+                prioritized += [
+                    line for line in fixes
+                    if line not in prioritized
+                    and ("hidden-by-default" in line or "reveal" in line.lower())
                 ]
                 ordered = prioritized + [line for line in fixes if line not in prioritized]
-                detail = "; ".join(ordered[:3])
-                issues.append(
-                    f"{name}: web_audit {score}/100 < {threshold}" + (f" — {detail}" if detail else "")
+                detail = "; ".join(ordered[:4])
+                verdict = (
+                    f"web_audit {score}/100 < {threshold}"
+                    if score < threshold or missing_sections
+                    else f"web_audit {score}/100 critical issues"
                 )
+                issues.append(f"{name}: {verdict}" + (f" — {detail}" if detail else ""))
                 if len(issues) >= 3:
                     return issues
         return issues
@@ -3531,11 +3877,12 @@ class AgentRuntime:
         status: str = "",
         error: str = "",
     ) -> None:
-        """Persist a closing summary so an error never ends with an empty bubble.
+        """Persist a deterministic delivery summary for every terminal state.
 
-        The model normally writes the final summary. This fallback covers the
-        error/cancel paths (and a done run whose final text is empty), where the
-        last assistant message otherwise has no content.
+        This is not a fallback anymore: even a done run with a model-written
+        final reply gets a persisted delivery block (verified deploy URL,
+        manifest path, verification/unverified items). Repair-loop replies can
+        therefore never overwrite the delivery information.
         """
         try:
             fresh = await self.storage.get_session(session_id)
@@ -3547,20 +3894,57 @@ class AgentRuntime:
             state = state or {}
             status = (status or session.get("status") or "error").strip()
             error = (error or session.get("error") or "").strip()
-            if status == "done" and str(state.get("final_text") or "").strip():
-                return
             if status not in TERMINAL_STATUSES:
                 status = "error" if error else status
+            if state.get("_summary_finalized"):
+                return
+            delivery = state.get("delivery")
+            if not isinstance(delivery, dict) or not delivery.get("access"):
+                delivery = await self._write_delivery_manifest(
+                    session,
+                    session_id,
+                    run_id,
+                    state,
+                    status,
+                    error or ("turn complete" if status == "done" else status),
+                )
+            else:
+                try:
+                    await self.storage.update_session(
+                        session_id, delivery_json=json.dumps(delivery, ensure_ascii=False)
+                    )
+                except Exception:
+                    pass
             rows = await self.storage.list_messages_tail(session_id, limit=8)
             last_assistant = next(
                 (row for row in reversed(rows) if row.get("role") == "assistant"), None
             )
-            if last_assistant and str(last_assistant.get("content") or "").strip().startswith(
-                "## 任务收尾总结"
-            ):
+            text = task_summary_text(session, state, status, error, delivery=delivery)
+            access = delivery.get("access") or {}
+            manifest_path = str(delivery.get("manifest_path") or state.get("manifest_path") or "")
+            if last_assistant and str(last_assistant.get("content") or "").strip() == text.strip():
+                state["_summary_finalized"] = True
+                await self.emit(
+                    session_id,
+                    "task.summary",
+                    {
+                        "status": status,
+                        "text": text,
+                        "manifest": manifest_path,
+                        "access": list(access.get("served_urls") or []),
+                        "delivery": delivery,
+                    },
+                    run_id,
+                )
                 return
-            text = task_summary_text(session, state, status, error)
-            row = await self.storage.add_message(session_id, run_id, "assistant", text)
+            row = await self.storage.add_message(
+                session_id,
+                run_id,
+                "assistant",
+                text,
+                meta={"kind": "delivery_summary"},
+                kind="delivery_summary",
+            )
             try:
                 await self.storage.finish_run(
                     run_id,
@@ -3571,13 +3955,33 @@ class AgentRuntime:
                 )
             except Exception:
                 pass
+            state["_summary_finalized"] = True
             await self.emit(
                 session_id,
                 "message.saved",
-                {"msg_id": row["id"], "role": "assistant", "content": text, "has_tools": False},
+                {
+                    "msg_id": row["id"],
+                    "role": "assistant",
+                    "content": text,
+                    "has_tools": False,
+                    "kind": "delivery_summary",
+                    "meta": {"kind": "delivery_summary"},
+                },
                 run_id,
             )
-            await self.emit(session_id, "task.summary", {"status": status, "text": text}, run_id)
+            await self.emit(
+                session_id,
+                "task.summary",
+                {
+                    "status": status,
+                    "text": text,
+                    "manifest": manifest_path,
+                    "access": list(access.get("served_urls") or []),
+                    "delivery": delivery,
+                },
+                run_id,
+            )
+            await self.emit(session_id, "delivery.updated", {"delivery": delivery}, run_id)
         except Exception:
             # A closing summary must never become the only failure the user sees.
             return
@@ -4037,7 +4441,7 @@ class AgentRuntime:
         if research or kind == "plan" or doc_mode:
             parts.append("\n" + RESEARCH_RULES)
         if matched:
-            parts.append(SkillLibrary.render(matched, skill_how, 4000 if lite else 8000))
+            parts.append(SkillLibrary.render(matched, skill_how, 4000 if lite else 16000))
         if reference_text:
             parts.append(
                 "\n\n# Reference source contract\n"

@@ -400,6 +400,19 @@ async def create_session(body: SessionCreate):
     return ok(session)
 
 
+def _attach_delivery(session: dict[str, Any]) -> None:
+    raw = session.get("delivery_json")
+    delivery: Any = None
+    if isinstance(raw, str) and raw.strip():
+        try:
+            delivery = json.loads(raw)
+        except (ValueError, TypeError):
+            delivery = None
+    elif isinstance(raw, dict):
+        delivery = raw
+    session["delivery"] = delivery if isinstance(delivery, dict) and delivery else None
+
+
 @router.get("/sessions")
 async def list_sessions(include_hidden: bool = True):
     harness = await get_harness()
@@ -410,6 +423,7 @@ async def list_sessions(include_hidden: bool = True):
         session["cached_tokens"] = usage.get("cached_tokens", 0)
         session["reasoning_tokens"] = usage.get("reasoning_tokens", 0)
         session["pending"] = _pending(harness, session["id"])
+        _attach_delivery(session)
     return ok(sessions)
 
 
@@ -452,7 +466,18 @@ async def get_session(session_id: str):
     )
     session["finished"] = session["status"] in SESSION_TERMINAL_STATUSES and not session["active"]
     session["checkpoint"] = await harness.storage.latest_checkpoint(session_id)
+    _attach_delivery(session)
     return ok({"session": session, "runs": runs})
+
+
+@router.get("/sessions/{session_id}/delivery")
+async def get_session_delivery(session_id: str):
+    harness = await get_harness()
+    session = await harness.manager.get_session(session_id)
+    if not session:
+        return fail("session not found", 404)
+    _attach_delivery(session)
+    return ok({"delivery": session.get("delivery")})
 
 
 @router.patch("/sessions/{session_id}")

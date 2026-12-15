@@ -10,6 +10,12 @@ version: 1.5.0
 ## When this applies
 The user asks for a website / landing page / official site / docs site, especially with **Vue3**, **Vite**, **SPA**, **FastAPI**, or a deployment URL that contains a **sub-path** (e.g. `/testing/haoyuan-site/…/{timestamp}/`). If a reference page is explicitly provided, `web-delivery` fidelity rules win over the default theme below.
 
+## User-specified layout wins over the default layout
+The "Project layout" below is the default. If the user explicitly names a frontend directory (e.g. `前端目录 web`), put `package.json`, `vite.config.js`, `index.html`, `src/`, `public/` and built `dist/` **inside `<project-root>/web/`** — never directly at the project root. Verify the directory structure after writing.
+
+## Layout/class contract (must match)
+Define the desktop shell layout class once in CSS (e.g. `.cockpit` for a 3-column app, `.layout`/`.shell` for a site) and use the **exact same class** on the root element in the template. Before finishing run `web_audit` (it flags CRITICAL CSS/template class mismatches) and `web_screenshot`; inspect `render_check.layout_warnings` and `issues` — a clean render with a full-width sidebar means the layout class was not applied.
+
 ## Non-negotiable deployment contract (the #1 failure we fix)
 A site is only "done" when it works at the exact public sub-path, not just on `localhost/`.
 
@@ -117,6 +123,11 @@ A page that is blank in the middle because an animation never fired is a **FAILE
   Do NOT use IntersectionObserver to control visibility. If you want scroll-linked motion, use `animation-timeline: view()` as pure enhancement; content stays visible without it.
 - **Brand lockup (CJK + Latin):** stacked「中文 / Latin」must use `line-height: 1.2–1.3` and a 2–4px gap, letter-spacing ≤ 0.16em; the two lines must never overlap. A single baseline-aligned line is also fine. Verify at 100% and 125% zoom.
 - **Verify with a full-page screenshot** (height ≥ 5000) taken right after load: every section must be visible, with no long empty band between hero and footer. If you cannot run a browser, at minimum confirm the built CSS contains no `opacity: 0` rule on content containers.
+
+## Layout overflow gate & delivery contract
+- Run `web_screenshot` (default responsive probe 1440/1024/768/390); require `render_ok: true`, zero `hidden_text_blocks`, zero console/script errors, and `overflow_x <= 1px` at every width. Use `repeat(2, minmax(0, 1fr))`, `min-width: 0` on grid/flex children, wrap long code/URLs; body `overflow-x: hidden` is not a fix.
+- Serve on `127.0.0.1` with a unique port in 20000–60999, write `deploy-info.json` (`url/host/port/pid/health_url/status/start_command`), verify HTTP 200 + PID alive, and keep it running. Run `web_smoke` (`app_type: "site"` or auto) against the served URL before finishing.
+- For realtime/voice/streaming apps, follow `web-realtime-app.md` (WebSocket/SSE events, state machine, approval/cancel/history, Windows-safe ASR temp files); for tool UIs follow `web-product-ui.md` instead of a landing-page shell.
 
 ## Definition of done
 A reviewer can open the public sub-path URL and see a polished, responsive, accessible site whose CSS/JS all return 200, with consistent branding across pages, and (if present) a working `/api/health`. Anything less is not delivered.

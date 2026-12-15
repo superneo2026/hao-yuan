@@ -64,9 +64,13 @@ _SHELL_FAIL_RE = re.compile(
 
 SUMMARIZE_PROMPT = (
     "You are a conversation memory compressor for a coding agent. Compress the given history into a compact, "
-    "fact-complete working memory. Keep: goal, completed changes, key file paths, decisions, open problems, "
-    "and next steps. Drop small talk, repetition, and raw tool output. Use concise bullet points in the "
-    "language of the conversation. If an existing summary is given, merge and deduplicate. Max 400 words."
+    "fact-complete working memory. Keep: the exact user goal and every explicit requirement/constraint "
+    "(output folders, required pages/sections, deploy-info/port rules), completed changes, key file paths and "
+    "project root layout, component/file names, CSS/layout class names and contracts, interfaces/API paths, "
+    "build/test commands and their latest results, decisions, open problems and exact next steps. Preserve "
+    "unresolved verification findings verbatim. Drop small talk, repetition, and raw tool output. Use concise "
+    "bullet points in the language of the conversation. If an existing summary is given, merge and deduplicate. "
+    "Max 600 words."
 )
 
 

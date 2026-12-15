@@ -118,6 +118,82 @@ _DIAGNOSTIC_JS = r"""
     });
   const root = document.getElementById('app') || document.body;
   const visibleChars = norm(document.body ? document.body.innerText : '').length;
+  const selectorOf = (el) => {
+    let selector = el.tagName.toLowerCase();
+    if (el.id) selector += '#' + el.id;
+    const cls = typeof el.className === 'string'
+      ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 3)
+      : [];
+    if (cls.length) selector += '.' + cls.join('.');
+    return selector;
+  };
+  const clientWidth = document.documentElement.clientWidth || window.innerWidth || 0;
+  const scrollWidth = Math.max(
+    document.documentElement.scrollWidth || 0,
+    document.body ? document.body.scrollWidth || 0 : 0
+  );
+  const overflowX = Math.max(0, scrollWidth - clientWidth);
+  const overflowOffenders = [];
+  if (overflowX > 1) {
+    for (const el of Array.from(document.querySelectorAll('body *'))) {
+      if (SKIP.has(el.tagName)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) continue;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') continue;
+      const over = Math.max(Math.round(r.right - clientWidth), Math.round(-r.left));
+      if (over <= 1) continue;
+      overflowOffenders.push({
+        selector: selectorOf(el),
+        tag: el.tagName.toLowerCase(),
+        width: Math.round(r.width),
+        right: Math.round(r.right),
+        overflow: over,
+        text: norm(el.textContent || '').slice(0, 60),
+      });
+      if (overflowOffenders.length >= 240) break;
+    }
+    overflowOffenders.sort((a, b) => b.overflow - a.overflow);
+    overflowOffenders.length = Math.min(overflowOffenders.length, 8);
+  }
+  const allButtons = Array.from(document.querySelectorAll('button, [role="button"]'));
+  const buttonsWithoutName = allButtons.filter((el) => {
+    const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || '').trim();
+    return !label && !el.querySelector('svg title, img[alt]');
+  });
+  const images = Array.from(document.querySelectorAll('img'));
+  const imagesMissingAlt = images.filter((img) => !(img.getAttribute('alt') || '').trim());
+  const a11y = {
+    h1_count: document.querySelectorAll('h1').length,
+    heading_count: document.querySelectorAll('h1,h2,h3,h4,h5,h6').length,
+    buttons_total: allButtons.length,
+    buttons_without_name: buttonsWithoutName.length,
+    images_total: images.length,
+    images_missing_alt: imagesMissingAlt.length,
+    lang: document.documentElement.lang || '',
+    title_present: !!document.title.trim(),
+  };
+  const layoutWarnings = [];
+  const viewportWidth = window.innerWidth || clientWidth || 0;
+  if (viewportWidth >= 1024) {
+    for (const el of Array.from(document.querySelectorAll('aside, [class*="sidebar" i], [class*="side-nav" i], [class*="side-panel" i]'))) {
+      if (SKIP.has(el.tagName)) continue;
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || r.width <= 1 || r.height <= 1) continue;
+      if (r.width > viewportWidth * 0.72 && r.height < window.innerHeight * 0.9) {
+        layoutWarnings.push({
+          type: 'sidebar_full_width',
+          selector: selectorOf(el),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          viewport_width: viewportWidth,
+          detail: 'sidebar/navigation element spans almost the full desktop viewport width; its layout CSS class is likely not applied to the root element',
+        });
+        break;
+      }
+    }
+  }
   return {
     ok: true,
     title: document.title || '',
@@ -130,6 +206,13 @@ _DIAGNOSTIC_JS = r"""
     hidden_text_blocks: hiddenCount,
     hidden_samples: hiddenSamples,
     sections: sections,
+    client_width: Math.round(clientWidth),
+    scroll_width: Math.round(scrollWidth),
+    overflow_x: Math.round(overflowX),
+    overflow_offenders: overflowOffenders,
+    a11y: a11y,
+    layout_warnings: layoutWarnings,
+    h1_count: a11y.h1_count,
   };
 })()
 """
@@ -289,6 +372,7 @@ async def _probe_once(
     height: int,
     wait_ms: int,
     timeout: float,
+    viewports: list[int] | None = None,
 ) -> dict[str, Any]:
     profile = tempfile.mkdtemp(prefix="haoyuan-cdp-")
     proc: subprocess.Popen | None = None
@@ -374,10 +458,86 @@ async def _probe_once(
                     break
                 await asyncio.sleep(0.15)
             await asyncio.sleep(max(0, wait_ms) / 1000.0)
-            data = await cdp.evaluate(_DIAGNOSTIC_JS, await_promise=True, timeout=35)
+            widths: list[int] = []
+            for value in viewports or []:
+                try:
+                    number = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if number >= 240 and number not in widths:
+                    widths.append(number)
+            if width and width not in widths:
+                widths.insert(0, int(width))
+            if not widths:
+                widths = [int(width)]
+            results: list[dict[str, Any]] = []
+            for view_width in widths:
+                if len(widths) > 1:
+                    try:
+                        await cdp.call(
+                            "Emulation.setDeviceMetricsOverride",
+                            {
+                                "width": int(view_width),
+                                "height": int(height),
+                                "deviceScaleFactor": 1,
+                                "mobile": False,
+                            },
+                            timeout=10,
+                        )
+                        await asyncio.sleep(0.22)
+                    except Exception:
+                        pass
+                item = await cdp.evaluate(_DIAGNOSTIC_JS, await_promise=True, timeout=35)
+                if not isinstance(item, dict):
+                    item = {"ok": False, "error": "diagnostic script returned no data"}
+                item["requested_width"] = int(view_width)
+                results.append(item)
             script_errors, console_errors, failed_requests, document_status = _collect_errors(cdp)
-            if not isinstance(data, dict):
-                data = {"ok": False, "error": "diagnostic script returned no data"}
+            data = dict(results[0]) if results else {"ok": False, "error": "diagnostic script returned no data"}
+            per_viewport: list[dict[str, Any]] = []
+            max_overflow = 0
+            offenders: list[dict[str, Any]] = []
+            layout_warnings: list[dict[str, Any]] = []
+            for item in results:
+                overflow = int(item.get("overflow_x") or 0)
+                max_overflow = max(max_overflow, overflow)
+                for warning in item.get("layout_warnings") or []:
+                    tagged = dict(warning) if isinstance(warning, dict) else {"detail": str(warning)}
+                    tagged["viewport_width"] = int(
+                        (item.get("viewport") or {}).get("width") or item.get("requested_width") or 0
+                    )
+                    layout_warnings.append(tagged)
+                for offender in item.get("overflow_offenders") or []:
+                    tagged = dict(offender) if isinstance(offender, dict) else {"selector": str(offender)}
+                    tagged["viewport_width"] = int(
+                        (item.get("viewport") or {}).get("width") or item.get("requested_width") or 0
+                    )
+                    offenders.append(tagged)
+                per_viewport.append(
+                    {
+                        "width": int(
+                            (item.get("viewport") or {}).get("width") or item.get("requested_width") or 0
+                        ),
+                        "requested_width": item.get("requested_width"),
+                        "client_width": item.get("client_width"),
+                        "scroll_width": item.get("scroll_width"),
+                        "overflow_x": overflow,
+                        "overflow_offenders": item.get("overflow_offenders") or [],
+                        "hidden_text_blocks": int(item.get("hidden_text_blocks") or 0),
+                        "visible_chars": int(item.get("visible_chars") or 0),
+                    }
+                )
+            offenders.sort(key=lambda entry: int(entry.get("overflow") or 0), reverse=True)
+            data["viewports"] = per_viewport
+            data["overflow_x"] = max_overflow
+            data["overflow_offenders"] = offenders[:10]
+            data["layout_warnings"] = layout_warnings[:8]
+            data["layout"] = {
+                "overflow_x": max_overflow,
+                "offenders": offenders[:10],
+                "warnings": layout_warnings[:8],
+                "viewports": per_viewport,
+            }
             data["url"] = url
             data["script_errors"] = script_errors
             data["console_errors"] = console_errors
@@ -399,15 +559,47 @@ async def inspect(
     height: int = 900,
     wait_ms: int = 1800,
     timeout: float = 45.0,
+    viewports: list[int] | None = None,
 ) -> dict[str, Any]:
     """Return render diagnostics for ``url``; never raises (returns {"error": ...})."""
     try:
+        extra = timeout
+        if viewports and len(viewports) > 1:
+            extra = timeout + 20 * (len(viewports) - 1)
         return await asyncio.wait_for(
-            _probe_once(browser, url, width=width, height=height, wait_ms=wait_ms, timeout=timeout),
-            timeout=timeout,
+            _probe_once(
+                browser,
+                url,
+                width=width,
+                height=height,
+                wait_ms=wait_ms,
+                timeout=timeout,
+                viewports=viewports,
+            ),
+            timeout=extra,
         )
     except Exception as exc:  # noqa: BLE001 - diagnostics must never break the tool
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300], "url": url}
+
+
+def a11y_issues(probe: dict[str, Any]) -> list[str]:
+    """Non-blocking accessibility / semantics advisories."""
+    if not probe or probe.get("error"):
+        return []
+    advisories: list[str] = []
+    info = probe.get("a11y") if isinstance(probe.get("a11y"), dict) else {}
+    h1_count = int(info.get("h1_count") if info.get("h1_count") is not None else (probe.get("h1_count") or 0))
+    if h1_count == 0:
+        advisories.append("missing <h1>: add exactly one visible page heading")
+    elif h1_count > 1:
+        advisories.append(f"multiple <h1> headings ({h1_count}); keep exactly one")
+    missing_alt = int(info.get("images_missing_alt") or 0)
+    if missing_alt:
+        advisories.append(f"{missing_alt} <img> element(s) missing alt text")
+    unnamed = int(info.get("buttons_without_name") or 0)
+    if unnamed:
+        advisories.append(f"{unnamed} button(s) have no accessible name (text, aria-label or title)")
+    return advisories
 
 
 def summarize_issues(probe: dict[str, Any]) -> list[str]:
@@ -442,5 +634,45 @@ def summarize_issues(probe: dict[str, Any]) -> list[str]:
         issues.append(
             f"page looks nearly empty (visible_chars={visible}, root_chars={root_chars}); "
             "the app likely did not mount or rendered nothing"
+        )
+    overflow = int(probe.get("overflow_x") or 0)
+    if overflow > 1:
+        offenders = probe.get("overflow_offenders") or []
+        parts: list[str] = []
+        for offender in offenders[:5]:
+            if not isinstance(offender, dict):
+                continue
+            width = offender.get("viewport_width")
+            label = str(offender.get("selector") or "?")
+            amount = offender.get("overflow")
+            suffix = f"@ {width}px" if width else ""
+            if amount is not None:
+                label += f" (+{amount}px)"
+            parts.append(f"{label}{(' ' + suffix) if suffix else ''}")
+        listed = ", ".join(parts) if parts else "see render_check.overflow_offenders"
+        widths = []
+        for item in probe.get("viewports") or []:
+            try:
+                if int(item.get("overflow_x") or 0) > 1:
+                    widths.append(str(item.get("width") or item.get("requested_width") or "?"))
+            except (TypeError, ValueError):
+                continue
+        where = f" at viewport(s) {', '.join(widths)}" if widths else ""
+        issues.append(
+            f"horizontal overflow{where}: page is {overflow}px wider than the viewport ({listed}). "
+            "Fix layout-level overflow: use grid-template-columns: repeat(2, minmax(0,1fr)), "
+            "set min-width:0 / max-width:100% on grid children and white-space:pre code blocks; "
+            "never rely on body overflow-x:hidden."
+        )
+    warnings = probe.get("layout_warnings") or []
+    if warnings:
+        first = warnings[0] if isinstance(warnings[0], dict) else {}
+        selector = str(first.get("selector") or "sidebar")
+        width = first.get("viewport_width") or "desktop"
+        detail = str(first.get("detail") or "layout element spans the full desktop viewport width")
+        issues.append(
+            f"layout anomaly at {width}px: {selector} — {detail}. Check that the CSS layout class "
+            "(e.g. .cockpit/.app-shell) is actually applied to the template root element; a class-name "
+            "mismatch collapses the sidebar/main/panel layout into stacked full-width rows."
         )
     return issues

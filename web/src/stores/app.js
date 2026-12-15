@@ -48,6 +48,7 @@ export const state = reactive({
   session: null,
   messages: [],
   switching: false,
+  delivery: null,
   artifacts: [],
   snapshots: [],
   tree: [],
@@ -481,7 +482,22 @@ function applyEvent(event) {
       loadArtifacts()
       break
     }
+    case 'task.manifest':
+    case 'delivery.updated':
+    case 'task.summary': {
+      const delivery = payload.delivery || (payload.delivery_json ? safeJson(payload.delivery_json, null) : null)
+      if (delivery && typeof delivery === 'object') {
+        state.delivery = delivery
+        if (state.session) state.session = { ...state.session, delivery }
+      }
+      break
+    }
     case 'done': {
+      const delivery = payload.delivery || payload.delivery_info
+      if (delivery && typeof delivery === 'object') {
+        state.delivery = delivery
+        if (state.session) state.session = { ...state.session, delivery }
+      }
       if (state.session) state.session = { ...state.session, status: 'done' }
       scheduleRefresh()
       break
@@ -493,6 +509,7 @@ function applyEvent(event) {
     }
     case 'session.cleared': {
       state.messages = []
+      state.delivery = null
       state.artifacts = []
       state.live.streams = {}
       state.live.reasoning = {}
@@ -673,6 +690,7 @@ function clearCurrentSession() {
   state.session = null
   state.messages = []
   state.switching = false
+  state.delivery = null
   state.artifacts = []
   state.plan = { title: '', steps: [] }
   state.live.approvals = []
@@ -735,6 +753,7 @@ export function markUnauthorized() {
   state.sessions = []
   state.session = null
   state.messages = []
+  state.delivery = null
   state.artifacts = []
   state.plugins = []
   state.skills = []
@@ -824,6 +843,7 @@ export async function logoutAccount() {
   state.sessions = []
   state.session = null
   state.messages = []
+  state.delivery = null
   state.artifacts = []
   state.plugins = []
   state.skills = []
@@ -919,6 +939,7 @@ export async function selectSession(id, navigate = true, options = {}) {
   state.live.notices = []
   state.live.route = null
   state.live.skills = []
+  state.delivery = null
   state.runs = []
   state.activity = { tools: {}, steps: 0, startedAt: 0, endedAt: 0 }
   state.selectedFile = null
@@ -934,6 +955,7 @@ export async function selectSession(id, navigate = true, options = {}) {
     // open its stream now instead of waiting on three extra round-trips.
     state.session = listed ? { ...listed } : null
     state.messages = []
+    state.delivery = listed?.delivery || null
     state.artifacts = []
     state.snapshots = []
     state.plan = safeJson(listed?.plan, { title: '', steps: [] })
@@ -954,6 +976,7 @@ export async function selectSession(id, navigate = true, options = {}) {
   if (cached) {
     state.session = cached.session || (listed ? { ...listed } : null)
     state.messages = cached.messages || []
+    state.delivery = cached.delivery || cached.session?.delivery || listed?.delivery || null
     state.artifacts = cached.artifacts || []
     state.snapshots = cached.snapshots || []
     state.runs = cached.runs || []
@@ -963,6 +986,7 @@ export async function selectSession(id, navigate = true, options = {}) {
   } else {
     state.session = listed ? { ...listed } : null
     state.messages = []
+    state.delivery = listed?.delivery || null
     state.artifacts = []
     state.snapshots = []
     state.plan = safeJson(listed?.plan, { title: '', steps: [] })
@@ -989,13 +1013,19 @@ export async function selectSession(id, navigate = true, options = {}) {
     state.session = detail.session
     state.session.pending = detail.session.pending
     state.runs = detail.runs || []
+    state.delivery = detail.delivery || detail.session.delivery || null
     if (!state.session.first_question && listed?.first_question) {
       state.session.first_question = listed.first_question
     }
     state.plan = safeJson(detail.session.plan, { title: '', steps: [] })
     if (detail.session.pending) state.live.approvals = [detail.session.pending]
     updateSessionInList(detail.session)
-    cacheSet(id, { session: state.session, runs: state.runs, plan: state.plan })
+    cacheSet(id, {
+      session: state.session,
+      runs: state.runs,
+      plan: state.plan,
+      delivery: state.delivery
+    })
     startSessionStream(id, detail.session.last_event_id || 0)
     if (state.rightPanelOpen) loadActivity(id).catch(() => {})
   })
@@ -1072,6 +1102,7 @@ export async function refreshCurrent() {
     const detail = await api.session(id)
     if (state.currentId !== id) return
     state.session = detail.session
+    state.delivery = detail.delivery || detail.session.delivery || state.delivery || null
     updateSessionInList(detail.session)
     state.plan = safeJson(detail.session.plan, { title: '', steps: [] })
     const [messages, artifacts, snapshotData] = await Promise.all([
@@ -1089,7 +1120,8 @@ export async function refreshCurrent() {
       messages: state.messages,
       artifacts,
       snapshots: state.snapshots,
-      runs: state.runs
+      runs: state.runs,
+      delivery: state.delivery
     })
     if (['done', 'error', 'idle'].includes(detail.session.status)) {
       state.live.streams = {}
