@@ -263,6 +263,41 @@ def render_contract(reqs: dict[str, Any]) -> str:
     )
 
 
+def _is_drive_root(path: str) -> bool:
+    try:
+        full = os.path.abspath(path)
+    except (TypeError, ValueError):
+        return True
+    return os.path.dirname(full) == full
+
+
+def _is_within(path: str, base: str) -> bool:
+    if not base:
+        return True
+    try:
+        root = os.path.abspath(base)
+        full = os.path.abspath(path)
+        return os.path.normcase(os.path.commonpath([full, root])) == os.path.normcase(root)
+    except (TypeError, ValueError):
+        return False
+
+
+def _project_markers(candidate: str) -> bool:
+    return (
+        os.path.isfile(os.path.join(candidate, "deploy-info.json"))
+        or os.path.isfile(os.path.join(candidate, ".manifest.json"))
+        or (os.path.isdir(os.path.join(candidate, "backend")) and os.path.isdir(os.path.join(candidate, "frontend")))
+        or os.path.isfile(os.path.join(candidate, "requirements.txt"))
+    )
+
+
+def _workspace_output_markers(candidate: str) -> bool:
+    return any(
+        os.path.isfile(os.path.join(candidate, name))
+        for name in ("deploy-info.json", "package.json", "index.html", "vite.config.js", "vite.config.mjs", "requirements.txt")
+    )
+
+
 def infer_project_roots(state: dict[str, Any], workspace: str) -> list[str]:
     """Best-effort project root(s) from explicit targets and written files."""
     roots: list[str] = []
@@ -272,6 +307,9 @@ def infer_project_roots(state: dict[str, Any], workspace: str) -> list[str]:
         try:
             full = os.path.abspath(path)
         except (TypeError, ValueError):
+            return
+        if _is_drive_root(full):
+            # Never treat a filesystem/drive root as a project root.
             return
         key = os.path.normcase(full)
         if key in seen:
@@ -294,8 +332,14 @@ def infer_project_roots(state: dict[str, Any], workspace: str) -> list[str]:
             base = path if os.path.isdir(path) else os.path.dirname(path)
         except (TypeError, ValueError):
             continue
-        if ws and os.path.normcase(os.path.abspath(base)) == os.path.normcase(ws):
-            continue
+        base = os.path.abspath(base)
+        if ws:
+            if os.path.normcase(base) == os.path.normcase(ws):
+                continue
+            if not _is_within(base, ws):
+                # Deliverables live inside the session workspace; paths outside it
+                # are read-only references (e.g. the product repo mentioned in a prompt).
+                continue
         add(base)
     paths: list[str] = []
     for raw in state.get("written_paths") or []:
@@ -307,12 +351,8 @@ def infer_project_roots(state: dict[str, Any], workspace: str) -> list[str]:
             full = os.path.abspath(full)
         except (TypeError, ValueError):
             continue
-        if ws:
-            try:
-                if os.path.commonpath([full, ws]) != ws:
-                    continue
-            except ValueError:
-                continue
+        if ws and not _is_within(full, ws):
+            continue
         paths.append(full)
     if paths:
         try:
@@ -329,6 +369,11 @@ def infer_project_roots(state: dict[str, Any], workspace: str) -> list[str]:
                             children.append(child)
                 if len(children) == 1:
                     add(children[0])
+                elif ws and (
+                    any(os.path.normcase(os.path.dirname(p)) == os.path.normcase(ws) for p in paths)
+                    or _workspace_output_markers(ws)
+                ):
+                    add(ws)
             else:
                 if os.path.isfile(common):
                     common = os.path.dirname(common)
@@ -337,25 +382,32 @@ def infer_project_roots(state: dict[str, Any], workspace: str) -> list[str]:
             pass
     # For each inferred root, prefer an ancestor that looks like the project
     # root (contains deploy-info.json/.manifest.json or common project dirs).
+    # Stay inside the workspace and never accept a bare drive root.
     final: list[str] = []
     for root in roots:
+        original = root
         candidate = root
+        promoted = False
         for _ in range(3):
-            markers = (
-                os.path.isfile(os.path.join(candidate, "deploy-info.json")),
-                os.path.isfile(os.path.join(candidate, ".manifest.json")),
-                os.path.isdir(os.path.join(candidate, "backend")) and os.path.isdir(os.path.join(candidate, "frontend")),
-                os.path.isfile(os.path.join(candidate, "requirements.txt")),
-            )
-            if any(markers):
+            if _project_markers(candidate):
+                promoted = True
                 break
             parent = os.path.dirname(candidate)
             if not parent or parent == candidate:
                 break
+            if ws and not _is_within(parent, ws):
+                break
             if ws and os.path.normcase(parent) == os.path.normcase(ws):
+                if _project_markers(parent):
+                    candidate = parent
+                    promoted = True
                 break
             candidate = parent
-        if candidate not in final:
+        if not promoted:
+            candidate = original
+        if _is_drive_root(candidate):
+            candidate = original
+        if not _is_drive_root(candidate) and candidate not in final:
             final.append(candidate)
     return final
 
@@ -422,7 +474,8 @@ def feature_coverage_issues(reqs: dict[str, Any], roots: list[str]) -> list[str]
             escaped = re.escape(token)
             patterns = (
                 rf"<(?:h[1-6]|title|router-link|a|section|button)[^>]*>[^<]{{0,120}}{escaped}",
-                rf"(?:path|name)\s*:\s*['\"][^'\"]*{escaped}",
+                rf"<(?:router-link|a|button)[^>]*>(?:\s|<[^>]+>)*[^<]{{0,80}}{escaped}",
+                rf"(?:path|name|label|title|text|to|slug)\s*:\s*['\"][^'\"]*{escaped}",
                 rf"id\s*=\s*['\"][^'\"]*{escaped}",
             )
             if any(re.search(pattern, blob, re.IGNORECASE) for pattern in patterns):
@@ -449,6 +502,9 @@ def requirement_issues(
     if not isinstance(reqs, dict) or not reqs:
         return []
     roots = infer_project_roots(state, workspace)
+    if workspace and roots:
+        scoped = [root for root in roots if _is_within(root, workspace)]
+        roots = scoped or roots
     issues: list[str] = []
     frontend_dir = str(reqs.get("frontend_dir") or "").strip()
     if frontend_dir and roots:

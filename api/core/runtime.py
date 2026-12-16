@@ -327,17 +327,19 @@ def curate_skills(skills: list, text: str) -> list:
     blueprint and the 8k budget truncated all three. Specific blueprints win.
     """
     names = [getattr(skill, "name", "") for skill in skills]
-    web_family = {"web-app-vue", "web-delivery", "web-realtime-app", "web-product-ui"}
+    kit_family = {"web-delivery-kit", "fullstack-community-kit", "realtime-voice-kit"}
+    web_family = {"web-app-vue", "web-delivery", "web-realtime-app", "web-product-ui"} | kit_family
     if "web-realtime-app" in names:
-        return [skill for skill in skills if getattr(skill, "name", "") == "web-realtime-app"]
+        keep = {"web-realtime-app", "realtime-voice-kit"}
+        kept = [skill for skill in skills if getattr(skill, "name", "") in keep]
+        return kept or [skill for skill in skills if getattr(skill, "name", "") == "web-realtime-app"]
     if "web-product-ui" in names:
-        keep = {"web-product-ui", "web-app-vue"}
+        keep = {"web-product-ui", "web-app-vue"} | kit_family
         kept = [skill for skill in skills if getattr(skill, "name", "") in keep]
         return kept or skills
     if any(name in web_family for name in names):
         # Drop generic release/python auxiliary playbooks for web delivery tasks;
-        # keeping the two web playbooks within the 16k budget avoids truncating
-        # the user-facing design/verification sections.
+        # keep kit playbooks so the model knows the production templates/tests.
         kept = [skill for skill in skills if getattr(skill, "name", "") in web_family]
         return kept or skills
     return skills
@@ -681,6 +683,28 @@ _OUTPUT_HINT_RE = re.compile(
     re.I,
 )
 
+_CLAUSE_BREAK_RE = re.compile(r"[\n。；;]")
+_OUTPUT_PROHIBIT_PREFIX_RE = re.compile(r"(?:严禁|禁止|不得|不可|不要|勿)\s*$")
+_OUTPUT_READONLY_TAIL_RE = re.compile(
+    r"只读|仅可只读|仅读|仅供(?:参考|阅读)|仅用于参考|reference\s+only|read[-\s]?only|"
+    r"禁止修改|不得修改|严禁修改|forbidden\s+to\s+(?:write|modify)|do\s+not\s+(?:write|modify)",
+    re.I,
+)
+
+
+def _output_target_is_readonly_reference(text: str, start: int, end: int, raw: str) -> bool:
+    # Prohibition directly before the output verb: "严禁写入 <path>".
+    prefix = text[max(0, start - 8) : start]
+    if "，" not in prefix and "。" not in prefix and "；" not in prefix and _OUTPUT_PROHIBIT_PREFIX_RE.search(prefix):
+        return True
+    # Read-only annotation right after the path: "<path>（仅可只读参考其源码）".
+    tail = text[end : end + 48]
+    boundary = _CLAUSE_BREAK_RE.search(tail)
+    if boundary:
+        tail = tail[: boundary.start()]
+    tail = tail.replace(raw, " ")
+    return bool(_OUTPUT_READONLY_TAIL_RE.search(tail))
+
 # A ``file:///`` URI in the same clause as an output verb is often a reference
 # or a previous plan, not a destination. Bare local paths are treated less
 # aggressively: "输出训练计划：D:\x" is a real output even though it says 计划.
@@ -835,13 +859,17 @@ def _normalize_output_target(raw: str) -> str | None:
 
 def extract_output_targets(text: str, workspace: str) -> list[str]:
     targets: list[str] = []
-    for match in _OUTPUT_HINT_RE.finditer(text or ""):
+    source = text or ""
+    for match in _OUTPUT_HINT_RE.finditer(source):
         gap = match.group("gap") or ""
         raw = (match.group("path") or "").strip()
         is_uri = raw.lower().startswith(("file:///", "e:///"))
         reference_re = _URI_REFERENCE_GAP_RE if is_uri else _LOCAL_REFERENCE_GAP_RE
         if reference_re.search(gap) and not _DESTINATION_GAP_RE.search(gap):
             # "参考/已完成/计划：" links point at prior artifacts, not outputs.
+            continue
+        if _output_target_is_readonly_reference(source, match.start(), match.end(), raw):
+            # "严禁写入 <repo>（仅可只读参考）" is a read-only reference, not a deliverable.
             continue
         normalized = _normalize_output_target(raw)
         if normalized is None:
@@ -2340,7 +2368,7 @@ class AgentRuntime:
                 if requirement_issues:
                     nudges = int(state.get("requirement_nudges") or 0) + 1
                     state["requirement_nudges"] = nudges
-                    if nudges <= 2:
+                    if nudges <= 3:
                         await self.emit(
                             session_id,
                             "delivery.audit",
@@ -2656,7 +2684,7 @@ class AgentRuntime:
                             if requirement_issues:
                                 nudges = int(state.get("requirement_nudges") or 0) + 1
                                 state["requirement_nudges"] = nudges
-                                if nudges <= 2:
+                                if nudges <= 3:
                                     await self.emit(
                                         session_id,
                                         "delivery.audit",

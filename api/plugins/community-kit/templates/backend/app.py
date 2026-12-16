@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -150,6 +151,7 @@ class PostBody(BaseModel):
     title: str = Field(min_length=2, max_length=160)
     content: str = Field(min_length=1, max_length=50000)
     category_id: int = 0
+    category_slug: str = ""
     tags: list[str] = Field(default_factory=list)
 
 
@@ -165,6 +167,7 @@ def create_app(db_path: str | None = None, secret: str | None = None) -> FastAPI
     db_file = db_path or os.getenv("COMMUNITY_DB", "community.db")
     signing_secret = secret or os.getenv("COMMUNITY_SECRET", "change-me-in-production-community-kit")
     app = FastAPI(title="HaoYuan Community Kit")
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     app.state.db_path = db_file
     app.state.secret = signing_secret
 
@@ -381,13 +384,32 @@ def create_app(db_path: str | None = None, secret: str | None = None) -> FastAPI
         data["replies"] = replies
         return {"code": 200, "data": data, "message": "ok"}
 
+    def resolve_category_id(conn: sqlite3.Connection, body: PostBody, fallback: int = 0) -> int:
+        slug = (body.category_slug or "").strip()
+        if slug:
+            row = conn.execute("SELECT id FROM categories WHERE slug=?", (slug,)).fetchone()
+            if row:
+                return int(row["id"])
+        if body.category_id:
+            row = conn.execute("SELECT id FROM categories WHERE id=?", (body.category_id,)).fetchone()
+            if row:
+                return int(row["id"])
+        row = conn.execute("SELECT id FROM categories WHERE slug='general'").fetchone()
+        if row:
+            return int(row["id"])
+        row = conn.execute("SELECT id FROM categories ORDER BY id LIMIT 1").fetchone()
+        if row:
+            return int(row["id"])
+        return fallback
+
     @app.post(API + "/posts")
     def create_post(body: PostBody, user: dict[str, Any] = Depends(current_user)):
         tags = ",".join(dict.fromkeys(tag.strip() for tag in body.tags if tag.strip()))[:200]
         with db() as conn:
+            category_id = resolve_category_id(conn, body)
             cur = conn.execute(
                 "INSERT INTO posts(author_id,category_id,title,content,tags,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-                (user["id"], body.category_id, body.title, body.content, tags, now(), now()),
+                (user["id"], category_id, body.title, body.content, tags, now(), now()),
             )
             data = post_row(conn, int(cur.lastrowid))
         return {"code": 200, "data": data, "message": "created"}
@@ -395,15 +417,20 @@ def create_app(db_path: str | None = None, secret: str | None = None) -> FastAPI
     @app.patch(API + "/posts/{post_id}")
     def update_post(post_id: int, body: PostBody, user: dict[str, Any] = Depends(current_user)):
         with db() as conn:
-            row = conn.execute("SELECT author_id FROM posts WHERE id=? AND deleted=0", (post_id,)).fetchone()
+            row = conn.execute("SELECT author_id, category_id FROM posts WHERE id=? AND deleted=0", (post_id,)).fetchone()
             if row is None:
                 raise ApiError(404, "post not found")
             if row["author_id"] != user["id"] and user["role"] != "admin":
                 raise ApiError(403, "not allowed")
             tags = ",".join(dict.fromkeys(tag.strip() for tag in body.tags if tag.strip()))[:200]
+            category_id = (
+                resolve_category_id(conn, body, int(row["category_id"]))
+                if (body.category_slug.strip() or body.category_id)
+                else int(row["category_id"])
+            )
             conn.execute(
                 "UPDATE posts SET title=?, content=?, category_id=?, tags=?, updated_at=? WHERE id=?",
-                (body.title, body.content, body.category_id, tags, now(), post_id),
+                (body.title, body.content, category_id, tags, now(), post_id),
             )
             data = post_row(conn, post_id)
         return {"code": 200, "data": data, "message": "updated"}

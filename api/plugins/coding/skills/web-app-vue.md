@@ -52,7 +52,7 @@ backend/main.py         FastAPI app (optional but preferred): /api/health
 - Define **>= 10 CSS variables** in `:root`: brand colors, surface, text, muted, border, radius, shadow, max-width, spacing.
 - One strong **hero**: gradient or radial glow, big clamp() H1 (`clamp(2.2rem, 6vw, 4.5rem)`), short subtitle, two CTAs (primary + ghost).
 - Type scale + generous whitespace; cards with subtle border + shadow; consistent radius.
-- Prefer a dark, high-contrast theme for an AI/dev product; keep AA contrast.
+- Honor an explicit request theme: 白色背景 / white background means body background exactly `#ffffff`; otherwise default to a light, high-contrast theme for marketing/community/docs sites (dark only when the user asks or the brief implies a dark dev tool); keep AA contrast.
 - 4–7 sections: hero, capabilities, three-client (desktop/Web/terminal), comparison, docs CTA, download CTA, footer.
 
 ## Interaction & motion (tasteful, not noisy)
@@ -127,6 +127,7 @@ A page that is blank in the middle because an animation never fired is a **FAILE
 ## Layout overflow gate & delivery contract
 - Run `web_screenshot` (default responsive probe 1440/1024/768/390); require `render_ok: true`, zero `hidden_text_blocks`, zero console/script errors, and `overflow_x <= 1px` at every width. Use `repeat(2, minmax(0, 1fr))`, `min-width: 0` on grid/flex children, wrap long code/URLs; body `overflow-x: hidden` is not a fix.
 - Serve on `127.0.0.1` with a unique port in 20000–60999, write `deploy-info.json` (`url/host/port/pid/health_url/status/start_command`), verify HTTP 200 + PID alive, and keep it running. Run `web_smoke` (`app_type: "site"` or auto) against the served URL before finishing.
+- Production static serving: enable gzip/brotli for HTML/JS/CSS/SVG/JSON/XML, `Cache-Control: public, max-age=31536000, immutable` for hashed `/assets/*` and `no-cache` for HTML (`web_delivery_kit` provides `static-server.mjs`); FastAPI apps should add `GZipMiddleware` and immutable cache headers for `/assets`. Ship `README.md`, a passing self-test command, and keep source files modular (<1200 lines each).
 - For realtime/voice/streaming apps, follow `web-realtime-app.md` (WebSocket/SSE events, state machine, approval/cancel/history, Windows-safe ASR temp files); for tool UIs follow `web-product-ui.md` instead of a landing-page shell.
 
 ## Definition of done

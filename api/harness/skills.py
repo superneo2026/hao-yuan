@@ -320,12 +320,20 @@ class SkillLibrary:
         ]
         raw = self._bm25(query, docs)
         top_raw = max(raw) if raw else 0.0
+        kit_sources = {"web-delivery", "community-kit", "realtime-voice"}
         ranked = []
         for index, skill in enumerate(skills):
             normalized = raw[index] / top_raw if top_raw > 0 else 0.0
-            kind_hit = "*" in skill.kinds or kind in skill.kinds
-            trigger_hits = [t for t in skill.triggers if t.lower() in lowered]
-            score = normalized + (0.35 if kind_hit else 0.0) + min(0.8, 0.35 * len(trigger_hits))
+            if "*" in skill.kinds:
+                kind_weight = 0.12
+            elif kind in skill.kinds:
+                kind_weight = 0.35
+            else:
+                kind_weight = 0.0
+            trigger_hits = list(dict.fromkeys(t for t in skill.triggers if t and t.lower() in lowered))
+            trigger_weight = min(1.05, 0.35 * len(trigger_hits))
+            kit_bonus = 0.6 if (skill.source in kit_sources and trigger_hits) else 0.0
+            score = normalized * 0.55 + kind_weight + trigger_weight + kit_bonus
             ranked.append((score, skill, trigger_hits))
         ranked.sort(key=lambda item: item[0], reverse=True)
         top = ranked[0][0] if ranked else 0.0
