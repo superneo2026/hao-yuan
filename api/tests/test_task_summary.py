@@ -113,3 +113,68 @@ def test_ensure_task_summary_persists_done_delivery_summary(client):
     assert rows[-1].get("kind") == "delivery_summary"
     assert "访问链接" in rows[-1]["content"]
     assert '"access"' in (fresh.get("delivery_json") or "")
+
+
+def test_task_summary_requested_skips_simple_qa():
+    from core.runtime import task_summary_requested
+
+    session = {"first_question": "你是什么模型", "plan": "{}"}
+    state = {
+        "user_text": "你是什么模型",
+        "complexity": "simple",
+        "casual": True,
+        "qa": True,
+        "inspect": False,
+        "write_required": False,
+        "doc_mode": False,
+        "output_targets": [],
+        "written_paths": [],
+        "total_steps": 1,
+    }
+    assert task_summary_requested(session, state) is False
+    assert task_summary_requested({"first_question": "分析这个项目的架构并给出重构方案"}, {}) is True
+    assert task_summary_requested(session, {**state, "complexity": "complex"}) is True
+    assert task_summary_requested(session, {**state, "output_targets": ["/tmp/out.html"]}) is True
+
+
+def test_ensure_task_summary_skips_simple_qa(client):
+    harness = harness_instance()
+    session = asyncio.run(
+        harness.manager.create_session(
+            kind="general",
+            title="simple qa",
+            provider="mock",
+            model="mock-deterministic",
+            workspace="",
+        )
+    )
+    asyncio.run(
+        harness.storage.add_message(session["id"], "", "user", "你是什么模型")
+    )
+
+    async def go():
+        await harness.runtime._ensure_task_summary(
+            session["id"],
+            "r_test_simple_qa",
+            session,
+            {
+                "user_text": "你是什么模型",
+                "complexity": "simple",
+                "casual": True,
+                "qa": True,
+                "output_targets": [],
+                "written_paths": [],
+                "total_steps": 1,
+                "started_at": time.time() - 4,
+            },
+            status="done",
+            error="",
+        )
+        rows = await harness.storage.list_messages_tail(session["id"], limit=8)
+        fresh = await harness.storage.get_session(session["id"])
+        return rows, fresh
+
+    rows, fresh = asyncio.run(go())
+    assert not any(row.get("kind") == "delivery_summary" for row in rows)
+    assert not any("任务收尾总结" in (row.get("content") or "") for row in rows)
+    assert not (fresh.get("delivery_json") or "").strip()

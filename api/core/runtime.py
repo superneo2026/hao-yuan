@@ -1161,6 +1161,41 @@ def _describe_deliverable(path: str, since: float) -> tuple[str, bool]:
     return f"{size:,} B", fresh
 
 
+def task_summary_requested(session: dict[str, Any], state: dict[str, Any]) -> bool:
+    """Only substantive tasks get a closing summary and delivery manifest.
+
+    Simple Q&A, casual chat and read-only inspection finish with the model's
+    normal reply; forcing a delivery summary there produces misleading
+    "no deliverable file" / manifest noise for a one-line answer.
+    """
+    state = state or {}
+    if state.get("output_targets") or state.get("written_paths"):
+        return True
+    if state.get("doc_mode") or state.get("escalated"):
+        return True
+    try:
+        plan = json.loads(session.get("plan") or "{}")
+    except (ValueError, TypeError):
+        plan = {}
+    if isinstance(plan, dict) and plan.get("steps"):
+        return True
+    complexity = str(state.get("complexity") or "").strip().lower()
+    if complexity:
+        if complexity == "complex":
+            return True
+        if state.get("write_required") or state.get("shell_calls"):
+            return True
+        if state.get("casual") or state.get("qa") or state.get("inspect"):
+            return False
+        return complexity != "simple"
+    if state.get("casual") or state.get("qa") or state.get("inspect"):
+        return False
+    text = str(state.get("user_text") or session.get("first_question") or "").strip()
+    if text and estimate_complexity(text) == "simple" and (is_casual_chat(text) or is_question(text)):
+        return False
+    return True
+
+
 def task_summary_text(
     session: dict[str, Any],
     state: dict[str, Any],
@@ -1859,6 +1894,15 @@ class AgentRuntime:
             "escalated": False,
             "repair_fingerprints": {},
             "final_text": "",
+            "complexity": estimate_complexity(
+                user_text, any(s.get("s") in ("pending", "doing") for s in _plan_steps(session))
+            ),
+            "kind": kind,
+            "casual": casual,
+            "qa": qa,
+            "inspect": inspect,
+            "write_required": write_required,
+            "doc_mode": doc_mode,
             "effects": state_effects,
             "reference_paths": reference_paths,
             "reference_outputs": [],
@@ -2842,8 +2886,9 @@ class AgentRuntime:
 
         if CHECKPOINT_ENABLED:
             await durability.clear_checkpoints(self.storage, session_id)
-        await self._emit_done_manifest(session, session_id, run_id, state, "done", "turn complete")
-        await self._ensure_task_summary(session_id, run_id, session, state, status="done")
+        if task_summary_requested(session, state):
+            await self._emit_done_manifest(session, session_id, run_id, state, "done", "turn complete")
+            await self._ensure_task_summary(session_id, run_id, session, state, status="done")
         await self.storage.finish_run(run_id, "done", output=state["final_text"], step_count=state["total_steps"])
         await self.emit(session_id, "done", {"summary": "turn complete", "text": state["final_text"]}, run_id)
         await self.emit(session_id, "session.status", {"status": "done"}, run_id)
@@ -3908,6 +3953,8 @@ class AgentRuntime:
             if status not in TERMINAL_STATUSES:
                 status = "error" if error else status
             if state.get("_summary_finalized"):
+                return
+            if not task_summary_requested(session, state):
                 return
             delivery = state.get("delivery")
             if not isinstance(delivery, dict) or not delivery.get("access"):
