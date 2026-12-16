@@ -12,7 +12,7 @@ Call `web_delivery_kit` with `action=info` to list templates, then `action=insta
 
 ## Mandatory production server checklist
 - Copy/adapt `static-server.mjs`: gzip (and brotli when accepted) for HTML/JS/CSS/JSON/SVG/XML, cached by mtime; support `--root dist` or argv root.
-- `/assets/*`: `Cache-Control: public, max-age=31536000, immutable`; HTML: `no-cache, must-revalidate`.
+- `/assets/*`: `Cache-Control: public, max-age=31536000, immutable`; HTML: `no-cache, must-revalidate`. When serving at the loopback root `http://127.0.0.1:<port>/`, build with Vite's default `base: '/'` so `dist/index.html` references `/assets/...` absolutely; only use `./` for sub-path deployments.
 - Security headers: CSP, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`.
 - SPA deep-link fallback returns HTML 200; missing asset paths return 404.
 - Ship `robots.txt` and `sitemap.xml` in the public/dist output.

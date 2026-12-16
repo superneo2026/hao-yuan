@@ -19,19 +19,12 @@ Define the desktop shell layout class once in CSS (e.g. `.cockpit` for a 3-colum
 ## Non-negotiable deployment contract (the #1 failure we fix)
 A site is only "done" when it works at the exact public sub-path, not just on `localhost/`.
 
-1. Set a **relative bundler base** so hashed assets resolve under any sub-path:
-   ```js
-   // vite.config.js
-   import { defineConfig } from 'vite'
-   import vue from '@vitejs/plugin-vue'
-   export default defineConfig({ base: './', plugins: [vue()], build: { outDir: 'dist' } })
-   ```
-   An explicit base equal to the public sub-path (e.g. `base: '/testing/haoyuan-site/haoyuan/<ts>/'`) is also correct. **Never leave the default `base: '/'`** — it makes `/assets/…` 404 under a sub-path.
+1. Choose the bundler base from the **actual deployment URL**: if the app is served at the loopback root `http://127.0.0.1:<port>/`, keep Vite's default `base: '/'` so `dist/index.html` references `/assets/...` absolute (this also lets production header checks find the hashed assets). Only use `base: './'` (or `base: '/sub/path/'`) when the user explicitly deploys under a sub-path; verify the built index and one hashed asset over HTTP at the real URL either way.
 2. Use a **hash router** (`createWebHashHistory()`) for a static sub-path deploy, or `createWebHistory(import.meta.env.BASE_URL)` only when the server provides SPA fallback. Hash routing is the safe default.
 3. Output must be built to `dist/` and be world-readable (`0644` files, `0755` dirs).
-4. After build, the built `dist/index.html` must **not** contain absolute `src="/assets"` / `href="/assets"` references when deployed under a sub-path. Check it:
+4. After build, confirm the asset URLs match the chosen base: at a root deployment `dist/index.html` should contain `/assets/...` and a live `GET /assets/<hashed>.js` must return `Content-Encoding: gzip`/`br` and `Cache-Control: public, max-age=31536000, immutable`; under a sub-path it must not contain bare `/assets/...`. Check it:
    ```bash
-   grep -nE '(src|href)="/(assets|favicon)' dist/index.html && echo "SUBPATH RISK" || echo "ok: relative/explicit base"
+   grep -nE '(src|href)="/(assets|favicon)' dist/index.html && echo "absolute base" || echo "relative base"
    ```
 
 ## Project layout (Vue3 + Vite)

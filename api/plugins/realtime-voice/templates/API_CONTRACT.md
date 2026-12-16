@@ -29,7 +29,7 @@ models/
     tokens.txt
 ```
 
-Ship root `requirements.txt` and `README.md`. Unknown `/api/*` paths return HTTP 404 JSON (not SPA HTML). Hashed `/assets/*` responses must include `Cache-Control: public, max-age=31536000, immutable` plus gzip/br compression; HTML uses `no-cache`. Keep every source file under 1200 lines.
+Ship root `requirements.txt` and `README.md`. Unknown `/api/*` paths return HTTP 404 JSON (not SPA HTML). Hashed `/assets/*` responses must include `Cache-Control: public, max-age=31536000, immutable` plus gzip/br compression; HTML uses `no-cache`. At a loopback-root deployment build Vite with default `base: '/'` so `dist/index.html` references `/assets/...` absolutely (use `./` only for sub-path deployment). Keep every source file under 1200 lines.
 
 ## UI contract
 - body background exactly `#ffffff`; one semantic `<h1>`; `<main>`/`<section>` landmarks; `aria-live="polite"` transcript region.

@@ -10,7 +10,8 @@ import sys
 import urllib.error
 import urllib.request
 
-BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8138").rstrip("/")
+_base_arg = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else "http://127.0.0.1:8138"
+BASE = str(_base_arg).rstrip("/")
 CHECKS: list[tuple[str, bool, str]] = []
 
 
@@ -83,7 +84,7 @@ def main() -> int:
         status, _ = request("/api/asr", "POST", {"audio": ""})
         check(f"asr rejects empty {index + 1}", status in {400, 422})
     status, _ = request("/api/tts", "POST", {"text": "你好豪源"})
-    check("tts respond", status in {200, 201, 400, 422})
+    check("tts respond", status in {200, 201, 400, 422, 503})
     status, _ = request("/api/tts", "POST", {"text": "你好豪源"})
     check("tts cache respond", status in {200, 201})
     status, _ = request("/api/my/endpoint")

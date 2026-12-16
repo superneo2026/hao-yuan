@@ -103,3 +103,6 @@ def test_kit_contracts_and_web_selftest_template_present():
     assert "requirements.txt" in community_skill and "404" in community_skill
     realtime_skill = (PLUGINS / "realtime-voice" / "skills" / "realtime-voice-kit.md").read_text(encoding="utf-8")
     assert "models/SenseVoiceSmall/" in realtime_skill and "requirements.txt" in realtime_skill
+    assert "base: '/'" in realtime_skill and "Content-Encoding" in realtime_skill
+    vue_skill = (PLUGINS / "coding" / "skills" / "web-app-vue.md").read_text(encoding="utf-8")
+    assert "base: '/'" in vue_skill and "immutable" in vue_skill
