@@ -33,6 +33,8 @@ class _StubHandler(BaseHTTPRequestHandler):
                     }
                 },
             )
+        elif self.path.startswith("/api/"):
+            self._json(404, {"detail": "not found"})
         else:
             body = b"<!doctype html><html><body><h1>site</h1></body></html>"
             self.send_response(200)

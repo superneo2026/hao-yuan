@@ -150,7 +150,7 @@ class LoginBody(BaseModel):
 class PostBody(BaseModel):
     title: str = Field(min_length=2, max_length=160)
     content: str = Field(min_length=1, max_length=50000)
-    category_id: int = 0
+    category_id: int | str = 0
     category_slug: str = ""
     tags: list[str] = Field(default_factory=list)
 
@@ -385,13 +385,23 @@ def create_app(db_path: str | None = None, secret: str | None = None) -> FastAPI
         return {"code": 200, "data": data, "message": "ok"}
 
     def resolve_category_id(conn: sqlite3.Connection, body: PostBody, fallback: int = 0) -> int:
+        raw_id = body.category_id
+        if isinstance(raw_id, str):
+            text = raw_id.strip()
+            if text:
+                if text.isdigit():
+                    row = conn.execute("SELECT id FROM categories WHERE id=?", (int(text),)).fetchone()
+                else:
+                    row = conn.execute("SELECT id FROM categories WHERE slug=?", (text,)).fetchone()
+                if row:
+                    return int(row["id"])
+        elif raw_id:
+            row = conn.execute("SELECT id FROM categories WHERE id=?", (raw_id,)).fetchone()
+            if row:
+                return int(row["id"])
         slug = (body.category_slug or "").strip()
         if slug:
             row = conn.execute("SELECT id FROM categories WHERE slug=?", (slug,)).fetchone()
-            if row:
-                return int(row["id"])
-        if body.category_id:
-            row = conn.execute("SELECT id FROM categories WHERE id=?", (body.category_id,)).fetchone()
             if row:
                 return int(row["id"])
         row = conn.execute("SELECT id FROM categories WHERE slug='general'").fetchone()

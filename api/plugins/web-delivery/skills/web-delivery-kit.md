@@ -27,5 +27,6 @@ Call `web_delivery_kit` with `action=info` to list templates, then `action=insta
 
 ## Deliverables and verification
 - Ship `README.md` (project overview, layout, scripts, deploy/start command) and keep all source modular (no single file > 1200 lines).
-- Install copies `static-server.mjs` and `self-test.mjs` to the target root: serve with `node static-server.mjs <dist> <port>` and run `node self-test.mjs <url>`. Also run `web_audit` and `web_screenshot` at 1440x900 and 430x900. Require zero console errors, zero failed requests, zero 4xx/404, no orphan H1 lines, and gzip/security headers verified with curl/HEAD.
+- Install copies `static-server.mjs`, `self-test.mjs` and `tests/selftest.py` to the target: serve with `node static-server.mjs <dist> <port>`, then run BOTH `node self-test.mjs <url>` and `python tests/selftest.py <url>`. Also run `web_audit` and `web_screenshot` at 1440x900 and 430x900. Require zero console errors, zero failed requests, zero 4xx/404, no orphan H1 lines, and gzip/immutable-cache/security headers verified with curl/HEAD on the live URL.
+- If any `/api/*` backend exists, unknown `/api/*` routes must return HTTP 404 JSON (never SPA HTML fallback). Keep every source file under 1200 lines.
 - Write `deploy-info.json` (url/host/port/pid/health_url/status/start_command) in the project root and keep the server running.

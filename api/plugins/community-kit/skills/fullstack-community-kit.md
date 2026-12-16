@@ -24,4 +24,6 @@ Call `community_kit` (`action=info` then `action=install` target `.`) to copy `t
 - Use `grid-template-columns: minmax(0, 1fr)` and `min-width: 0`; 390px `overflowX == 0`; white background when requested.
 - Write `tests/test_api.py` covering register → login → post → edit → reply → accept → favorite → notification → admin moderate → delete plus 401/403/404/422 and run `pytest -q`.
 - Run a Playwright smoke at 1440x900 / 390x844 with zero console errors and zero failed requests.
-- Ship `README.md`, enable gzip (`GZipMiddleware`) plus immutable caching for hashed static assets, write `deploy-info.json` (url/host/port/pid/health_url/status/start_command) and keep the service running.
+- Ship `README.md`, `requirements.txt`, enable gzip (`GZipMiddleware`) plus immutable caching for hashed static assets (`Cache-Control: public, max-age=31536000, immutable`), and verify with HEAD/curl on the live URL that `/assets/*.js` returns compression + immutable while HTML is `no-cache`. Write `deploy-info.json` (url/host/port/pid/health_url/status/start_command) and keep the service running.
+- Unknown `/api/*` routes MUST return HTTP 404 JSON — SPA fallback is only for non-API page routes. Keep every source file under 1200 lines; ship a runnable `tests/test_api.py` and a `tests/selftest.py` (or pytest) that passes.
+- `POST /api/posts` must tolerate `category_id` as either an integer or a category slug string (e.g. `"general"`), and `category_slug` as a fallback; default to the seeded `general` category when unknown.

@@ -21,12 +21,15 @@ All JSON endpoints return either the platform envelope `{"code": 200, "data": ..
 
 ```
 models/
-  sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/
+  sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/   (or flat models/kws/)
     encoder-*.onnx  decoder-*.onnx  joiner-*.onnx  tokens.txt
     keywords.txt                # wake phrase, e.g. 你好豪源
   SenseVoiceSmall/
-    ... (model.onnx or FunASR model.pt + tokens/config)
+    model.onnx                  # REQUIRED: directory name SenseVoiceSmall + file model.onnx
+    tokens.txt
 ```
+
+Ship root `requirements.txt` and `README.md`. Unknown `/api/*` paths return HTTP 404 JSON (not SPA HTML). Hashed `/assets/*` responses must include `Cache-Control: public, max-age=31536000, immutable` plus gzip/br compression; HTML uses `no-cache`. Keep every source file under 1200 lines.
 
 ## UI contract
 - body background exactly `#ffffff`; one semantic `<h1>`; `<main>`/`<section>` landmarks; `aria-live="polite"` transcript region.

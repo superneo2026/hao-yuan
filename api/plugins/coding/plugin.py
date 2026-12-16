@@ -7,7 +7,14 @@ from tools.dev import register_dev_tools, tool_specs
 def register(ctx) -> None:
     register_dev_tools(ctx.tools, source=ctx.name)
     ctx.add_skill_dir("skills")
-    tool_names = [spec.name for spec in tool_specs()] + ["plan_task", "update_plan", "system_info"]
+    tool_names = [spec.name for spec in tool_specs()] + [
+        "plan_task",
+        "update_plan",
+        "system_info",
+        "web_delivery_kit",
+        "community_kit",
+        "realtime_voice_kit",
+    ]
     ctx.register_agent(
         AgentSpec(
             name="coding",

@@ -131,6 +131,17 @@ async def _check_realtime(
     except Exception as exc:  # noqa: BLE001
         checks.append(_check("asr", False, f"POST {asr_path} failed: {type(exc).__name__}: {exc}"))
 
+    try:
+        missing = await client.get(urljoin(base, "api/__haoyuan_missing_route__"))
+        ok = missing.status_code == 404 or (400 <= missing.status_code < 500 and missing.status_code not in (401, 403))
+        detail = f"GET /api/__haoyuan_missing_route__ -> HTTP {missing.status_code}"
+        if missing.status_code == 200:
+            detail += " (unknown API route must not fall back to SPA HTML)"
+            ok = False
+        checks.append(_check("unknown_api_404", ok, detail, missing.status_code))
+    except Exception as exc:  # noqa: BLE001
+        checks.append(_check("unknown_api_404", False, f"unknown API probe failed: {type(exc).__name__}: {exc}"))
+
     if require_ws:
         parsed = urlparse(base)
         ws_scheme = "wss" if parsed.scheme == "https" else "ws"
@@ -228,6 +239,16 @@ async def _check_discussion(
             checks.append(_check("invalid_input_semantics", ok, detail, status))
         except Exception as exc:  # noqa: BLE001
             checks.append(_check("invalid_input_semantics", False, f"POST {create_path} failed: {type(exc).__name__}: {exc}"))
+    try:
+        missing = await client.get(urljoin(base, "api/__haoyuan_missing_route__"))
+        ok = missing.status_code == 404 or (400 <= missing.status_code < 500 and missing.status_code not in (401, 403))
+        detail = f"GET /api/__haoyuan_missing_route__ -> HTTP {missing.status_code}"
+        if missing.status_code == 200:
+            detail += " (unknown API route must not fall back to SPA HTML)"
+            ok = False
+        checks.append(_check("unknown_api_404", ok, detail, missing.status_code))
+    except Exception as exc:  # noqa: BLE001
+        checks.append(_check("unknown_api_404", False, f"unknown API probe failed: {type(exc).__name__}: {exc}"))
     if not checks:
         checks.append(_check("discussion_endpoints", False, "no discussion API endpoints discovered under openapi.json"))
     return checks

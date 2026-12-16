@@ -238,15 +238,26 @@ def deliverable_files(target: str) -> list[str]:
 
 
 def main_document(files: list[str]) -> list[str]:
-    """Pick the newest document among ``files`` (falls back to the first file).
+    """Pick the primary deliverable document among ``files``.
 
-    A directory target may contain stale earlier drafts; only the newest html/md
-    document is the deliverable to validate.
+    A directory target may contain stale earlier drafts AND ancillary docs such
+    as README.md written after the built page. HTML entries always win over
+    markdown; among HTML prefer index.html then the newest. Markdown is only
+    validated when no HTML document exists in the target directory.
     """
     if not files:
         return []
     documents = [item for item in files if os.path.splitext(item)[1].lower() in HTML_EXTS + MD_EXTS]
     pool = documents or files
+    html = [item for item in pool if os.path.splitext(item)[1].lower() in HTML_EXTS]
+    if html:
+
+        def html_rank(item: str) -> tuple[int, float]:
+            name = os.path.basename(item).lower()
+            return (0 if name in ("index.html", "index.htm") else 1, -(os.path.getmtime(item) if os.path.exists(item) else 0))
+
+        html.sort(key=html_rank)
+        return [html[0]]
     newest = max(pool, key=lambda item: os.path.getmtime(item) if os.path.exists(item) else 0)
     return [newest]
 
