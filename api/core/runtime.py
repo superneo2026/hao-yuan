@@ -966,6 +966,57 @@ def _render_audit_urls(state: dict[str, Any], targets: list[str], workspace: str
     return list(dict.fromkeys(http_urls)) + list(dict.fromkeys(file_urls))
 
 
+_CONTAINER_MARKER_FILES = (
+    *_PROJECT_MARKER_FILES,
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "setup.cfg",
+    "go.mod",
+    "Cargo.toml",
+    "pom.xml",
+    "composer.json",
+)
+
+
+def _workspace_is_container(workspace: str) -> bool:
+    """True for a parent folder holding many unrelated projects (e.g. D:\\Env).
+
+    Auto preloading a repo map/context pack from such a root walks unrelated
+    trees and delayed the first model call by tens of seconds to minutes.
+    """
+    try:
+        root = Path(workspace)
+        if not root.is_dir():
+            return False
+        if any((root / name).is_file() for name in _CONTAINER_MARKER_FILES):
+            return False
+        if (root / "index.html").is_file():
+            try:
+                if sum(1 for _ in root.iterdir()) <= 20:
+                    return False
+            except OSError:
+                return False
+        entries = list(root.iterdir())
+    except OSError:
+        return False
+    dirs = sum(1 for entry in entries if entry.is_dir())
+    return len(entries) > 24 and dirs >= 4
+
+
+def _preload_repo_context(workspace: str, query: str, max_chars: int) -> tuple[str, str]:
+    idx = repoindex.get_index(workspace)
+    try:
+        repo_map_text = repoindex.repo_map(workspace, None, query, idx=idx)
+    except Exception:
+        repo_map_text = ""
+    try:
+        context_pack_text = repoindex.context_pack(workspace, query, max_chars, 18, idx=idx)
+    except Exception:
+        context_pack_text = ""
+    return repo_map_text, context_pack_text
+
+
 def _workspace_looks_like_project(workspace: str) -> bool:
     """True when the workspace itself is a project/deliverable rather than a broad directory."""
     try:
@@ -1768,16 +1819,22 @@ class AgentRuntime:
         repo_map_text = ""
         context_pack_text = ""
         broad_root = _is_broad_root(workspace)
-        if REPO_MAP_ENABLED and workspace and not broad_root and kind in ("dev", "coding") and not lite and not qa and not inspect:
+        if (
+            REPO_MAP_ENABLED
+            and workspace
+            and not broad_root
+            and not _workspace_is_container(workspace)
+            and kind in ("dev", "coding")
+            and not lite
+            and not qa
+            and not inspect
+        ):
             try:
-                repo_map_text = await asyncio.to_thread(repoindex.repo_map, workspace, None, user_text)
-            except Exception:
-                repo_map_text = ""
-            try:
-                context_pack_text = await asyncio.to_thread(
-                    repoindex.context_pack, workspace, user_text, CONTEXT_PACK_MAX_CHARS, 18
+                repo_map_text, context_pack_text = await asyncio.to_thread(
+                    _preload_repo_context, workspace, user_text, CONTEXT_PACK_MAX_CHARS
                 )
             except Exception:
+                repo_map_text = ""
                 context_pack_text = ""
         reference_text = ""
         reference_paths: list[str] = []

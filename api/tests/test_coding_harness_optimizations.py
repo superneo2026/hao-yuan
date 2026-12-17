@@ -61,6 +61,20 @@ def test_repoindex_fresh_build_still_works(tmp_path):
     assert "alpha" in {s["name"] for s in fresh["symbols"]}
 
 
+def test_repo_context_skips_container_workspace(tmp_path):
+    from core import runtime
+
+    for index in range(30):
+        (tmp_path / f"dir{index}").mkdir()
+    (tmp_path / "loose.txt").write_text("x", encoding="utf-8")
+    assert runtime._workspace_is_container(str(tmp_path)) is True
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    assert runtime._workspace_is_container(str(project)) is False
+
+
 # --------------------------------------------------------------------------- OPT-2
 def test_search_symbols_matches_naming_styles(tmp_path):
     (tmp_path / "a.py").write_text(

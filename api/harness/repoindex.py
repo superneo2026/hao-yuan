@@ -22,8 +22,12 @@ def _iter_code_files(base: str):
     deadline = time.monotonic() + REPO_INDEX_TIME_BUDGET
     count = 0
     for root, dirs, files in os.walk(base):
+        if time.monotonic() > deadline:
+            return
         dirs[:] = sorted(d for d in dirs if d not in SEARCH_SKIP_DIRS)
-        for name in sorted(files):
+        for index, name in enumerate(sorted(files)):
+            if index % 256 == 0 and time.monotonic() > deadline:
+                return
             ext = os.path.splitext(name)[1].lower()
             if ext not in _INDEX_EXTS:
                 continue
@@ -207,8 +211,12 @@ def _walk_signature(base: str) -> tuple[tuple, bool]:
     entries: list[tuple[str, int, int]] = []
     count = 0
     for root, dirs, files in os.walk(base):
+        if time.monotonic() > deadline:
+            return tuple(entries), True
         dirs[:] = sorted(d for d in dirs if d not in SEARCH_SKIP_DIRS)
-        for name in sorted(files):
+        for index, name in enumerate(sorted(files)):
+            if index % 256 == 0 and time.monotonic() > deadline:
+                return tuple(entries), True
             ext = os.path.splitext(name)[1].lower()
             if ext not in _INDEX_EXTS:
                 continue
@@ -283,8 +291,10 @@ def search_symbols(workspace: str, query: str, kind: str = "", limit: int = 30) 
     return (exact + prefix + sub)[: max(1, min(limit, 60))]
 
 
-def rank_files(workspace: str, query: str, limit: int = 8) -> list[tuple[str, float]]:
-    idx = get_index(workspace)
+def rank_files(
+    workspace: str, query: str, limit: int = 8, *, idx: dict | None = None
+) -> list[tuple[str, float]]:
+    idx = idx if idx is not None else get_index(workspace)
     q = (query or "").strip().lower()
     if not q:
         return []
@@ -317,13 +327,15 @@ def context_pack(
     max_chars: int = 24000,
     max_files: int = 16,
     per_file: int = 6000,
+    *,
+    idx: dict | None = None,
 ) -> str:
     """Assemble a compact, query-ranked source pack so the agent need not re-read small repos."""
-    idx = get_index(workspace)
+    idx = idx if idx is not None else get_index(workspace)
     files = [rel for rel in idx["files"] if os.path.splitext(rel)[1].lower() in _PACK_EXTS]
     if not files:
         return ""
-    ranked = [rel for rel, _ in rank_files(workspace, query, limit=max_files * 2) if rel in files]
+    ranked = [rel for rel, _ in rank_files(workspace, query, limit=max_files * 2, idx=idx) if rel in files]
     if not ranked:
         ranked = list(files)
     docs = [rel for rel in files if rel.lower().startswith("docs/") or rel.lower() == "readme.md"]
@@ -364,13 +376,19 @@ def context_pack(
     return "\n\n".join(chunks)
 
 
-def repo_map(workspace: str, max_tokens: int | None = None, query: str = "") -> str:
+def repo_map(
+    workspace: str,
+    max_tokens: int | None = None,
+    query: str = "",
+    *,
+    idx: dict | None = None,
+) -> str:
     max_tokens = max_tokens or REPO_MAP_MAX_TOKENS
-    idx = get_index(workspace)
+    idx = idx if idx is not None else get_index(workspace)
     if not idx["symbols"] and not idx["files"]:
         return ""
     files = sorted(idx["files"])
-    ranked = rank_files(workspace, query, limit=8) if (query or "").strip() else []
+    ranked = rank_files(workspace, query, limit=8, idx=idx) if (query or "").strip() else []
     dirs: dict[str, list[str]] = {}
     for rel in files:
         parts = rel.split("/")
