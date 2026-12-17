@@ -70,6 +70,11 @@ export default defineConfig({
     // `dev.bat` / `npm run dev` lands on the product page automatically.
     // Set HAOYUAN_NO_OPEN=1 to disable (e.g. headless/CI).
     open: !noOpen,
+    watch: {
+      // Build output is not source: watching it made Vite rescan hundreds of
+      // stale hashed chunks and reload the page whenever a build rewrote dist.
+      ignored: ['**/dist/**', '**/.haoyuan-web*.log']
+    },
     proxy: {
       '/api': { target: apiTarget, changeOrigin: true },
       '/docs': { target: apiTarget, changeOrigin: true },
@@ -83,9 +88,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
-    // Keep previous hashed chunks so tabs that are still open on an older build
-    // keep working after a deploy. The service worker is re-stamped with a new
-    // build id each build, so new loads pick up the new index and assets.
-    emptyOutDir: false
+    // Clear stale hashed chunks on every build; keeping them made dist grow to
+    // hundreds of megabytes. The service worker is re-stamped with a new build
+    // id each build, and the web client self-recovers from chunk load errors.
+    emptyOutDir: true
   }
 })

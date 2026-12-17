@@ -620,6 +620,25 @@ class Storage:
             (session_id,),
         )
 
+    async def first_user_messages_by_sessions(self, session_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """First user message per session in one query per chunk (avoids N+1 connections)."""
+        ids = [str(item) for item in session_ids if item]
+        result: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = await self._fetch(
+                "SELECT m.session_id, m.content FROM messages m"
+                " JOIN (SELECT session_id, MIN(rowid) AS seq FROM messages"
+                " WHERE role='user'"
+                f" AND session_id IN ({placeholders}) GROUP BY session_id) x"
+                " ON x.seq = m.rowid",
+                tuple(chunk),
+            )
+            for row in rows:
+                result[str(row.get("session_id") or "")] = row
+        return result
+
     async def append_event(
         self,
         session_id: str,
@@ -695,6 +714,24 @@ class Storage:
         return await self._one(
             "SELECT * FROM events WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)
         )
+
+    async def last_events_by_sessions(self, session_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Latest event per session in one query per chunk (avoids N+1 connections)."""
+        ids = [str(item) for item in session_ids if item]
+        result: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = await self._fetch(
+                "SELECT e.session_id, e.type, e.created_at FROM events e"
+                " JOIN (SELECT session_id, MAX(id) AS id FROM events"
+                f" WHERE session_id IN ({placeholders}) GROUP BY session_id) m"
+                " ON m.id = e.id",
+                tuple(chunk),
+            )
+            for row in rows:
+                result[str(row.get("session_id") or "")] = row
+        return result
 
     async def recent_tool_starts(self, session_id: str, limit: int = 24) -> list[dict[str, Any]]:
         rows = await self._fetch(

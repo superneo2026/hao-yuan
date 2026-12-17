@@ -109,9 +109,16 @@ def _parse_ts(value: str) -> float:
         return 0.0
 
 
-async def session_health(storage, session: dict[str, Any]) -> dict[str, Any]:
+async def session_health(
+    storage,
+    session: dict[str, Any],
+    *,
+    last_event_row: dict[str, Any] | None = None,
+    first_message_row: dict[str, Any] | None = None,
+    prefetched: bool = False,
+) -> dict[str, Any]:
     session_id = session["id"]
-    last = await storage.last_event(session_id)
+    last = last_event_row if prefetched else await storage.last_event(session_id)
     last_type = (last or {}).get("type", "")
     last_ts = _parse_ts((last or {}).get("created_at", "")) if last else 0.0
     idle_sec = int(datetime.now().timestamp() - last_ts) if last_ts else -1
@@ -161,7 +168,7 @@ async def session_health(storage, session: dict[str, Any]) -> dict[str, Any]:
     elif status == "waiting_input":
         health = "waiting"
         reason = "waiting for approval"
-    first = await storage.first_user_message(session_id)
+    first = first_message_row if prefetched else await storage.first_user_message(session_id)
     try:
         skills = json.loads(session.get("skills_used") or "[]")
     except (ValueError, TypeError):
@@ -208,10 +215,32 @@ async def snapshot(storage) -> dict[str, Any]:
         "SELECT * FROM sessions WHERE status != 'archived' AND (hidden=0 OR status IN ('running','queued','waiting_input'))"
         " ORDER BY updated_at DESC"
     )
+    session_ids = [str(row.get("id") or "") for row in rows if row.get("id")]
+    last_events: dict[str, dict[str, Any]] = {}
+    first_messages: dict[str, dict[str, Any]] = {}
+    if session_ids:
+        try:
+            last_events = await storage.last_events_by_sessions(session_ids)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("supervisor last-event batch failed: %s", exc)
+        try:
+            first_messages = await storage.first_user_messages_by_sessions(session_ids)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("supervisor first-message batch failed: %s", exc)
     items = []
     for row in rows:
+        session_id = str(row.get("id") or "")
+        prefetched = session_id in last_events or session_id in first_messages
         try:
-            items.append(await session_health(storage, row))
+            items.append(
+                await session_health(
+                    storage,
+                    row,
+                    last_event_row=last_events.get(session_id),
+                    first_message_row=first_messages.get(session_id),
+                    prefetched=prefetched,
+                )
+            )
         except Exception as exc:
             logging.getLogger(__name__).warning("supervisor health failed for %s: %s", row.get("id"), exc)
     acks = await _load_acks(storage)

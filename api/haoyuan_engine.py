@@ -974,7 +974,8 @@ def _run_serve(
             runtime_file=runtime_file,
             web_dist=web_dist,
         )
-        _ensure_config(python, env)
+        if not _resolve_config(args).exists():
+            _ensure_config(python, env)
 
         log_path = data_dir / "logs" / "api.log"
         runtime_payload = {

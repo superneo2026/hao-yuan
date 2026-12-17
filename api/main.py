@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from configs.configs import (
     APP_NAME,
@@ -71,6 +72,7 @@ def _shutdown_grace_seconds() -> int:
 
 harness = harness_instance()
 app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
 if CORS_ORIGINS:
     app.add_middleware(
