@@ -52,6 +52,11 @@ const unverified = computed(() => {
   return Array.isArray(list) ? list.filter(Boolean) : []
 })
 const hasDeploy = computed(() => !!deployUrlRaw.value)
+const visible = computed(() => {
+  if (!props.delivery) return false
+  if (state.value !== 'none') return true
+  return hasDeploy.value || previews.value.length > 0 || !!startCommand.value || !!manifestPath.value || unverified.value.length > 0
+})
 
 async function copy(text, key) {
   const value = String(text || '')
@@ -84,7 +89,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="delivery" class="delivery-card" :class="`tone-${stateTone}`" :data-state="state">
+  <section v-if="visible" class="delivery-card" :class="`tone-${stateTone}`" :data-state="state">
     <header class="delivery-head">
       <div class="delivery-title">
         <span class="delivery-icon"><Icon name="link" :size="14" /></span>
