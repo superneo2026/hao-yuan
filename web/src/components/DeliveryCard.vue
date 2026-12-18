@@ -54,8 +54,8 @@ const unverified = computed(() => {
 const hasDeploy = computed(() => !!deployUrlRaw.value)
 const visible = computed(() => {
   if (!props.delivery) return false
-  if (state.value !== 'none') return true
-  return hasDeploy.value || previews.value.length > 0 || !!startCommand.value || !!manifestPath.value || unverified.value.length > 0
+  if (state.value === 'none') return hasDeploy.value || previews.value.length > 0
+  return true
 })
 
 async function copy(text, key) {
