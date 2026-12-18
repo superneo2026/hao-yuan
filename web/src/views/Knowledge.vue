@@ -52,6 +52,7 @@ const globalLoading = ref(false)
 
 
 const baseModal = ref(false)
+const saving = ref(false)
 const baseForm = reactive({ id: '', name: '', description: '', color: palette[0] })
 const folderModal = ref(false)
 const folderForm = reactive({ id: '', base_id: '', parent_id: '', name: '' })
