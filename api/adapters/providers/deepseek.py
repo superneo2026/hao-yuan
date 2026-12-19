@@ -273,6 +273,21 @@ class DeepSeekProvider:
             if use_reasoning_effort:
                 payload["reasoning_effort"] = "high"
 
+        if isinstance(payload.get("thinking"), dict) and payload["thinking"].get("type") == "enabled":
+            # DeepSeek thinking mode requires every assistant message (including
+            # steps whose reasoning came back empty) to pass reasoning_content
+            # back; omitting the field makes the next request fail with HTTP 400.
+            normalized: list[dict[str, Any]] = []
+            for item in messages:
+                if (
+                    isinstance(item, dict)
+                    and item.get("role") == "assistant"
+                    and "reasoning_content" not in item
+                ):
+                    item = {**item, "reasoning_content": ""}
+                normalized.append(item)
+            payload["messages"] = normalized
+
         headers = {
             "Authorization": f"Bearer {profile.api_key}",
             "Content-Type": "application/json",

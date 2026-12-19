@@ -58,6 +58,8 @@ def describe_provider_error(exc: Exception) -> str:
         if status == 429:
             return "请求被限流（HTTP 429），请稍后重试"
         if status == 400:
+            if "reasoning_content" in body:
+                return "思考模式下缺少 reasoning_content（HTTP 400）"
             if "thinking" in body or "reasoning" in body:
                 return "模型不支持当前 thinking/reasoning 参数（HTTP 400）"
             if "tool" in body or "function" in body:
@@ -150,6 +152,7 @@ class ModelGateway:
     ) -> AsyncGenerator[dict[str, Any], None]:
         last_error: Exception | None = None
         fallbacks: list[str] = []
+        failures: list[tuple[str, Exception, str]] = []
         candidates = self.candidates(provider, model, strict)
         if not candidates:
             if provider == "strict":
@@ -178,6 +181,7 @@ class ModelGateway:
                 continue
             provider_tools = (tools or []) if conf.supports_tools else []
             attempts = max(1, PROVIDER_RETRY_ATTEMPTS)
+            candidate_error: Exception | None = None
             for attempt in range(attempts):
                 produced = False
                 try:
@@ -195,6 +199,7 @@ class ModelGateway:
                     raise
                 except Exception as exc:
                     last_error = exc
+                    candidate_error = exc
                     if produced:
                         raise RuntimeError(f"model stream interrupted after partial output: {exc}") from exc
                     if isinstance(exc, ProviderHTTPError):
@@ -236,7 +241,19 @@ class ModelGateway:
                     )
                     delay += random.uniform(0, delay * 0.25)
                     await asyncio.sleep(delay)
-            fallbacks.append(f"{prov}/{mdl}")
+            label = f"{prov}/{mdl}"
+            fallbacks.append(label)
+            if candidate_error is not None:
+                failures.append((label, candidate_error, describe_provider_error(candidate_error)))
+        if failures:
+            # Lead with the requested provider's failure; a fallback channel
+            # (e.g. an unfunded secondary key) must not mask the real cause.
+            _, first_exc, first_desc = failures[0]
+            attempts_text = "；".join(f"{lbl}：{desc}" for lbl, _, desc in failures)
+            detail = str(first_exc)[:240]
+            raise RuntimeError(
+                f"{first_desc}（已尝试：{attempts_text}；{detail}）"
+            ) from first_exc
         if last_error:
             detail = str(last_error)[:240]
             raise RuntimeError(

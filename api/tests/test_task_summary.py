@@ -155,6 +155,7 @@ def test_task_summary_requested_skips_readonly_explanation_with_shell():
         "inspect": True,
         "write_required": False,
         "doc_mode": False,
+        "escalated": True,
         "output_targets": [],
         "written_paths": [],
         "shell_calls": ["dir /b", "type README.md"],
@@ -163,6 +164,55 @@ def test_task_summary_requested_skips_readonly_explanation_with_shell():
     assert task_summary_requested(session, state) is False
     assert task_summary_requested(session, {**state, "written_paths": ["/tmp/a.py"]}) is True
     assert task_summary_requested(session, {**state, "write_required": True}) is True
+    assert task_summary_requested(session, {**state, "doc_mode": True}) is True
+    # A non-read-only task that escalated on tool use still gets a summary.
+    assert task_summary_requested(
+        session, {**state, "inspect": False, "user_text": "部署这个项目"}
+    ) is True
+    # Error path passes a minimal state carrying just the user text.
+    assert task_summary_requested({"plan": ""}, {"user_text": text}) is False
+    assert task_summary_requested({"plan": ""}, {"user_text": "部署这个项目"}) is True
+
+
+def test_error_path_skips_readonly_qa_summary(client, monkeypatch):
+    from core.harness import harness_instance
+
+    async def failing_stream(*args, **kwargs):
+        raise RuntimeError("provider down")
+        yield {}
+
+    monkeypatch.setattr(harness_instance().gateway, "stream", failing_stream)
+    text = (
+        "D:\\Env\\git-299\\haoyuan-statistics，\n\n"
+        "http://127.0.0.1:8190/admin/#/releases，\n"
+        "说一下左边的：一键构建并发版，右边的：上传产物发版，\n两者的区别"
+    )
+    session = client.post(
+        "/api/sessions",
+        json={
+            "kind": "dev",
+            "title": "readonly error",
+            "provider": "mock",
+            "model": "mock-deterministic",
+            "workspace": "",
+            "gate_mode": "allow_all",
+        },
+    ).json()["data"]
+    try:
+        client.post(f"/api/sessions/{session['id']}/messages", json={"content": text})
+        deadline = time.time() + 15
+        final = None
+        while time.time() < deadline:
+            final = client.get(f"/api/sessions/{session['id']}").json()["data"]["session"]
+            if final["status"] in ("done", "error"):
+                break
+            time.sleep(0.1)
+        assert final and final["status"] == "error"
+        rows = client.get(f"/api/sessions/{session['id']}/messages").json()["data"]
+        assert not any(row.get("kind") == "delivery_summary" for row in rows)
+        assert not any("任务收尾总结" in (row.get("content") or "") for row in rows)
+    finally:
+        client.delete(f"/api/sessions/{session['id']}/purge")
 
 
 def test_ensure_task_summary_skips_simple_qa(client):
@@ -194,6 +244,58 @@ def test_ensure_task_summary_skips_simple_qa(client):
                 "written_paths": [],
                 "total_steps": 1,
                 "started_at": time.time() - 4,
+            },
+            status="done",
+            error="",
+        )
+        rows = await harness.storage.list_messages_tail(session["id"], limit=8)
+        fresh = await harness.storage.get_session(session["id"])
+        return rows, fresh
+
+    rows, fresh = asyncio.run(go())
+    assert not any(row.get("kind") == "delivery_summary" for row in rows)
+    assert not any("任务收尾总结" in (row.get("content") or "") for row in rows)
+    assert not (fresh.get("delivery_json") or "").strip()
+
+
+def test_ensure_task_summary_skips_escalated_readonly_inspection(client):
+    harness = harness_instance()
+    text = (
+        "D:\\Env\\git-299\\haoyuan-statistics，\n\n"
+        "http://127.0.0.1:8190/admin/#/releases，\n"
+        "说一下左边的：一键构建并发版，右边的：上传产物发版，\n两者的区别"
+    )
+    session = asyncio.run(
+        harness.manager.create_session(
+            kind="dev",
+            title="readonly explanation",
+            provider="mock",
+            model="mock-deterministic",
+            workspace="",
+        )
+    )
+    asyncio.run(harness.storage.add_message(session["id"], "", "user", text))
+
+    async def go():
+        await harness.runtime._ensure_task_summary(
+            session["id"],
+            "r_test_readonly_escalated",
+            session,
+            {
+                "user_text": text,
+                "complexity": "complex",
+                "casual": False,
+                "qa": False,
+                "inspect": True,
+                "write_required": False,
+                "doc_mode": False,
+                "escalated": True,
+                "output_targets": [],
+                "written_paths": [],
+                "shell_calls": ["dir /b", "type README.md"],
+                "total_steps": 10,
+                "started_at": time.time() - 140,
+                "final_text": "两者的区别是……",
             },
             status="done",
             error="",

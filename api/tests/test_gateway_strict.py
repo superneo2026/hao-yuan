@@ -37,3 +37,70 @@ def test_content_text_normalizes_string_parts_and_text_blocks():
     assert _content_text("hello") == "hello"
     assert _content_text([{"type": "text", "text": "a"}, {"type": "output_text", "text": "b"}, "c"]) == "abc"
     assert _content_text({"type": "text", "text": "ignored"}) == ""
+
+
+def test_describe_provider_error_names_missing_reasoning_content():
+    exc = ProviderHTTPError(
+        400,
+        '{"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API."}}',
+    )
+    assert "reasoning_content" in describe_provider_error(exc)
+
+
+def test_gateway_reports_primary_error_not_fallback_quota(monkeypatch):
+    from configs.models import ProviderConfig
+    from core import gateway as gateway_mod
+
+    fake_providers = {
+        "deepseek": ProviderConfig(
+            name="deepseek",
+            base_url="http://primary.invalid",
+            models=["deepseek-flash"],
+            default_model="deepseek-flash",
+            api_key="sk-primary",
+        ),
+        "zhipu": ProviderConfig(
+            name="zhipu",
+            base_url="http://fallback.invalid",
+            models=["glm-5.3-flash"],
+            default_model="glm-5.3-flash",
+            api_key="sk-fallback",
+        ),
+    }
+    monkeypatch.setattr(gateway_mod, "PROVIDERS", fake_providers)
+
+    class Primary:
+        async def stream(self, *args, **kwargs):
+            raise ProviderHTTPError(
+                400,
+                '{"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API."}}',
+            )
+            yield {}
+
+    class Fallback:
+        async def stream(self, *args, **kwargs):
+            raise ProviderHTTPError(
+                429,
+                '{"error":{"code":"1113","message":"余额不足或无可用资源包,请充值。"}}',
+            )
+            yield {}
+
+    gateway = ModelGateway()
+    gateway.providers["deepseek"] = Primary()
+    gateway.providers["zhipu"] = Fallback()
+
+    async def run():
+        async for _event in gateway.stream(
+            "deepseek", "deepseek-flash", [{"role": "user", "content": "hi"}]
+        ):
+            pass
+
+    with pytest.raises(RuntimeError) as excinfo:
+        asyncio.run(run())
+    message = str(excinfo.value)
+    assert "reasoning_content" in message
+    assert "deepseek/deepseek-flash" in message
+    assert "zhipu/glm-5.3-flash" in message
+    assert "余额不足" in message
+    # The requested provider's error must lead, not the fallback quota error.
+    assert message.startswith("思考模式下缺少 reasoning_content")

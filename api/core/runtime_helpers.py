@@ -315,7 +315,7 @@ def task_summary_requested(session: dict[str, Any], state: dict[str, Any]) -> bo
     state = state or {}
     if state.get("output_targets") or state.get("written_paths"):
         return True
-    if state.get("doc_mode") or state.get("escalated"):
+    if state.get("doc_mode"):
         return True
     try:
         plan = json.loads(session.get("plan") or "{}")
@@ -325,12 +325,16 @@ def task_summary_requested(session: dict[str, Any], state: dict[str, Any]) -> bo
         return True
     text = str(state.get("user_text") or session.get("first_question") or "").strip()
     # Read-only answer runs (chat, Q&A, explanation, inspection) never need a
-    # delivery summary even when they used shell/read tools or scored "complex".
+    # delivery summary even when they used shell/read tools or scored "complex":
+    # any tool call sets ``escalated`` (tool use detected), which must not turn
+    # a read-only answer into a deliverable task.
     if not state.get("write_required"):
         if state.get("casual") or state.get("qa") or state.get("inspect"):
             return False
         if text and is_information_request(text):
             return False
+    if state.get("escalated"):
+        return True
     complexity = str(state.get("complexity") or "").strip().lower()
     if complexity:
         if complexity == "complex":

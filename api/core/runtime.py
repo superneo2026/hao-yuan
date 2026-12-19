@@ -377,7 +377,12 @@ class AgentRuntime:
             await self.emit(session_id, "session.status", {"status": "error", "error": "用户取消"}, run_id)
             await self.storage.finish_run(run_id, "cancelled", error="用户取消")
             await self._ensure_task_summary(
-                session_id, run_id, session, state, status="cancelled", error="用户取消"
+                session_id,
+                run_id,
+                session,
+                {**state, "user_text": text},
+                status="cancelled",
+                error="用户取消",
             )
             raise
         except Exception as exc:
@@ -387,7 +392,7 @@ class AgentRuntime:
             await self.emit(session_id, "session.status", {"status": "error", "error": message[:500]}, run_id)
             await self.storage.finish_run(run_id, "error", error=message)
             await self._ensure_task_summary(
-                session_id, run_id, session, state, status="error", error=message
+                session_id, run_id, session, {**state, "user_text": text}, status="error", error=message
             )
         finally:
             await self.events.flush()
