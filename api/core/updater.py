@@ -369,7 +369,7 @@ def read_applied(data_dir: Path) -> dict[str, Any]:
         return {}
 
 
-def _write_applied(data_dir: Path, version: str, commit: str) -> None:
+def _write_applied(data_dir: Path, version: str, commit: str, built: bool = False) -> None:
     path = _applied_marker(data_dir)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -378,6 +378,7 @@ def _write_applied(data_dir: Path, version: str, commit: str) -> None:
                 {
                     "version": str(version or ""),
                     "commit": str(commit or ""),
+                    "built": bool(built),
                     "at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 },
                 ensure_ascii=False,
@@ -585,6 +586,8 @@ def _spawn_restart(
         "    subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
         "    raise SystemExit(0)\n"
         "cmd = [spec['python'], spec['engine'], 'serve', '--restart', '--detach', '--no-open', '--port', str(spec['port'] or 0), '--data-dir', spec['data_dir']]\n"
+        "if spec.get('web_dist') and os.path.isfile(os.path.join(spec['web_dist'], 'index.html')):\n"
+        "    cmd.append('--no-build-web')\n"
         "if spec.get('venv'):\n"
         "    cmd += ['--venv', spec['venv']]\n"
         "if spec.get('parent_pid'):\n"
@@ -664,6 +667,7 @@ def apply_update(data_dir: Path, force: bool = False) -> dict[str, Any]:
         if info["source"] == "git":
             applied = read_applied(data_dir) if check.get("pending_restart") else {}
             already_merged = bool(applied) and applied.get("commit") == _local_commit(root)
+            applied_built = bool(applied.get("built")) if already_merged else False
             if already_merged:
                 # A previous run already fast-forwarded the checkout then failed
                 # during deps/build/restart. Skip the network and finish the job.
@@ -672,8 +676,12 @@ def apply_update(data_dir: Path, force: bool = False) -> dict[str, Any]:
                     if not discard["ok"]:
                         raise RuntimeError(f"放弃本地修改失败: {discard['err'] or discard['out']}")
                     _append_log(data_dir, "已放弃本地未提交修改")
-                _append_log(data_dir, "检测到已拉取的新代码，跳过拉取，继续构建与重启")
-                _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
+                if applied_built:
+                    _append_log(data_dir, "检测到已完成构建的更新，跳过依赖安装与前端构建，直接重启")
+                    _write_state(data_dir, {"progress": 90, "message": "正在准备重启服务"})
+                else:
+                    _append_log(data_dir, "检测到已拉取的新代码，跳过拉取，继续构建与重启")
+                    _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
             else:
                 _append_log(data_dir, "拉取 Gitee 最新代码（失败自动切换 GitHub）")
                 _write_state(data_dir, {"progress": 15, "message": "正在拉取最新代码"})
@@ -706,11 +714,20 @@ def apply_update(data_dir: Path, force: bool = False) -> dict[str, Any]:
                     data_dir,
                     check["latest"].get("version") or _load_version(root),
                     check["latest"].get("commit") or _local_commit(root),
+                    built=False,
                 )
                 _write_state(data_dir, {"progress": 40, "message": "正在安装后端依赖"})
-            _pip_install(root / "api", data_dir)
-            _write_state(data_dir, {"progress": 60, "message": "正在构建前端界面"})
-            _npm_build(root / "web", data_dir)
+            skip_build = already_merged and applied_built
+            if not skip_build:
+                _pip_install(root / "api", data_dir)
+                _write_state(data_dir, {"progress": 60, "message": "正在构建前端界面"})
+                _npm_build(root / "web", data_dir)
+                _write_applied(
+                    data_dir,
+                    check["latest"].get("version") or _load_version(root),
+                    check["latest"].get("commit") or _local_commit(root),
+                    built=True,
+                )
             _write_state(data_dir, {"progress": 90, "message": "正在准备重启服务"})
             engine = root / "api" / "haoyuan_engine.py"
             web_dist = root / "web" / "dist"
@@ -798,5 +815,57 @@ def apply_update(data_dir: Path, force: bool = False) -> dict[str, Any]:
             },
         )
         return _read_state(data_dir)
+    finally:
+        UPDATE_LOCK.release()
+
+
+def restart_service(data_dir: Path) -> dict[str, Any]:
+    """Restart the local HaoYuan service without pulling or rebuilding.
+
+    Used after an update has already been staged/built, or when the embedded
+    web/desktop client needs the new on-disk code to take effect cheaply.
+    """
+    if not UPDATE_LOCK.acquire(blocking=False):
+        state = _read_state(data_dir)
+        return state if state.get("status") in ("running", "restarting") else _write_state(
+            data_dir, {"status": "busy", "message": "更新正在进行中"}
+        )
+    try:
+        root = current_root()
+        engine = root / "api" / "haoyuan_engine.py"
+        web_dist = root / "web" / "dist"
+        if not engine.is_file():
+            raise RuntimeError("找不到引擎入口 api/haoyuan_engine.py")
+        _write_state(
+            data_dir,
+            {
+                "status": "restarting",
+                "progress": 95,
+                "message": "正在重启服务",
+                "restarting": True,
+                "error": "",
+            },
+        )
+        _restart(data_dir, engine, web_dist)
+        return _write_state(
+            data_dir,
+            {
+                "status": "done",
+                "progress": 100,
+                "message": "服务正在重启",
+                "restarting": True,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _write_state(
+            data_dir,
+            {
+                "status": "error",
+                "progress": 0,
+                "message": "重启失败",
+                "error": f"{type(exc).__name__}: {exc}",
+                "restarting": False,
+            },
+        )
     finally:
         UPDATE_LOCK.release()

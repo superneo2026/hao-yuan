@@ -303,6 +303,72 @@ def test_apply_update_resumes_after_merged_code(tmp_path, monkeypatch):
     assert restarted["called"] is True
 
 
+def test_apply_update_resume_built_marker_skips_build(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "api").mkdir(parents=True)
+    (root / "web" / "dist").mkdir(parents=True)
+    (root / "package.json").write_text('{"version": "0.1.20261212-1"}', encoding="utf-8")
+
+    restarted = {"called": False}
+    monkeypatch.setattr(updater, "current_root", lambda: root)
+    monkeypatch.setattr(updater, "_runtime_info", lambda _root: _git_info(root, "0.1.20261212-1"))
+    monkeypatch.setattr(
+        updater,
+        "check_update",
+        lambda fetch=True, data_dir=None: {
+            "available": True,
+            "pending_restart": True,
+            "latest": {"version": "0.1.20261212-1", "commit": "new-commit"},
+        },
+    )
+    monkeypatch.setattr(
+        updater,
+        "_git",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git must be skipped")),
+    )
+    monkeypatch.setattr(
+        updater,
+        "_pip_install",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("pip must be skipped")),
+    )
+    monkeypatch.setattr(
+        updater,
+        "_npm_build",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("npm build must be skipped")),
+    )
+    monkeypatch.setattr(updater, "_local_commit", lambda _root: "new-commit")
+    monkeypatch.setattr(updater, "_load_version", lambda _root: "0.1.20261212-1")
+    monkeypatch.setattr(updater, "_restart", lambda *args, **kwargs: restarted.update(called=True))
+    updater._write_applied(tmp_path, "0.1.20261212-1", "new-commit", built=True)
+
+    state = updater.apply_update(tmp_path)
+
+    assert state["status"] == "done"
+    assert restarted["called"] is True
+    assert updater.read_applied(tmp_path).get("built") is True
+
+
+def test_restart_service_only_spawns_restart(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "api").mkdir(parents=True)
+    (root / "web" / "dist").mkdir(parents=True)
+    (root / "api" / "haoyuan_engine.py").write_text("print('ok')\n", encoding="utf-8")
+    restarted = {}
+    monkeypatch.setattr(updater, "current_root", lambda: root)
+    monkeypatch.setattr(
+        updater,
+        "_restart",
+        lambda data_dir, engine, web_dist: restarted.update(engine=str(engine), web=str(web_dist)),
+    )
+
+    state = updater.restart_service(tmp_path)
+
+    assert state["status"] == "done"
+    assert state["restarting"] is True
+    assert restarted["engine"] == str(root / "api" / "haoyuan_engine.py")
+    assert restarted["web"] == str(root / "web" / "dist")
+
+
 def test_no_marker_and_same_version_is_not_available(tmp_path, monkeypatch):
     root = tmp_path / "root"
     root.mkdir()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import platform
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -14,6 +15,7 @@ from core.harness import get_harness
 from extensions.common import ok
 
 router = APIRouter(prefix=prefix, tags=["system"])
+BOOT_ID = uuid.uuid4().hex
 
 
 def _is_anthropic(provider: str, base_url: str) -> bool:
@@ -149,6 +151,7 @@ async def health():
             "status": "ok",
             "name": APP_NAME,
             "version": APP_VERSION,
+            "boot_id": BOOT_ID,
             "platform": platform.platform(),
             "python": platform.python_version(),
             "default_provider": models_mod.auto_default()[0],

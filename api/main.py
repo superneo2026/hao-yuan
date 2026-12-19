@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from contextlib import asynccontextmanager
 from xml.sax.saxutils import escape
 
@@ -23,7 +24,7 @@ from configs.configs import (
 )
 from configs.runtime import resolve_free_port, update_runtime
 from configs.secrets import ensure_config_file
-from core import updater
+from core import update_reminder, updater
 from core.harness import harness_instance, init_harness
 from core.plugin_middleware import PluginMiddlewareDispatcher
 from core.telemetry import telemetry
@@ -37,16 +38,23 @@ async def lifespan(app: FastAPI):
     # Reaching this point means the server booted from the current on-disk code,
     # so any pending "code applied, restart needed" marker is now satisfied.
     updater.clear_applied(DATA_DIR)
+    update_reminder.resolve_after_boot(DATA_DIR)
     # 首次启动即生成 ~/.config/haoyuan/config.json，方便用户直接编辑模型配置。
     ensure_config_file()
     harness = await init_harness()
     builders.setup(harness)
     roles.register_installed(harness)
     telemetry.start()
-    yield
-    await telemetry.stop()
-    await terminal_manager.shutdown()
-    await harness.shutdown()
+    scheduler = None
+    if "pytest" not in sys.modules and os.getenv("HAOYUAN_UPDATE_SCHEDULER", "1").strip() not in {"0", "false", "off"}:
+        scheduler = update_reminder.start_scheduler(DATA_DIR)
+    try:
+        yield
+    finally:
+        await update_reminder.stop_scheduler(scheduler)
+        await telemetry.stop()
+        await terminal_manager.shutdown()
+        await harness.shutdown()
 
 
 def _shutdown_grace_seconds() -> int:

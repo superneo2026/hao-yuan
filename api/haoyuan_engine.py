@@ -588,11 +588,13 @@ def _lock_owner_pid(path: Path) -> int:
         return 0
 
 
-def _kill_pid(pid: int, *, force: bool = True) -> None:
+def _kill_pid(pid: int, *, force: bool = True, tree: bool = False) -> None:
     if pid <= 0 or pid == os.getpid():
         return
     if IS_WINDOWS:
-        cmd = ["taskkill", "/PID", str(pid), "/T"]
+        cmd = ["taskkill", "/PID", str(pid)]
+        if tree:
+            cmd.append("/T")
         if force:
             cmd.append("/F")
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -888,6 +890,9 @@ def _terminate_instance(runtime_file: Path, lock_file: Path, data: dict, *, port
     if port:
         pids.update(_pids_on_port(port))
     for pid in sorted(pids):
+        # Do not kill the whole Windows process tree here: an in-app updater or
+        # restart helper is spawned by the running API process, and killing the
+        # tree would also terminate the freshly launched replacement engine.
         _kill_pid(pid)
     try:
         runtime_file.unlink()

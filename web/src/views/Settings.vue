@@ -575,14 +575,20 @@ function closeUpdate() {
 }
 
 async function waitForRestart() {
-  for (let index = 0; index < 90; index += 1) {
-    await sleep(1200)
+  const previousBoot = state.health?.boot_id || ''
+  let sawDown = false
+  for (let index = 0; index < 120; index += 1) {
+    await sleep(1000)
     try {
-      await api.health()
-      window.location.reload()
-      return
+      const health = await api.health()
+      const bootId = health?.boot_id || ''
+      const restarted = previousBoot ? !!bootId && bootId !== previousBoot : sawDown || index >= 3
+      if (restarted) {
+        window.location.reload()
+        return
+      }
     } catch {
-      /* service is still restarting */
+      sawDown = true
     }
   }
   updateApplying.value = false
@@ -621,6 +627,22 @@ async function pollUpdate() {
   updateError.value = t('settings.updateTimeout', {}, '更新超时，请查看服务日志')
   updateState.value = { ...(updateState.value || {}), status: 'error', error: updateError.value }
   updateLogsOpen.value = true
+}
+
+async function restartService() {
+  if (updateApplying.value) return
+  updateApplying.value = true
+  updateError.value = ''
+  updateState.value = { status: 'restarting', progress: 95, message: t('settings.updateRestarting', {}, '更新完成，正在重启服务…'), logs: [], restarting: true }
+  try {
+    await api.updateRestart()
+    await waitForRestart()
+  } catch (error) {
+    updateApplying.value = false
+    updateError.value = error.message
+    updateState.value = { ...(updateState.value || {}), status: 'error', error: error.message }
+    toast(error.message, 'bad')
+  }
 }
 
 async function startUpdate(force = false) {
@@ -1071,6 +1093,9 @@ onMounted(async () => {
       </div>
       <template #footer>
         <button class="btn" :disabled="updateApplying" @click="closeUpdate">{{ t('common.cancel', {}, '取消') }}</button>
+        <button v-if="updateInfo?.pending_restart" class="btn" :disabled="updateApplying" @click="restartService">
+          <Icon name="refresh" :size="14" /> {{ t('settings.updateRestartNow', {}, '重启生效') }}
+        </button>
         <button class="btn primary" :disabled="updateApplying || !updateInfo?.available || updateStatusKind === 'done'" @click="startUpdate()">
           <Icon :name="updateStatusKind === 'error' ? 'rotate-ccw' : 'download'" :size="14" />
           {{ updateActionLabel }}

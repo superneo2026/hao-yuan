@@ -29,6 +29,7 @@ import PullToRefresh from './components/PullToRefresh.vue'
 import SessionList from './components/SessionList.vue'
 import SupervisorDock from './components/SupervisorDock.vue'
 import ToastStack from './components/ToastStack.vue'
+import UpdateReminderModal from './components/UpdateReminderModal.vue'
 import UserAccountModal from './components/UserAccountModal.vue'
 import WorkspaceSetupModal from './components/WorkspaceSetupModal.vue'
 import MobileApp from './mobile/MobileApp.vue'
@@ -337,6 +338,7 @@ onBeforeUnmount(() => {
 
   <CommandPalette v-if="!isMobileRoute" />
   <PullToRefresh />
+  <UpdateReminderModal v-if="!authBlocked && !state.authSetupOpen" />
   <ToastStack />
   <NewTaskModal v-if="state.newTaskOpen && !isMobileRoute" @close="state.newTaskOpen = false" />
   <Modal v-if="clearConfirmOpen" :title="t('nav.clearHistory')" width="440px" @close="clearConfirmOpen = false">
