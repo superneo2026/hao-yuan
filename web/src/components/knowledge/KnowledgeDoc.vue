@@ -6,6 +6,8 @@ import { state as appState, toast } from '../../stores/app'
 import { useKnowledge } from '../../knowledge/store.js'
 import { TEMPLATES } from '../../knowledge/templates.js'
 import { extractHeadings, blocksPlainText, documentToStandaloneHtml, wordCount, parseBlocks } from '../../knowledge/markdown.js'
+import { defaultFlowGraph } from '../../knowledge/flow/schema.js'
+import { defaultMindmap } from '../../knowledge/mindmap/schema.js'
 import { baseColor, docPath, docSort, downloadText, fmtDate, fmtDateTime, initial, copyText, readingMinutes } from '../../knowledge/utils.js'
 import BlockEditor from '../BlockEditor.vue'
 import KbIcon from '../KbIcon.vue'
@@ -95,7 +97,7 @@ const allowComment = computed(() => settings.value.allowComment !== false)
 const titleAlign = computed(() => ['left', 'center', 'right'].includes(settings.value.titleAlign) ? settings.value.titleAlign : 'center')
 
 const crumbs = computed(() => {
-  const list = [{ label: '豪源', action: 'go-home' }]
+  const list = [{ label: '知识库', action: 'open-knowledge' }]
   if (base.value) list.push({ label: base.value.name, action: 'open-base', payload: base.value.id })
   for (const item of ancestors.value) list.push({ label: item.title || '无标题页面', action: 'open-doc', payload: item.id })
   list.push({ label: title.value || '无标题页面' })
@@ -187,6 +189,28 @@ function clock() {
   return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
+function modeStorageKey(id) {
+  return `haoyuan:kb-mode:${id}`
+}
+
+function storedMode(id) {
+  try {
+    return id && sessionStorage.getItem(modeStorageKey(id)) === 'edit' ? 'edit' : 'read'
+  } catch {
+    return 'read'
+  }
+}
+
+function rememberMode(id, value) {
+  try {
+    if (!id) return
+    if (value === 'edit') sessionStorage.setItem(modeStorageKey(id), 'edit')
+    else sessionStorage.removeItem(modeStorageKey(id))
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
 async function load(id) {
   if (!id) return
   loading.value = true
@@ -201,7 +225,8 @@ async function load(id) {
     lastSaved.value = content.value
     dirty.value = false
     savedAt.value = ''
-    mode.value = 'read'
+    const canEditDoc = ((data.settings || {}).permission || 'edit') === 'edit'
+    mode.value = canEditDoc && storedMode(id) === 'edit' ? 'edit' : 'read'
     await loadTree(data.base_id)
     revealDoc(data.base_id, data.id)
     api.viewKnowledgeDoc(id).catch(() => {})
@@ -283,6 +308,7 @@ async function setMode(next) {
   if (next === mode.value) return
   if (next === 'read' && dirty.value) await save({ silent: true })
   mode.value = next
+  rememberMode(doc.value?.id || props.docId, next)
 }
 
 async function updateSettings(patch) {
@@ -590,7 +616,8 @@ async function onCreate(kind) {
     doc: { title: '', content: '' },
     table: { title: '数据表格', content: '# 数据表格\n\n| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n' },
     bitable: { title: '多维表格', content: `# 多维表格\n\n::: bitable\n${JSON.stringify(bitable)}\n:::\n` },
-    flow: { title: '流程图', content: '# 流程图\n\n::: flow\n开始 -> 处理 -> 结束\n:::\n' }
+    flow: { title: '流程图', content: `# 流程图\n\n::: flow\n${JSON.stringify(defaultFlowGraph())}\n:::\n` },
+    mindmap: { title: '思维导图', content: `# 思维导图\n\n::: mindmap\n${JSON.stringify(defaultMindmap())}\n:::\n` }
   }
   try {
     const created = await createDoc(doc.value.base_id, { ...(presets[kind] || presets.doc), folder_id: doc.value.folder_id || '' })
@@ -692,7 +719,8 @@ defineExpose({
       :user="userName"
       :can-edit="canEdit"
       @toggle-panel="emit('toggle-panel')"
-      @go-home="router.push('/knowledge')"
+      @go-home="router.push('/')"
+      @open-knowledge="router.push('/knowledge')"
       @open-base="(id) => router.push({ name: 'knowledge-base', params: { baseId: id } })"
       @open-doc="(id) => router.push({ name: 'knowledge-doc', params: { docId: id } })"
       @share="shareOpen = true"
@@ -1084,7 +1112,7 @@ defineExpose({
 .kdoc-subpage span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kdoc-subpage-arrow { color: var(--kb-faint); }
 
-.kdoc-end { display: flex; align-items: center; gap: 10px; margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--kb-line-soft); font-size: 12px; color: var(--kb-faint); }
+.kdoc-end { display: flex; align-items: center; gap: 10px; margin-top: 72px; padding-top: 14px; border-top: 1px solid var(--kb-line-soft); font-size: 12px; color: var(--kb-faint); }
 .kdoc-end .sp { flex: 1; }
 .kdoc-like { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border: 1px solid var(--kb-line); border-radius: 99px; background: var(--kb-bg); color: var(--kb-muted); font-size: 12.5px; cursor: pointer; }
 .kdoc-like:hover { border-color: var(--kb-blue-line); color: var(--kb-blue); }
@@ -1116,5 +1144,6 @@ defineExpose({
   .kdoc-float.shifted { display: none; }
   .kdoc-templates-cards { gap: 10px; }
   .kdoc-tpl { flex-basis: 148px; }
+  .kdoc-end { margin-top: 52px; }
 }
 </style>

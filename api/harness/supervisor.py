@@ -322,6 +322,28 @@ async def act(harness, session_id: str, action: str) -> dict[str, Any]:
             )
         return {"ok": True, "message": message, "approvals": total, "sessions": resolved}
 
+    if action == "ack" and session_id in ("*", "all"):
+        snap = await snapshot(harness.storage)
+        targets = list(snap.get("alerts") or [])
+        acked_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        for item in targets:
+            await harness.storage._write(
+                "INSERT INTO supervisor_acks(session_id, signature, acked_at) VALUES (?,?,?)"
+                " ON CONFLICT(session_id) DO UPDATE SET signature=excluded.signature, acked_at=excluded.acked_at",
+                (item["id"], alert_signature(item), acked_at),
+            )
+        message = f"{len(targets)} alert(s) acknowledged" if targets else "no alerts"
+        for item in targets:
+            await harness.events.emit(
+                item["id"], "supervisor.action", {"action": action, "ok": True, "message": message}
+            )
+        return {
+            "ok": True,
+            "message": message,
+            "alerts": len(targets),
+            "sessions": [item["id"] for item in targets],
+        }
+
     session = await _find_session(harness, session_id)
     if not session:
         return {"ok": False, "message": "session not found"}

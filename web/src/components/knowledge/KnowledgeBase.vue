@@ -50,7 +50,7 @@ const rows = computed(() => {
 
 const shareLink = computed(() => `${window.location.origin}${window.location.pathname}#/knowledge/base/${encodeURIComponent(props.baseId)}`)
 
-const crumbs = computed(() => [{ label: '豪源', action: 'go-home' }, { label: base.value?.name || '知识库' }])
+const crumbs = computed(() => [{ label: '知识库', action: 'open-knowledge' }, { label: base.value?.name || '知识库' }])
 const subline = computed(() => (base.value ? `更新于 ${timeAgo(base.value.updated_at)} · ${fmtNum(base.value.doc_count)} 篇文档` : ''))
 
 async function refresh(force = false) {
@@ -152,7 +152,8 @@ defineExpose({ refresh })
       :show-edit="false"
       :show-ai="false"
       @toggle-panel="emit('toggle-panel')"
-      @go-home="router.push('/knowledge')"
+      @go-home="router.push('/')"
+      @open-knowledge="router.push('/knowledge')"
       @share="copyText(shareLink).then((ok) => toast(ok ? '链接已复制' : '复制失败', 'good', 1600))"
       @search="focusSearch"
       @create="(kind) => (kind === 'template' ? (templateOpen = true) : kind === 'import' ? emit('import') : create(kind))"

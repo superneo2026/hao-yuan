@@ -18,6 +18,7 @@ const plan = ref(null)
 const reviewOpen = ref(false)
 const review = ref(null)
 const reviewing = ref('')
+const ignoringAll = ref(false)
 
 const snapshot = computed(() => state.supervisor || { summary: {}, items: [], alerts: [] })
 const summary = computed(() => snapshot.value.summary || {})
@@ -52,6 +53,16 @@ async function newSession() {
 
 async function act(item, action) {
   await supervisorAct(item.id, action)
+}
+
+async function ignoreAllAlerts() {
+  if (!snapshot.value.alerts?.length || ignoringAll.value) return
+  ignoringAll.value = true
+  try {
+    await supervisorAct('*', 'ack')
+  } finally {
+    ignoringAll.value = false
+  }
 }
 
 async function proposePlan() {
@@ -166,6 +177,10 @@ onBeforeUnmount(() => clearInterval(timer))
       <div class="alert-strip-head">
         <Icon name="alert" :size="15" style="color: var(--warn)" />
         <b>{{ t('console.alertsNeed', { n: snapshot.alerts.length }) }}</b>
+        <span class="spacer" />
+        <button class="btn sm" :disabled="ignoringAll" :title="t('console.dismissAll', {}, '一键忽略')" @click="ignoreAllAlerts">
+          <Icon name="check" :size="12" /> {{ t('console.dismissAll', {}, '一键忽略') }}
+        </button>
       </div>
       <div v-for="item in snapshot.alerts" :key="item.id" class="alert-row">
         <StatusPill :status="item.status" :health="item.health" />

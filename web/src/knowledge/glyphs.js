@@ -18,6 +18,7 @@ export const GLYPHS = {
   template: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
   subpage: '<path d="M6 3h9l4 4v14H6z"/><path d="M10 13h5M12.5 10.5v5"/>',
   flow: '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>',
+  mindmap: '<rect x="2.5" y="9" width="6" height="6" rx="1.5"/><rect x="14.5" y="3" width="7" height="5" rx="1.2"/><rect x="14.5" y="16" width="7" height="5" rx="1.2"/><path d="M8.5 12h3M11.5 12V5.5h3M11.5 12v6.5h3"/>',
   toc: '<path d="M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11"/>',
   board: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="9.5" y="4" width="5" height="11" rx="1"/><rect x="16" y="4" width="5" height="14" rx="1"/>',
   gantt: '<path d="M3 4v16"/><path d="M6 7h7M10 12h9M6 17h5"/>',

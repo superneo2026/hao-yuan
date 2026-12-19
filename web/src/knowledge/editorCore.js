@@ -55,6 +55,7 @@ export class BlockEditorCore {
     this.syncTimers = new Map()
     this.destroyed = false
     this.root.classList.add('kb-editor')
+    this.root.classList.toggle('kb-readonly', !this.editable)
     this.root.__kbEditor = this
   }
 
@@ -103,6 +104,13 @@ export class BlockEditorCore {
   }
 
   render(blocks, caret = null) {
+    for (const node of this.els.values()) {
+      try {
+        node?.__kb?.view?.destroy?.()
+      } catch {
+        /* ignore cleanup failures */
+      }
+    }
     this.root.innerHTML = ''
     this.els.clear()
     this.selectedBlockId = ''
@@ -412,6 +420,11 @@ export class BlockEditorCore {
 
   unmountBlock(id) {
     const node = this.els.get(id)
+    try {
+      node?.__kb?.view?.destroy?.()
+    } catch {
+      /* ignore cleanup failures */
+    }
     if (node) node.remove()
     this.els.delete(id)
     if (this.selectedBlockId === id) this.selectedBlockId = ''

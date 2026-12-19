@@ -56,3 +56,29 @@ def test_ack_hides_alert_and_reappears_after_change(tmp_path):
         assert any(item["id"] == session["id"] for item in snap3["alerts"])
 
     _run(scenario())
+
+
+def test_ack_all_dismisses_every_alert(tmp_path):
+    async def scenario():
+        storage = Storage(Path(tmp_path) / "ack-all.db")
+        await storage.init()
+        first = await storage.create_session(kind="dev", title="A", provider="mock", model="m")
+        second = await storage.create_session(kind="dev", title="B", provider="mock", model="m")
+        await storage.update_session(first["id"], status="error", error="boom-a")
+        await storage.update_session(second["id"], status="error", error="boom-b")
+        harness = FakeHarness(storage)
+
+        snap = await supervisor.snapshot(storage)
+        assert len(snap["alerts"]) >= 2
+
+        result = await supervisor.act(harness, "*", "ack")
+        assert result["ok"] is True
+        assert result["alerts"] == len(snap["alerts"])
+
+        snap2 = await supervisor.snapshot(storage)
+        assert snap2["alerts"] == []
+        assert snap2["summary"]["alerts"] == 0
+        assert snap2["summary"]["acknowledged"] >= 2
+        assert all(item["acknowledged"] for item in snap2["items"] if item["id"] in (first["id"], second["id"]))
+
+    _run(scenario())

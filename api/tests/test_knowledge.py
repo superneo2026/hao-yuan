@@ -508,3 +508,107 @@ def test_knowledge_plain_strips_block_containers():
     assert "bitable" not in plain
     assert "<span" not in plain
 
+
+import json
+
+from extensions.knowledge import to_ai_markdown, _diagram_counts
+
+
+def _sample_flow():
+    return json.dumps(
+        {
+            "version": 1,
+            "nodes": [
+                {"id": "n1", "type": "start", "text": "开启部署"},
+                {"id": "n2", "type": "decision", "text": "测试是否通过？"},
+                {"id": "n3", "type": "end", "text": "发布上线"},
+            ],
+            "edges": [
+                {"id": "e1", "sourceNodeId": "n1", "targetNodeId": "n2", "text": ""},
+                {"id": "e2", "sourceNodeId": "n2", "targetNodeId": "n3", "text": "通过"},
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _sample_mindmap():
+    return json.dumps(
+        {
+            "version": 1,
+            "direction": "right",
+            "root": {
+                "id": "r",
+                "text": "豪源项目",
+                "children": [
+                    {"id": "c1", "text": "后端", "note": "FastAPI", "children": [{"id": "c11", "text": "知识库"}]},
+                    {"id": "c2", "text": "前端", "children": [{"id": "c21", "text": "思维导图"}]},
+                ],
+            },
+        },
+        ensure_ascii=False,
+    )
+
+
+def test_flow_and_mindmap_convert_to_ai_readable_structure():
+    content = (
+        "# 部署手册\n\n正文说明\n\n"
+        f"::: flow\n{_sample_flow()}\n:::\n\n"
+        f"::: mindmap\n{_sample_mindmap()}\n:::\n"
+    )
+    markdown = to_ai_markdown(content)
+    assert "【流程图】" in markdown
+    assert "开启部署（类型：开始" in markdown
+    assert "测试是否通过？（类型：判断" in markdown
+    assert "开启部署 --> 测试是否通过？" in markdown
+    assert "测试是否通过？ --[通过]--> 发布上线" in markdown
+    assert '"nodes"' not in markdown and '"sourceNodeId"' not in markdown
+    assert "【思维导图】" in markdown
+    assert "- 豪源项目" in markdown
+    assert "  - 后端（备注：FastAPI）" in markdown
+    assert "    - 知识库" in markdown
+    assert "    - 思维导图" in markdown
+    assert _diagram_counts(content) == {"flow": 1, "mindmap": 1}
+
+    plain = _plain(content)
+    assert "开启部署" in plain and "发布上线" in plain
+    assert "通过" in plain
+    assert "豪源项目" in plain and "知识库" in plain
+    assert ":::" not in plain and '"nodes"' not in plain
+
+
+def test_format_explicit_docs_marks_structured_diagrams():
+    text = format_explicit_docs(
+        [
+            {
+                "id": "d1",
+                "title": "流程与导图",
+                "base_name": "产品资料",
+                "tags": [],
+                "content": to_ai_markdown(f"::: flow\n{_sample_flow()}\n:::\n\n::: mindmap\n{_sample_mindmap()}\n:::"),
+                "diagrams": {"flow": 1, "mindmap": 1},
+            }
+        ]
+    )
+    assert "已转换为 AI 可读的结构化文本" in text
+    assert "含流程图 1 个、思维导图 1 个（已结构化）" in text
+    assert "开启部署 --> 测试是否通过？" in text
+    assert "  - 后端（备注：FastAPI）" in text
+
+
+def test_knowledge_search_and_slices_read_diagrams(client):
+    base = _ok(client.post("/api/knowledge/bases", json={"name": "测试-图表结构化"}))
+    base_id = base["id"]
+    try:
+        content = f"::: flow\n{_sample_flow()}\n:::\n\n::: mindmap\n{_sample_mindmap()}\n:::"
+        _ok(client.post(f"/api/knowledge/bases/{base_id}/docs/text", json={"title": "部署图谱", "content": content}))
+        result = _ok(client.post("/api/knowledge/search", json={"query": "测试是否通过", "base_ids": [base_id]}))
+        assert result["total"] >= 1
+        hit = result["hits"][0]
+        assert "测试是否通过" in hit["snippet"]
+        assert ":::" not in hit["snippet"]
+        result2 = _ok(client.post("/api/knowledge/search", json={"query": "思维导图", "base_ids": [base_id]}))
+        assert result2["total"] >= 1
+        assert "【思维导图】" in result2["hits"][0]["snippet"] or "思维导图" in result2["hits"][0]["snippet"]
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_id}")

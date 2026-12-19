@@ -8,15 +8,23 @@ import {
   inlineToHtml,
   elementToInline,
   markdownToHtml,
-  flowToSvg,
   bitableToHtml,
   formatSize
 } from './markdown.js'
+import { defaultFlowGraph } from './flow/schema.js'
+import { defaultMindmap } from './mindmap/schema.js'
 import { el, autoGrow, ICON_PLUS, ICON_FILE, ICON_LINK, ICON_SYNC, ICON_PAGE } from './dom.js'
 import { knowledgeAssetUrl } from '../api/client.js'
 
 const CODE_LANGS = ['', 'javascript', 'js', 'typescript', 'ts', 'jsx', 'tsx', 'python', 'py', 'java', 'go', 'rust', 'c', 'cpp', 'c++', 'csharp', 'cs', 'php', 'ruby', 'swift', 'kotlin', 'sql', 'bash', 'sh', 'shell', 'powershell', 'json', 'yaml', 'yml', 'xml', 'html', 'vue', 'css', 'scss', 'markdown', 'md', 'diff', 'text']
 const VIEW_LABELS = { table: '表格', board: '看板', gantt: '甘特图', gallery: '画册' }
+
+function blockHistoryKey(kind, block, editor) {
+  const match = /#\/knowledge\/doc\/([^/?#]+)/.exec(window.location.hash || '')
+  const docId = match ? decodeURIComponent(match[1]) : 'local'
+  const index = typeof editor?.indexOf === 'function' ? editor.indexOf(block.id) : -1
+  return `haoyuan:kb-history:${kind}:${docId}:${index}`
+}
 
 function fillLanguages(select, current) {
   const langs = CODE_LANGS.includes(current) || !current ? CODE_LANGS : [...CODE_LANGS, current]
@@ -733,35 +741,147 @@ function bitableView(block, editor) {
 }
 
 function flowView(block, editor) {
-  const body = el('div', 'kb-flow')
-  const render = el('div', 'kb-flow-render')
-  render.innerHTML = flowToSvg(block.text)
-  if (editor.editable) {
-    const area = el('textarea', 'kb-flow-input kb-auto', { spellcheck: 'false', placeholder: '每行一条流程，例如：\n用户提问 -> 提示词处理 -> LLM\nLLM -> 知识库' })
-    area.value = block.text || ''
-    let timer = null
-    area.addEventListener('input', () => {
-      autoGrow(area)
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        render.innerHTML = flowToSvg(area.value)
-      }, 200)
+  const body = el('div', 'kb-flow kb-flow-block')
+  let controller = null
+  let destroyed = false
+
+  const renderLegacy = () => {
+    body.innerHTML = ''
+    body.classList.add('kb-flow-legacy-wrap')
+    const card = el('div', 'kb-flow-legacy')
+    const icon = el('div', 'kb-flow-legacy-icon')
+    icon.textContent = '!'
+    const copy = el('div', 'kb-flow-legacy-copy')
+    const title = el('b')
+    title.textContent = '旧版流程图已停用'
+    const desc = el('span')
+    desc.textContent = '当前流程图使用新版交互画布，旧版文本内容不再支持。可重新创建并替换此块。'
+    copy.append(title, desc)
+    const create = el('button', 'kb-flow-legacy-btn', { type: 'button' })
+    create.textContent = '新建新版流程图'
+    create.addEventListener('click', () => {
+      block.graph = defaultFlowGraph()
+      block.legacy = false
+      block.raw = ''
+      body.classList.remove('kb-flow-legacy-wrap')
+      mountController()
+      editor.changed()
     })
-    body.append(area, render)
-    return {
-      body,
-      read: () => {
-        block.text = area.value
-      },
-      sync: () => {
-        area.value = block.text || ''
-        render.innerHTML = flowToSvg(block.text)
-        autoGrow(area)
-      }
+    card.append(icon, copy, create)
+    body.append(card)
+  }
+
+  const mountController = async () => {
+    if (destroyed || !block.graph) return
+    body.innerHTML = ''
+    const host = el('div', 'kb-flow-host')
+    const loading = el('div', 'kb-flow-loading')
+    loading.textContent = '正在加载流程图…'
+    body.append(loading)
+    try {
+      const module = await import('./flow/controller.js')
+      if (destroyed) return
+      loading.remove()
+      body.append(host)
+      controller = new module.FlowController({
+        container: host,
+        graph: block.graph,
+        editable: !!editor.editable,
+        historyKey: blockHistoryKey('flow', block, editor),
+        onChange: (graph) => {
+          block.graph = graph
+          block.legacy = false
+          block.raw = ''
+          editor.changed()
+        },
+        onRequestEdit: () => {
+          if (!editor.editable && typeof editor.opts.onRequestEdit === 'function') editor.opts.onRequestEdit()
+        }
+      })
+      controller.mount()
+    } catch (error) {
+      console.warn('[flow] failed to load editor', error)
+      loading.className = 'kb-flow-error'
+      loading.textContent = '流程图组件加载失败'
     }
   }
-  body.append(render)
-  return { body, read: () => {}, sync: () => (render.innerHTML = flowToSvg(block.text)) }
+
+  if (block.graph) mountController()
+  else renderLegacy()
+
+  return {
+    body,
+    textEl: null,
+    read: () => {},
+    sync: () => {
+      if (controller) controller.setGraph(block.graph, { editable: !!editor.editable })
+      else if (block.graph) mountController()
+      else renderLegacy()
+    },
+    destroy: () => {
+      destroyed = true
+      controller?.destroy?.()
+      controller = null
+    }
+  }
+}
+
+function mindmapView(block, editor) {
+  const body = el('div', 'kb-mindmap kb-mindmap-block')
+  let controller = null
+  let destroyed = false
+
+  if (!block.mindmap) block.mindmap = defaultMindmap()
+
+  const mountController = async () => {
+    if (destroyed || !block.mindmap) return
+    body.innerHTML = ''
+    const host = el('div', 'mm-host')
+    const loading = el('div', 'kb-flow-loading')
+    loading.textContent = '正在加载思维导图…'
+    body.append(loading)
+    try {
+      const module = await import('./mindmap/controller.js')
+      if (destroyed) return
+      loading.remove()
+      body.append(host)
+      controller = new module.MindMapController({
+        container: host,
+        mindmap: block.mindmap,
+        editable: !!editor.editable,
+        historyKey: blockHistoryKey('mindmap', block, editor),
+        onChange: (mindmap) => {
+          block.mindmap = mindmap
+          editor.changed()
+        },
+        onRequestEdit: () => {
+          if (!editor.editable && typeof editor.opts.onRequestEdit === 'function') editor.opts.onRequestEdit()
+        }
+      })
+      controller.mount()
+    } catch (error) {
+      console.warn('[mindmap] failed to load editor', error)
+      loading.className = 'kb-flow-error'
+      loading.textContent = '思维导图组件加载失败'
+    }
+  }
+
+  mountController()
+
+  return {
+    body,
+    textEl: null,
+    read: () => {},
+    sync: () => {
+      if (controller) controller.setMindmap(block.mindmap, { editable: !!editor.editable })
+      else mountController()
+    },
+    destroy: () => {
+      destroyed = true
+      controller?.destroy?.()
+      controller = null
+    }
+  }
 }
 
 const VIEWS = {
@@ -783,7 +903,8 @@ const VIEWS = {
   subpages: subpagesView,
   toc: tocView,
   bitable: bitableView,
-  flow: flowView
+  flow: flowView,
+  mindmap: mindmapView
 }
 
 export function createView(block, editor) {

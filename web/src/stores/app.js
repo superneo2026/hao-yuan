@@ -1785,18 +1785,20 @@ export async function supervisorAct(sessionId, action) {
   const before = state.supervisor
   if (action === 'ack' && before) {
     // Optimistic update: make the alert disappear immediately, then reconcile.
-    const wasAlert = (before.alerts || []).some((item) => item.id === sessionId)
-    const alerts = (before.alerts || []).filter((item) => item.id !== sessionId)
+    const ackAll = sessionId === '*' || sessionId === 'all'
+    const alertIds = new Set((before.alerts || []).map((item) => item.id))
+    const wasAlert = ackAll ? alertIds.size > 0 : alertIds.has(sessionId)
+    const alerts = ackAll ? [] : (before.alerts || []).filter((item) => item.id !== sessionId)
     state.supervisor = {
       ...before,
       alerts,
       items: (before.items || []).map((item) =>
-        item.id === sessionId ? { ...item, acknowledged: true } : item
+        ackAll ? (alertIds.has(item.id) ? { ...item, acknowledged: true } : item) : (item.id === sessionId ? { ...item, acknowledged: true } : item)
       ),
       summary: {
         ...(before.summary || {}),
         alerts: alerts.length,
-        acknowledged: (Number(before.summary?.acknowledged) || 0) + (wasAlert ? 1 : 0)
+        acknowledged: (Number(before.summary?.acknowledged) || 0) + (ackAll ? alertIds.size : wasAlert ? 1 : 0)
       }
     }
   }

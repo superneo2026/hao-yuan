@@ -1,5 +1,11 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { openPalette, setTheme, state } from '../../stores/app'
+import { t } from '../../i18n'
+import AccountMenu from '../AccountMenu.vue'
+import Icon from '../Icon.vue'
+import LanguageSelect from '../LanguageSelect.vue'
+import PwaInstallButton from '../PwaInstallButton.vue'
 import KbIcon from '../KbIcon.vue'
 
 const props = defineProps({
@@ -22,6 +28,10 @@ const props = defineProps({
 
 const emit = defineEmits([
   'toggle-panel',
+  'go-home',
+  'open-knowledge',
+  'open-base',
+  'open-doc',
   'share',
   'set-mode',
   'present',
@@ -49,6 +59,16 @@ const emit = defineEmits([
   'copy-markdown',
   'import'
 ])
+
+const connectionLabel = computed(() => {
+  if (state.connection === 'connected') return t('conn.live')
+  if (state.connection === 'connecting') return t('conn.connecting')
+  return t('conn.offline')
+})
+
+function toggleTheme() {
+  setTheme(state.theme === 'dark' ? 'light' : 'dark')
+}
 
 const open = ref('')
 const sub = ref('')
@@ -184,36 +204,49 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
 
 <template>
   <header ref="root" class="kwh">
+    <button
+      type="button"
+      class="kwh-icon kwh-panel-toggle"
+      :class="{ closed: !panelOpen }"
+      :title="panelOpen ? '收起目录 (Ctrl+\\)' : '展开目录 (Ctrl+\\)'"
+      :aria-label="panelOpen ? '收起目录' : '展开目录'"
+      :aria-expanded="panelOpen"
+      @click="emit('toggle-panel')"
+    >
+      <KbIcon :name="panelOpen ? 'sidebar-out' : 'sidebar-in'" :size="17" />
+    </button>
     <div class="kwh-left">
-      <button
-        type="button"
-        class="kwh-icon kwh-panel-toggle"
-        :class="{ closed: !panelOpen }"
-        :title="panelOpen ? '收起目录 (Ctrl+\\)' : '展开目录 (Ctrl+\\)'"
-        :aria-label="panelOpen ? '收起目录' : '展开目录'"
-        :aria-expanded="panelOpen"
-        @click="emit('toggle-panel')"
-      >
-        <KbIcon :name="panelOpen ? 'sidebar-out' : 'sidebar-in'" :size="17" />
-      </button>
-      <nav class="kwh-crumbs">
-        <template v-for="(crumb, index) in crumbs" :key="index">
-          <KbIcon v-if="index" name="chevron-right" :size="12" class="kwh-sep" />
-          <button v-if="crumb.action" type="button" class="kwh-crumb" @click="emit(crumb.action, crumb.payload)">{{ crumb.label }}</button>
-          <span v-else class="kwh-crumb current">{{ crumb.label }}</span>
-        </template>
-        <button type="button" class="kwh-pin" :class="{ on: pinned }" :title="pinned ? '取消置顶' : '添加到置顶'" @click="emit('pin')">
-          <KbIcon name="pin" :size="14" />
+      <div class="kwh-title-row">
+        <button type="button" class="kwh-brand" :title="t('nav.workbench')" @click="emit('go-home')">
+          <span class="kwh-brand-mark">H</span>
+          <span class="kwh-brand-name">{{ t('app.title') }}</span>
         </button>
-      </nav>
+        <KbIcon name="chevron-right" :size="12" class="kwh-sep" />
+        <nav class="kwh-crumbs">
+          <template v-for="(crumb, index) in crumbs" :key="index">
+            <KbIcon v-if="index" name="chevron-right" :size="12" class="kwh-sep" />
+            <button v-if="crumb.action" type="button" class="kwh-crumb" @click="emit(crumb.action, crumb.payload)">{{ crumb.label }}</button>
+            <span v-else class="kwh-crumb current">{{ crumb.label }}</span>
+          </template>
+          <button type="button" class="kwh-pin" :class="{ on: pinned }" :title="pinned ? '取消置顶' : '添加到置顶'" @click="emit('pin')">
+            <KbIcon name="pin" :size="14" />
+          </button>
+        </nav>
+      </div>
       <div class="kwh-sub">
-        <span>{{ subline }}</span>
+        <span class="truncate">{{ subline }}</span>
         <span v-if="mode === 'edit'" class="kwh-mode">编辑中</span>
       </div>
     </div>
 
+    <button type="button" class="kwh-command" :title="t('topbar.command')" @click="openPalette">
+      <KbIcon name="search" :size="14" />
+      <span>{{ t('topbar.command') }}</span>
+      <kbd>⌘K</kbd>
+    </button>
+
     <div class="kwh-right">
-      <button type="button" class="kwh-share" @click="emit('share')"><KbIcon name="share" :size="14" /> 分享</button>
+      <button type="button" class="btn primary sm kwh-share" @click="emit('share')"><KbIcon name="share" :size="14" /> <span class="kwh-btn-label">分享</span></button>
 
       <div v-if="showEdit" class="kwh-split">
         <button type="button" class="kwh-split-main" @click="emit('set-mode', mode === 'edit' ? 'read' : 'edit')">
@@ -344,6 +377,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
           <button type="button" class="kwh-item" @click="close(); emit('create', 'table')"><KbIcon name="table" :size="16" /> 表格</button>
           <button type="button" class="kwh-item" @click="close(); emit('create', 'bitable')"><KbIcon name="board" :size="16" /> 多维表格</button>
           <button type="button" class="kwh-item" @click="close(); emit('create', 'flow')"><KbIcon name="flow" :size="16" /> 流程图</button>
+          <button type="button" class="kwh-item" @click="close(); emit('create', 'mindmap')"><KbIcon name="mindmap" :size="16" /> 思维导图</button>
           <div class="kwh-sep-line"></div>
           <div class="kwh-sub-title">文档应用</div>
           <button type="button" class="kwh-item" @click="close(); emit('create', 'template')"><KbIcon name="template" :size="16" /> 模板库</button>
@@ -359,7 +393,19 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
         <span class="kwh-ai-dot"><KbIcon name="ai" :size="13" /></span>
         <span class="kwh-ai-text">问问 豪源</span>
       </button>
-      <span class="kwh-avatar" :title="user || '本地用户'">{{ (user || 'H').slice(0, 1).toUpperCase() }}</span>
+
+      <span class="kwh-divider"></span>
+      <span class="kwh-pwa"><PwaInstallButton /></span>
+      <span class="conn-pill kwh-conn">
+        <span class="status-dot" :class="state.connection === 'connected' ? 'done' : state.connection === 'connecting' ? 'running' : 'error'" />
+        <span class="kwh-conn-text">{{ connectionLabel }}</span>
+      </span>
+      <button type="button" class="icon-btn kwh-theme" :title="state.theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')" @click="toggleTheme">
+        <Icon :name="state.theme === 'dark' ? 'sun' : 'moon'" :size="16" />
+      </button>
+      <LanguageSelect />
+      <AccountMenu v-if="state.auth.authenticated" />
+      <span v-else class="kwh-avatar" :title="user || '本地用户'">{{ (user || 'H').slice(0, 1).toUpperCase() }}</span>
     </div>
   </header>
 </template>
@@ -368,24 +414,62 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
 .kwh {
   position: relative;
   z-index: 40;
-  flex: 0 0 auto;
+  flex: 0 0 var(--topbar-h);
+  height: var(--topbar-h);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 58px;
-  padding: 8px 14px 8px 12px;
-  background: var(--kb-bg);
-  border-bottom: 1px solid var(--kb-line-soft);
-  color: var(--kb-ink);
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+  backdrop-filter: blur(14px) saturate(140%);
+  color: var(--ink);
+}
+.kwh::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 26%, transparent), transparent);
+  pointer-events: none;
 }
 .kwh-left { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
-.kwh-crumbs { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 13.5px; }
+.kwh-title-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.kwh-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin-left: -4px;
+  padding: 2px 6px 2px 4px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background .14s;
+}
+.kwh-brand:hover { background: var(--surface-2); }
+.kwh-brand:active { transform: translateY(1px); }
+.kwh-brand-mark {
+  width: 22px; height: 22px; flex: 0 0 22px;
+  display: grid; place-items: center;
+  border-radius: 7px;
+  background: linear-gradient(140deg, var(--brand), var(--brand-2));
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 28%, transparent);
+}
+.kwh-brand-name { font-size: 12px; font-weight: 650; color: var(--muted); letter-spacing: .01em; }
+.kwh-crumbs { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12.5px; }
 .kwh-crumb {
   border: none;
   background: transparent;
-  color: var(--kb-muted);
-  font-size: 13.5px;
+  color: var(--muted);
+  font-size: 12.5px;
   padding: 2px 5px;
   border-radius: 6px;
   cursor: pointer;
@@ -394,66 +478,95 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kwh-crumb:hover { background: var(--kb-hover); color: var(--kb-ink); }
-.kwh-crumb.current { color: var(--kb-ink); font-weight: 600; max-width: 320px; cursor: default; }
-.kwh-sep { color: var(--kb-faint); flex-shrink: 0; }
-.kwh-pin { width: 24px; height: 24px; display: grid; place-items: center; border: none; border-radius: 6px; background: transparent; color: var(--kb-faint); cursor: pointer; flex-shrink: 0; }
-.kwh-pin:hover { background: var(--kb-hover); color: var(--kb-ink); }
-.kwh-pin.on { color: var(--kb-blue); }
-.kwh-sub { display: flex; align-items: center; gap: 8px; padding-left: 34px; font-size: 12px; color: var(--kb-faint); min-height: 16px; }
-.kwh-mode { padding: 0 6px; border-radius: 99px; background: var(--kb-blue-soft); color: var(--kb-blue); font-size: 11px; }
+.kwh-crumb:hover { background: var(--surface-2); color: var(--ink); }
+.kwh-crumb.current { color: var(--ink); font-weight: 620; max-width: 280px; cursor: default; }
+.kwh-sep { color: var(--faint); flex-shrink: 0; }
+.kwh-pin { width: 24px; height: 24px; display: grid; place-items: center; border: none; border-radius: 6px; background: transparent; color: var(--faint); cursor: pointer; flex-shrink: 0; }
+.kwh-pin:hover { background: var(--surface-2); color: var(--ink); }
+.kwh-pin.on { color: var(--brand); }
+.kwh-sub { display: flex; align-items: center; gap: 8px; padding-left: 30px; font-size: 10.5px; color: var(--faint); min-height: 15px; white-space: nowrap; overflow: hidden; }
+.kwh-mode { padding: 0 6px; border-radius: 99px; background: var(--brand-soft); color: var(--brand); font-size: 10px; }
+.kwh-command {
+  flex: 0 1 230px;
+  min-width: 0;
+  height: 34px;
+  margin-left: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  color: var(--faint);
+  font-size: 11.5px;
+  transition: all .16s var(--ease);
+}
+.kwh-command:hover { border-color: var(--brand-line); color: var(--ink-2); background: var(--surface-2); }
+.kwh-command span { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kwh-command kbd {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--faint);
+}
 
-.kwh-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.kwh-icon { width: 32px; height: 32px; display: grid; place-items: center; border: none; border-radius: 8px; background: transparent; color: var(--kb-muted); cursor: pointer; transition: background .14s, color .14s; }
+.kwh-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; min-width: 0; }
+.kwh-icon { width: 32px; height: 32px; display: grid; place-items: center; border: none; border-radius: 9px; background: transparent; color: var(--muted); cursor: pointer; transition: background .14s, color .14s; }
 .kwh-icon:hover,
-.kwh-icon.active { background: var(--kb-hover); color: var(--kb-ink); }
-.kwh-icon.on { color: var(--kb-blue); }
-.kwh-panel-toggle.closed { background: var(--kb-blue-soft); color: var(--kb-blue); }
-.kwh-panel-toggle.closed:hover { background: var(--kb-hover); color: var(--kb-blue); }
-.kwh-share {
+.kwh-icon.active { background: var(--surface-2); color: var(--ink); }
+.kwh-icon.on { color: var(--brand); }
+.kwh-panel-toggle { flex: 0 0 32px; }
+.kwh-panel-toggle.closed { background: var(--brand-soft); color: var(--brand); }
+.kwh-panel-toggle.closed:hover { background: var(--surface-2); color: var(--brand); }
+.kwh-share { height: 30px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; }
+.kwh-split { position: relative; display: inline-flex; align-items: center; height: 32px; margin-left: 1px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); }
+.kwh-split-main { display: inline-flex; align-items: center; gap: 6px; height: 100%; padding: 0 10px; border: none; background: transparent; color: var(--ink-2); font-size: 12.5px; cursor: pointer; border-radius: 9px 0 0 9px; }
+.kwh-split-main:hover { background: var(--surface-3); color: var(--ink); }
+.kwh-split-caret { display: grid; place-items: center; width: 26px; height: 100%; border: none; border-left: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; border-radius: 0 9px 9px 0; }
+.kwh-split-caret:hover,
+.kwh-split-caret.active { background: var(--surface-3); color: var(--ink); }
+.kwh-divider { width: 1px; height: 18px; margin: 0 3px; background: var(--line); }
+.kwh-anchor { position: relative; }
+.kwh-pwa { display: inline-flex; }
+.kwh-conn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 14px;
-  border: none;
-  border-radius: 8px;
-  background: var(--kb-blue);
-  color: #fff;
-  font-size: 13.5px;
-  font-weight: 550;
-  cursor: pointer;
-  transition: background .14s;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 560;
+  white-space: nowrap;
 }
-.kwh-share:hover { background: var(--kb-blue-hover); }
-.kwh-split { position: relative; display: inline-flex; align-items: center; height: 32px; margin-left: 4px; border: 1px solid var(--kb-line); border-radius: 8px; background: var(--kb-bg); }
-.kwh-split-main { display: inline-flex; align-items: center; gap: 6px; height: 100%; padding: 0 10px; border: none; background: transparent; color: var(--kb-ink); font-size: 13.5px; cursor: pointer; border-radius: 8px 0 0 8px; }
-.kwh-split-main:hover { background: var(--kb-hover); }
-.kwh-split-caret { display: grid; place-items: center; width: 26px; height: 100%; border: none; border-left: 1px solid var(--kb-line); background: transparent; color: var(--kb-muted); cursor: pointer; border-radius: 0 8px 8px 0; }
-.kwh-split-caret:hover,
-.kwh-split-caret.active { background: var(--kb-hover); color: var(--kb-ink); }
-.kwh-divider { width: 1px; height: 18px; margin: 0 4px; background: var(--kb-line); }
-.kwh-anchor { position: relative; }
+.kwh-theme { width: 30px; height: 30px; }
 .kwh-ai {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 32px;
   padding: 0 12px 0 7px;
-  border: 1px solid rgba(123, 97, 255, .28);
+  border: 1px solid color-mix(in srgb, var(--brand) 28%, transparent);
   border-radius: 99px;
-  background: linear-gradient(135deg, rgba(123, 97, 255, .1), rgba(176, 108, 255, .12));
-  color: #5a3fd6;
-  font-size: 13px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 10%, transparent), color-mix(in srgb, var(--brand-2) 8%, transparent));
+  color: var(--brand);
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: transform .12s, box-shadow .14s;
 }
 [data-theme="dark"] .kwh-ai { color: #c7b8ff; }
-.kwh-ai:hover { box-shadow: 0 2px 10px rgba(123, 97, 255, .22); transform: translateY(-1px); }
+.kwh-ai:hover { box-shadow: 0 2px 10px color-mix(in srgb, var(--brand) 22%, transparent); transform: translateY(-1px); }
 .kwh-ai.busy { opacity: .7; }
 .kwh-ai-dot { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: linear-gradient(135deg, #7b61ff, #b06cff); color: #fff; }
-.kwh-avatar { width: 30px; height: 30px; margin-left: 4px; display: grid; place-items: center; border-radius: 50%; background: linear-gradient(135deg, #14b8a6, #0ea5e9); color: #fff; font-size: 13px; font-weight: 700; }
+.kwh-avatar { width: 30px; height: 30px; margin-left: 3px; display: grid; place-items: center; border-radius: 50%; background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: #fff; font-size: 12px; font-weight: 700; }
 
 .kwh-menu {
   position: absolute;
@@ -529,27 +642,49 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
 .kwh-seg button { flex: 1; height: 30px; border: 1px solid var(--kb-line); border-radius: 7px; background: var(--kb-bg); color: var(--kb-ink-2); font-size: 13px; cursor: pointer; }
 .kwh-seg button.on { border-color: var(--kb-blue); background: var(--kb-blue-soft); color: var(--kb-blue); font-weight: 600; }
 
-@media (max-width: 900px) {
+@media (max-width: 1600px) {
+  .kwh-command { display: none; }
+  .kwh-conn-text { display: none; }
+  .kwh-conn { padding: 0 7px; }
+  .kwh-pwa { display: none; }
+  .kwh :deep(.lang-label),
+  .kwh :deep(.lang-caret) { display: none; }
+  .kwh :deep(.lang-button) { width: 32px; justify-content: center; padding: 0; }
+}
+@media (max-width: 1180px) {
+  .kwh-ai-text { display: none; }
+  .kwh-ai { padding: 0 6px; }
+  .kwh-crumb.current { max-width: 220px; }
+}
+@media (max-width: 980px) {
   .kwh-ai-text { display: none; }
   .kwh-ai { padding: 0 6px; }
   .kwh-crumb { max-width: 110px; }
   .kwh-crumb.current { max-width: 170px; }
+  .kwh-brand-name,
+  .kwh-sub,
+  .kwh-pin,
   .kwh-divider { display: none; }
 }
 @media (max-width: 720px) {
-  .kwh { padding: 6px 6px 6px 8px; min-height: 50px; gap: 6px; flex-wrap: nowrap; }
+  .kwh { padding: 0 8px; gap: 6px; }
   .kwh-left { flex-direction: row; align-items: center; gap: 4px; }
   .kwh-crumbs { flex: 1; min-width: 0; }
   .kwh-crumbs .kwh-crumb:not(.current),
   .kwh-crumbs .kwh-sep { display: none; }
-  .kwh-crumb.current { max-width: none; flex: 1; min-width: 0; font-size: 15px; }
-  .kwh-sub { display: none; }
+  .kwh-crumb.current { max-width: none; flex: 1; min-width: 0; font-size: 14px; }
+  .kwh-sub,
   .kwh-hide-sm,
   .kwh-split-caret,
   .kwh-pin,
-  .kwh-avatar { display: none; }
-  .kwh-share span { display: none; }
-  .kwh-share { padding: 0 10px; }
+  .kwh-avatar,
+  .kwh-conn,
+  .kwh-theme,
+  .kwh-pwa,
+  .kwh-divider,
+  .kwh-command { display: none; }
+  .kwh-btn-label { display: none; }
+  .kwh-share { padding: 0 9px; }
   .kwh-split-main span { display: none; }
   .kwh-split-main { padding: 0 9px; }
   .kwh-right { gap: 2px; }

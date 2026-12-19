@@ -1,5 +1,9 @@
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import { defaultFlowGraph, flowPlainText, normalizeGraph, serializeFlow } from './flow/schema.js'
+import { flowToStaticSvg } from './flow/static.js'
+import { defaultMindmap, mindmapPlainText, normalizeMindmap, serializeMindmap } from './mindmap/schema.js'
+import { mindmapToStaticSvg } from './mindmap/static.js'
 
 marked.setOptions({ gfm: true, breaks: true })
 
@@ -69,7 +73,9 @@ export function makeBlock(type = 'p', attrs = {}) {
     case 'bitable':
       return { ...base, data: makeBitable(), ...attrs }
     case 'flow':
-      return { ...base, text: '', ...attrs }
+      return { ...base, graph: defaultFlowGraph(), legacy: false, raw: '', ...attrs }
+    case 'mindmap':
+      return { ...base, mindmap: defaultMindmap(), ...attrs }
     default:
       return { ...base, text: '', ...attrs }
   }
@@ -116,9 +122,12 @@ const DIVIDER_RE = /^\s*(\*{3,}|-{3,}|_{3,})\s*$/
 const IMAGE_RE = /^\s*!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/
 const FORMULA_RE = /^\$\$\s*$/
 const FORMULA_INLINE_RE = /^\$\$(.+?)\$\$\s*$/
+const EMPTY_PARAGRAPH = '<br>'
+const EMPTY_PARAGRAPH_RE = /^\s*(?:<br\s*\/?>|&nbsp;|\u00a0)\s*$/i
 
 function startsBlock(line) {
   return (
+    EMPTY_PARAGRAPH_RE.test(line) ||
     CONTAINER_RE.test(line) ||
     FENCE_RE.test(line) ||
     FORMULA_RE.test(line) ||
@@ -182,8 +191,15 @@ function containerBlock(type, param, inner) {
       return makeBlock('subpages')
     case 'toc':
       return makeBlock('toc')
-    case 'flow':
-      return makeBlock('flow', { text: inner })
+    case 'flow': {
+      const graph = normalizeGraph(inner)
+      if (graph) return makeBlock('flow', { graph, legacy: false, raw: '' })
+      return makeBlock('flow', { graph: null, legacy: true, raw: inner })
+    }
+    case 'mindmap': {
+      const mindmap = normalizeMindmap(inner)
+      return makeBlock('mindmap', { mindmap: mindmap || defaultMindmap() })
+    }
     case 'bitable': {
       let data = makeBitable()
       try {
@@ -206,6 +222,11 @@ export function parseBlocks(markdown) {
   while (i < lines.length) {
     const line = lines[i]
     if (!line.trim()) {
+      i += 1
+      continue
+    }
+    if (EMPTY_PARAGRAPH_RE.test(line)) {
+      blocks.push(makeBlock('p'))
       i += 1
       continue
     }
@@ -386,7 +407,19 @@ function serializeBlock(block) {
   }
   if (type === 'subpages') return '::: subpages'
   if (type === 'toc') return '::: toc'
-  if (type === 'flow') return `::: flow\n${text.trim()}\n:::`
+  if (type === 'flow') {
+    if (block.graph && Array.isArray(block.graph.nodes)) {
+      return `::: flow\n${serializeFlow(block.graph)}\n:::`
+    }
+    if (block.legacy || block.raw) {
+      return `::: flow\n${String(block.raw || block.text || '').trim()}\n:::`
+    }
+    return null
+  }
+  if (type === 'mindmap') {
+    if (block.mindmap) return `::: mindmap\n${serializeMindmap(block.mindmap)}\n:::`
+    return null
+  }
   if (type === 'formula') return text.trim() ? `$$\n${text.trim()}\n$$` : null
   if (type === 'bitable') return `::: bitable\n${JSON.stringify(block.data || makeBitable())}\n:::`
   return text.trim() ? escapeTextLines(text) : null
@@ -395,15 +428,21 @@ function serializeBlock(block) {
 export function serializeBlocks(blocks) {
   const out = []
   let previous = null
+  let hasContent = false
   for (const block of blocks || []) {
-    const text = serializeBlock(block)
+    let text = serializeBlock(block)
+    if (text === null && block && block.type === 'p' && !String(block.text || '').trim()) {
+      text = EMPTY_PARAGRAPH
+    }
     if (text === null) continue
+    if (text !== EMPTY_PARAGRAPH) hasContent = true
     const join = previous && LIST_TYPES.has(block.type) && previous.type === block.type
     if (out.length && !join) out.push('')
     out.push(text)
     previous = block
   }
-  return out.length ? `${out.join('\n')}\n` : ''
+  if (!hasContent) return ''
+  return `${out.join('\n')}\n`
 }
 
 export function blocksToMarkdown(blocks) {
@@ -631,9 +670,11 @@ export function htmlToMarkdown(html) {
 
 export function blockPlainText(block) {
   if (!block) return ''
-  if (TEXT_TYPES.has(block.type) || block.type === 'code' || block.type === 'formula' || block.type === 'flow') {
+  if (TEXT_TYPES.has(block.type) || block.type === 'code' || block.type === 'formula') {
     return String(block.text || '').replace(/[*_`~<>\[\]()]/g, '')
   }
+  if (block.type === 'flow') return flowPlainText(block.graph) || String(block.text || '')
+  if (block.type === 'mindmap') return mindmapPlainText(block.mindmap)
   if (block.type === 'table') return (block.rows || []).map((row) => row.join(' ')).join(' ')
   if (block.type === 'columns') return (block.columns || []).join(' ')
   if (block.type === 'bitable') return (block.data?.records || []).map((record) => `${record.title || ''} ${record.owner || ''} ${record.note || ''}`).join(' ')
@@ -910,7 +951,10 @@ export function blocksToHtml(blocks) {
         out.push('<div class="kb-toc-placeholder">目录</div>')
         break
       case 'flow':
-        out.push(`<div class="kb-flow">${flowToSvg(block.text)}</div>`)
+        out.push(`<div class="kb-flow">${block.graph ? flowToStaticSvg(block.graph) : '<div class="kb-flow-empty">旧版流程图已停用，请重新插入流程图</div>'}</div>`)
+        break
+      case 'mindmap':
+        out.push(`<div class="kb-mindmap">${mindmapToStaticSvg(block.mindmap)}</div>`)
         break
       case 'bitable':
         out.push(`<div class="kb-bitable">${bitableToHtml(block)}</div>`)
@@ -956,7 +1000,7 @@ hr{border:none;border-top:1px solid #dee0e3;margin:1.6em 0}
 .kb-link-card span,.kb-file-card span{font-size:12px;color:#8f959e}
 .kb-button-block{display:inline-block;padding:8px 18px;border-radius:8px;background:#3370ff;color:#fff;text-decoration:none}
 .kb-sync{border:1px dashed #3370ff;border-radius:10px;padding:10px 14px;margin:1em 0}.kb-sync-badge{font-size:11px;color:#3370ff}
-.kb-flow-svg{max-width:100%;height:auto}.kb-flow-node{fill:#f2f3f5;stroke:#1f2329}.kb-flow-label{font-size:13px;fill:#1f2329}.kb-flow-edge{stroke:#1f2329;fill:none;stroke-width:1.4}.kb-flow-arrow{fill:#1f2329}
+.kb-flow-svg,.kb-mindmap-svg{max-width:100%;height:auto}
 .kb-bd-table{font-size:13px}.kb-bd-board{display:flex;gap:12px;overflow:auto}.kb-bd-col{min-width:180px;flex:1;background:#f5f6f7;border-radius:10px;padding:10px}.kb-bd-card{background:#fff;border-radius:8px;padding:10px;margin-top:8px;display:flex;flex-direction:column;gap:4px;font-size:13px}
 .kb-bd-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}.kb-bd-gallery-card{border:1px solid #dee0e3;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px}
 .kb-bd-gantt-row{display:flex;align-items:center;gap:12px;margin:6px 0}.kb-bd-gantt-name{width:140px;font-size:13px}.kb-bd-gantt-track{flex:1;height:10px;background:#f2f3f5;border-radius:6px;position:relative}.kb-bd-gantt-track i{position:absolute;top:0;bottom:0;background:#3370ff;border-radius:6px}

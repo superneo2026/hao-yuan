@@ -164,9 +164,147 @@ def _tags_list(value: str | None) -> list[str]:
     return [t.strip() for t in _TAG_SPLIT_RE.split(value) if t.strip()]
 
 
+_FLOW_CONTAINER_RE = re.compile(r"(?ms)^:::[ \t]*flow\b[^\n]*\n(.*?)^:::[ \t]*$")
+_MINDMAP_CONTAINER_RE = re.compile(r"(?ms)^:::[ \t]*mindmap\b[^\n]*\n(.*?)^:::[ \t]*$")
+
+_FLOW_TYPE_LABELS = {
+    "start": "开始",
+    "end": "结束",
+    "process": "处理",
+    "decision": "判断",
+    "io": "输入/输出",
+    "database": "数据库",
+    "note": "备注",
+    "subprocess": "子流程",
+    "document": "文档",
+    "multidoc": "多文档",
+    "preparation": "准备",
+    "manual": "人工操作",
+    "manualinput": "手动输入",
+    "delay": "延迟",
+    "connector": "连接点",
+    "offpage": "跨页连接",
+}
+
+
+def _text_value(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("value") or value.get("text") or ""
+    return str(value or "").strip()
+
+
+def _flow_ai_text(raw: str) -> str:
+    """把 flowchart 的 JSON 图结构转换成 AI 易读的节点 + 连线描述。"""
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
+        return "【流程图】\n" + raw
+    nodes = [item for item in data.get("nodes") or [] if isinstance(item, dict)]
+    edges = [item for item in data.get("edges") or [] if isinstance(item, dict)]
+    lines = ["【流程图】", "节点："]
+    if not nodes:
+        lines.append("- （无节点）")
+    label_of: dict[str, str] = {}
+    for node in nodes:
+        node_id = str(node.get("id") or "")
+        text = _text_value(node.get("text")) or "未命名节点"
+        kind = str(node.get("type") or "process")
+        kind_label = _FLOW_TYPE_LABELS.get(kind, kind)
+        if node_id:
+            label_of[node_id] = text
+            lines.append(f"- {text}（类型：{kind_label}；ID：{node_id}）")
+        else:
+            lines.append(f"- {text}（类型：{kind_label}）")
+    lines.append("连线：")
+    if not edges:
+        lines.append("- （无连线）")
+    for edge in edges:
+        source = str(edge.get("sourceNodeId") or edge.get("source") or edge.get("sourceId") or "")
+        target = str(edge.get("targetNodeId") or edge.get("target") or edge.get("targetId") or "")
+        source_label = label_of.get(source, source or "未知节点")
+        target_label = label_of.get(target, target or "未知节点")
+        label = _text_value(edge.get("text"))
+        if label:
+            lines.append(f"- {source_label} --[{label}]--> {target_label}")
+        else:
+            lines.append(f"- {source_label} --> {target_label}")
+    return "\n".join(lines)
+
+
+def _mindmap_root(raw: str) -> dict[str, Any] | None:
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if isinstance(data, dict):
+        root = data.get("root") if isinstance(data.get("root"), dict) else data
+        if isinstance(root, dict) and ("text" in root or "children" in root or "id" in root):
+            return root
+    return None
+
+
+def _mindmap_ai_text(raw: str) -> str:
+    """把思维导图树转换成缩进大纲，保留层级、备注与分支文本。"""
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    root = _mindmap_root(raw)
+    if not root:
+        return "【思维导图】\n" + raw
+    lines = ["【思维导图】（缩进表示层级从属关系）"]
+
+    def walk(node: Any, depth: int) -> None:
+        if not isinstance(node, dict) or depth > 12:
+            return
+        text = _text_value(node.get("text")) or "未命名主题"
+        note = _text_value(node.get("note"))
+        suffix = f"（备注：{note}）" if note else ""
+        lines.append("  " * depth + f"- {text}{suffix}")
+        for child in node.get("children") or []:
+            walk(child, depth + 1)
+
+    walk(root, 0)
+    return "\n".join(lines)
+
+
+def to_ai_markdown(text: str) -> str:
+    """把文档中的流程图 / 思维导图容器替换为 AI 可直接理解的结构化文本。"""
+    value = text or ""
+    value = _FLOW_CONTAINER_RE.sub(lambda m: "\n" + _flow_ai_text(m.group(1)) + "\n", value)
+    value = _MINDMAP_CONTAINER_RE.sub(lambda m: "\n" + _mindmap_ai_text(m.group(1)) + "\n", value)
+    return value
+
+
+def _diagram_counts(text: str) -> dict[str, int]:
+    value = text or ""
+    return {
+        "flow": len(_FLOW_CONTAINER_RE.findall(value)),
+        "mindmap": len(_MINDMAP_CONTAINER_RE.findall(value)),
+    }
+
+
+def _diagram_summary(counts: dict[str, int]) -> str:
+    parts = []
+    if counts.get("flow"):
+        parts.append(f"流程图 {counts['flow']} 个")
+    if counts.get("mindmap"):
+        parts.append(f"思维导图 {counts['mindmap']} 个")
+    return "、".join(parts)
+
+
 def _plain(text: str) -> str:
     """去掉常见 Markdown 标记，用于摘要与检索片段。"""
     text = text or ""
+    text = _FLOW_CONTAINER_RE.sub(lambda m: " " + _flow_ai_text(m.group(1)) + " ", text)
+    text = _MINDMAP_CONTAINER_RE.sub(lambda m: " " + _mindmap_ai_text(m.group(1)) + " ", text)
     text = re.sub(r"(?ms)^:::[ \t]*(?:bitable|columns)\b.*?^:::[ \t]*$", " ", text)
     text = re.sub(r"(?m)^[ \t]*:::[ \t]*\S*.*$", " ", text)
     text = re.sub(r"(?ms)^\$\$.*?^\$\$[ \t]*$", " ", text)
@@ -436,7 +574,8 @@ async def _fetch_docs(storage, base_ids: list[str] | None, terms: list[str] | No
 def _rank_documents(rows: list[dict[str, Any]], query: str, terms: list[str]) -> list[dict[str, Any]]:
     ranked: list[dict[str, Any]] = []
     for row in rows:
-        score = _score_text(row.get("title", ""), row.get("content", ""), row.get("tags", ""), terms, query)
+        ai_content = to_ai_markdown(row.get("content", ""))
+        score = _score_text(row.get("title", ""), ai_content, row.get("tags", ""), terms, query)
         if score <= 0:
             continue
         ranked.append(
@@ -445,7 +584,7 @@ def _rank_documents(rows: list[dict[str, Any]], query: str, terms: list[str]) ->
                 "base_id": row["base_id"],
                 "base_name": row.get("base_name") or "",
                 "title": row.get("title") or "未命名文档",
-                "snippet": _snippet(row.get("content", ""), terms, query),
+                "snippet": _snippet(ai_content, terms, query),
                 "tags": _tags_list(row.get("tags")),
                 "pinned": bool(row.get("pinned")),
                 "score": round(score, 2),
@@ -492,7 +631,7 @@ async def retrieve(query: str, base_ids: list[str] | None = None, top_k: int = 4
     for row in rows:
         title_l = (row.get("title") or "").lower()
         tags_l = (row.get("tags") or "").lower()
-        for chunk in _chunks(row.get("content", "")):
+        for chunk in _chunks(to_ai_markdown(row.get("content", ""))):
             chunk_l = chunk.lower()
             score = 0.0
             matched = 0
@@ -518,7 +657,11 @@ async def retrieve(query: str, base_ids: list[str] | None = None, top_k: int = 4
 
 
 def format_context(hits: list[dict[str, Any]]) -> str:
-    lines = ["# 知识库检索结果", "请优先依据以下资料作答；引用时注明来源标题，资料不足时如实说明。"]
+    lines = [
+        "# 知识库检索结果",
+        "请优先依据以下资料作答；引用时注明来源标题，资料不足时如实说明。",
+        "资料中的流程图与思维导图已转换为结构化文本（节点、连线、层级关系），请直接利用其中的信息进行理解与推理。",
+    ]
     for index, hit in enumerate(hits, 1):
         lines.append(f"[{index}] 《{hit['title']}》\n{hit['text']}")
     return "\n\n".join(lines)
@@ -555,7 +698,9 @@ async def load_docs_for_context(
     share = min(DOC_CONTEXT_MAX_PER_DOC, max(DOC_CONTEXT_MIN, int((budget or DOC_CONTEXT_BUDGET) / len(ordered))))
     out = []
     for row in ordered:
-        content = row.get("content") or ""
+        raw = row.get("content") or ""
+        counts = _diagram_counts(raw)
+        content = to_ai_markdown(raw)
         truncated = len(content) > share
         if truncated:
             content = content[:share].rstrip() + "\n…（内容过长，已截断）"
@@ -567,6 +712,7 @@ async def load_docs_for_context(
                 "tags": _tags_list(row.get("tags") or ""),
                 "content": content,
                 "truncated": truncated,
+                "diagrams": counts,
             }
         )
     return out
@@ -578,11 +724,14 @@ def format_explicit_docs(docs: list[dict[str, Any]]) -> str:
     lines = [
         "# 用户显式引用的资料",
         "请优先依据以下资料作答；引用时注明来源标题，资料不足时如实说明，不要编造资料中没有的内容。",
+        "文档中的流程图与思维导图已转换为 AI 可读的结构化文本：流程图包含节点文本、节点类型与连线（起点 --[标签]--> 终点）；思维导图以缩进列表表示层级从属关系。请直接利用这些节点、连线与层级信息完成理解、推理或任务执行。",
     ]
     for index, doc in enumerate(docs, 1):
-        meta = " / ".join(
-            part for part in [doc.get("base_name") or "", ",".join(doc.get("tags") or [])] if part
-        )
+        meta_parts = [doc.get("base_name") or "", ",".join(doc.get("tags") or [])]
+        diagram_text = _diagram_summary(doc.get("diagrams") or {})
+        if diagram_text:
+            meta_parts.append(f"含{diagram_text}（已结构化）")
+        meta = " / ".join(part for part in meta_parts if part)
         head = f"[{index}] 《{doc.get('title') or '未命名文档'}》"
         if meta:
             head += f"（{meta}）"
@@ -2311,7 +2460,13 @@ async def knowledge_ai(body: AiBody):
         if doc_title:
             parts.append("【文档标题】" + doc_title)
         if doc_content:
-            parts.append("【文档正文】\n" + doc_content[:AI_CONTEXT_CHARS])
+            counts = _diagram_counts(doc_content)
+            diagram_text = _diagram_summary(counts)
+            if diagram_text:
+                parts.append(
+                    f"【内含图表】{diagram_text}，已转换为结构化文本（节点/连线/层级），请结合这些关系完成问答与写作任务。"
+                )
+            parts.append("【文档正文】\n" + to_ai_markdown(doc_content)[:AI_CONTEXT_CHARS])
         else:
             parts.append("（文档正文为空）")
         if action == "ask":

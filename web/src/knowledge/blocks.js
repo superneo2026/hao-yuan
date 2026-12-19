@@ -46,6 +46,7 @@ export const INSERT_GROUPS = [
       { id: 'template', label: '模板', icon: 'template', action: 'template', keywords: 'template 模板' },
       { id: 'subpages', label: '子文档', icon: 'subpage', type: 'subpages', keywords: 'subpage child 子文档 子页面' },
       { id: 'flow', label: '流程图', icon: 'flow', type: 'flow', keywords: 'flow chart diagram 流程图' },
+      { id: 'mindmap', label: '思维导图', icon: 'mindmap', type: 'mindmap', keywords: 'mindmap mind map brain 思维导图 脑图 导图' },
       { id: 'toc', label: '目录', icon: 'toc', type: 'toc', keywords: 'toc outline 目录 大纲' }
     ]
   },
