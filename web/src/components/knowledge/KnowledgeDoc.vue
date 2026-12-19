@@ -416,7 +416,17 @@ function download(kind) {
 }
 
 function printDoc() {
-  window.print()
+  const previous = document.title
+  const docTitle = title.value || '未命名页面'
+  const restore = () => {
+    document.title = previous
+  }
+  document.title = docTitle
+  window.addEventListener('afterprint', restore, { once: true })
+  setTimeout(() => {
+    window.print()
+    setTimeout(restore, 1500)
+  }, 30)
 }
 
 async function copyMarkdown() {

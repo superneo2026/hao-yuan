@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { openPalette, setTheme, state } from '../../stores/app'
 import { t } from '../../i18n'
 import AccountMenu from '../AccountMenu.vue'
@@ -72,6 +72,9 @@ function toggleTheme() {
 
 const open = ref('')
 const sub = ref('')
+const subTop = ref(-6)
+const subSide = ref('left')
+const submenuRef = ref(null)
 const root = ref(null)
 
 const widths = [
@@ -154,15 +157,56 @@ const moreGroups = computed(() => {
 function toggle(name) {
   open.value = open.value === name ? '' : name
   sub.value = ''
+  subTop.value = -6
+  subSide.value = 'left'
 }
 
-function openSub(id) {
+function openSub(id, event = null) {
+  if (!id) {
+    sub.value = ''
+    subTop.value = -6
+    return
+  }
+  if (event?.type === 'mouseenter' && typeof window !== 'undefined' && window.innerWidth <= 720) return
   sub.value = id
+  const item = event?.currentTarget?.closest?.('.kwh-item') || event?.target?.closest?.('.kwh-item')
+  const menu = item?.closest?.('.kwh-menu')
+  if (!item || !menu) {
+    subTop.value = -6
+    return
+  }
+  const itemRect = item.getBoundingClientRect()
+  const menuRect = menu.getBoundingClientRect()
+  const subWidth = 236
+  const gap = 6
+  const margin = 8
+  const roomRight = window.innerWidth - menuRect.right
+  const roomLeft = menuRect.left
+  if (roomRight >= subWidth + gap + margin) subSide.value = 'right'
+  else if (roomLeft >= subWidth + gap + margin) subSide.value = 'left'
+  else subSide.value = roomRight >= roomLeft ? 'right' : 'left'
+  let top = Math.max(-6, Math.round(itemRect.top - menuRect.top - 1))
+  subTop.value = top
+  nextTick(() => {
+    const el = submenuRef.value
+    if (!el) return
+    const menuRect = menu.getBoundingClientRect()
+    const subHeight = el.offsetHeight
+    const viewportTop = menuRect.top + 1 + top
+    const maxBottom = window.innerHeight - 8
+    let delta = 0
+    if (viewportTop + subHeight > maxBottom) delta -= viewportTop + subHeight - maxBottom
+    if (viewportTop + delta < 8) delta += 8 - (viewportTop + delta)
+    if (delta) {
+      top = Math.max(-6, Math.round(top + delta))
+      subTop.value = top
+    }
+  })
 }
 
-function act(id) {
+function act(id, event = null) {
   if (id === 'page-settings' || id === 'shortcut' || id === 'download' || id === 'permission' || id === 'widget' || id === 'more') {
-    openSub(id)
+    openSub(id, event)
     return
   }
   close()
@@ -173,6 +217,15 @@ function act(id) {
 function close() {
   open.value = ''
   sub.value = ''
+  subTop.value = -6
+  subSide.value = 'left'
+}
+
+function onMoreScroll() {
+  if (!sub.value) return
+  sub.value = ''
+  subTop.value = -6
+  subSide.value = 'left'
 }
 
 function setSetting(key, value) {
@@ -267,6 +320,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
       <div class="kwh-anchor">
         <button type="button" class="kwh-icon" :class="{ active: open === 'more' }" title="更多" @click="toggle('more')"><KbIcon name="more" :size="17" /></button>
         <div v-if="open === 'more'" class="kwh-menu kwh-menu-right kwh-more">
+          <div class="kwh-more-list" @scroll="onMoreScroll">
           <div v-for="(group, gi) in moreGroups" :key="gi" class="kwh-group">
             <button
               v-for="item in group"
@@ -274,8 +328,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
               type="button"
               class="kwh-item"
               :class="{ danger: item.danger, on: item.toggle, hover: sub === item.id }"
-              @mouseenter="item.children ? openSub(item.id) : openSub('')"
-              @click="act(item.id)"
+              @mouseenter="item.children ? openSub(item.id, $event) : openSub('')"
+              @click="act(item.id, $event)"
             >
               <KbIcon :name="item.icon" :size="16" />
               <span>{{ item.label }}</span>
@@ -283,8 +337,9 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
               <KbIcon v-else-if="item.children" name="chevron-right" :size="13" class="kwh-arrow" />
             </button>
           </div>
+          </div>
 
-          <div v-if="sub === 'page-settings'" class="kwh-submenu">
+          <div v-if="sub === 'page-settings'" ref="submenuRef" class="kwh-submenu" :class="{ 'side-right': subSide === 'right' }" :style="{ top: `${subTop}px` }">
             <div class="kwh-sub-title">为当前窗口选择合适页宽</div>
             <div class="kwh-widths">
               <button
@@ -318,14 +373,14 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
             </button>
           </div>
 
-          <div v-else-if="sub === 'shortcut'" class="kwh-submenu">
+          <div v-else-if="sub === 'shortcut'" ref="submenuRef" class="kwh-submenu" :class="{ 'side-right': subSide === 'right' }" :style="{ top: `${subTop}px` }">
             <div class="kwh-sub-title">添加快捷方式到</div>
             <button type="button" class="kwh-item" @click="close(); emit('widget', 'shortcut')"><KbIcon name="sidebar" :size="16" /> 左侧目录</button>
             <button type="button" class="kwh-item" @click="close(); emit('pin')"><KbIcon name="pin" :size="16" /> 置顶文档</button>
             <button type="button" class="kwh-item" @click="close(); emit('star')"><KbIcon name="star" :size="16" /> 我的收藏</button>
           </div>
 
-          <div v-else-if="sub === 'download'" class="kwh-submenu">
+          <div v-else-if="sub === 'download'" ref="submenuRef" class="kwh-submenu" :class="{ 'side-right': subSide === 'right' }" :style="{ top: `${subTop}px` }">
             <div class="kwh-sub-title">下载为</div>
             <button v-for="item in downloads" :key="item.id" type="button" class="kwh-item" @click="close(); emit('download', item.id)">
               <KbIcon name="download" :size="16" />
@@ -333,7 +388,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
             </button>
           </div>
 
-          <div v-else-if="sub === 'permission'" class="kwh-submenu">
+          <div v-else-if="sub === 'permission'" ref="submenuRef" class="kwh-submenu" :class="{ 'side-right': subSide === 'right' }" :style="{ top: `${subTop}px` }">
             <div class="kwh-sub-title">谁可以编辑</div>
             <button v-for="item in permissions" :key="item.id" type="button" class="kwh-item" @click="setSetting('permission', item.id)">
               <KbIcon :name="item.id === 'edit' ? 'edit' : 'eye'" :size="16" />
@@ -349,7 +404,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
             </button>
           </div>
 
-          <div v-else-if="sub === 'widget'" class="kwh-submenu">
+          <div v-else-if="sub === 'widget'" ref="submenuRef" class="kwh-submenu" :class="{ 'side-right': subSide === 'right' }" :style="{ top: `${subTop}px` }">
             <div class="kwh-sub-title">文档小组件</div>
             <button v-for="item in widgets" :key="item.id" type="button" class="kwh-item" @click="toggleWidget(item.id)">
               <KbIcon :name="item.id === 'toc' ? 'toc' : item.id === 'info' ? 'info' : item.id === 'wordCount' ? 'word-count' : 'like'" :size="16" />
@@ -358,7 +413,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
             </button>
           </div>
 
-          <div v-else-if="sub === 'more'" class="kwh-submenu">
+          <div v-else-if="sub === 'more'" ref="submenuRef" class="kwh-submenu" :class="{ 'side-right': subSide === 'right' }" :style="{ top: `${subTop}px` }">
             <div class="kwh-sub-title">更多</div>
             <button type="button" class="kwh-item" @click="close(); emit('copy-markdown')"><KbIcon name="copy" :size="16" /> 复制全文 Markdown</button>
             <button type="button" class="kwh-item" @click="close(); emit('import')"><KbIcon name="upload" :size="16" /> 导入 Markdown 文件</button>
@@ -585,7 +640,23 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
   to { opacity: 1; transform: none; }
 }
 .kwh-menu-right { right: 0; }
-.kwh-more { width: 232px; }
+.kwh-more {
+  width: 232px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--topbar-h, 48px) - 18px);
+  max-height: calc(100dvh - var(--topbar-h, 48px) - 18px);
+}
+.kwh-more-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+}
 .kwh-create { width: 220px; }
 .kwh-group + .kwh-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--kb-line-soft); }
 .kwh-item {
@@ -627,6 +698,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
   background: var(--kb-bg);
   box-shadow: var(--kb-shadow-lg);
   animation: kwh-pop .12s ease-out;
+}
+.kwh-submenu.side-right {
+  right: auto;
+  left: calc(100% + 6px);
 }
 .kwh-sub-title { padding: 5px 10px 4px; font-size: 12px; color: var(--kb-faint); }
 .kwh-widths { display: flex; gap: 6px; padding: 4px 8px 8px; }
@@ -688,7 +763,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
   .kwh-split-main span { display: none; }
   .kwh-split-main { padding: 0 9px; }
   .kwh-right { gap: 2px; }
-  .kwh-submenu { right: auto; left: 0; top: calc(100% + 6px); }
+  .kwh-submenu,
+  .kwh-submenu.side-right { right: auto !important; left: 0 !important; }
   .kwh-more { width: 216px; }
 }
 </style>

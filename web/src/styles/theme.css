@@ -515,3 +515,155 @@ body {
   transition: opacity .12s var(--ease), transform .12s var(--ease);
 }
 .hy-tip.show { opacity: 1; transform: translateY(0); }
+
+/* Knowledge doc print / Save as PDF */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  html,
+  body,
+  #app {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+  .app-shell {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  .app-shell > .sidebar,
+  .app-shell > .app-topbar,
+  .app-topbar,
+  .sidebar,
+  .mobile-backdrop,
+  .command-palette,
+  .supervisor-dock,
+  .toast-stack {
+    display: none !important;
+  }
+  .main,
+  .main-view {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  .kws {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  .kws-tree,
+  .kws-scrim,
+  .kws-expand-fab {
+    display: none !important;
+  }
+  .kws-main {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  .kdoc,
+  .kdoc-body {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  .kdoc-scroll {
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .kdoc-canvas {
+    width: auto !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .kwh,
+  .kdoc-float,
+  .kdoc-templates,
+  .kfind,
+  .kpanel {
+    display: none !important;
+  }
+  .kb-editor:not(.kb-readonly) {
+    padding-bottom: 0 !important;
+  }
+  .kb-gutter,
+  .kb-table-tools,
+  .kb-image-tools,
+  .kb-inline-form,
+  .kb-bd-head,
+  .kb-code-head,
+  .flow-sidebar,
+  .flow-toolbar,
+  .flow-inspector,
+  .flow-zoom,
+  .flow-status,
+  .flow-quick-layer,
+  .flow-exit-fullscreen,
+  .flow-template-modal,
+  .flow-history-modal,
+  .mm-toolbar,
+  .mm-inspector,
+  .mm-zoom,
+  .mm-status,
+  .mm-quick-btn,
+  .mm-reset-positions,
+  .mm-exit-fullscreen,
+  .mm-history-modal {
+    display: none !important;
+  }
+  .flow-block,
+  .mm-block,
+  .kb-block-flow,
+  .kb-block-mindmap,
+  .kb-table-wrap,
+  .kb-image-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .flow-block .flow-stage,
+  .mm-block .mm-stage {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .kdoc-end {
+    margin-top: 24px !important;
+    break-inside: avoid;
+  }
+}
+
+@media print {
+  body::before,
+  body::after,
+  .kdoc-watermark {
+    display: none !important;
+  }
+  .kb-block-h1,
+  .kb-block-h2,
+  .kb-block-h3,
+  .kb-block-h4,
+  .kb-block-h5,
+  .kb-block-h6 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  .flow-block,
+  .mm-block {
+    margin: 10px 0 !important;
+  }
+}
