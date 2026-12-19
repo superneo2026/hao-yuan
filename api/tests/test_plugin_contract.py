@@ -191,9 +191,10 @@ def test_plugin_contract_endpoint(client):
 def test_contributions_are_versioned_and_carry_token_delivery(client):
     data = client.get("/api/plugins/contributions").json()["data"]
     assert data["api_version"] >= 1
-    remote = next(item for item in data["nav"] if item["plugin"] == "remote-desktop")
-    assert remote["token_delivery"] == "postmessage"
-    assert remote["app"].startswith("/remote-desktop/ui/")
+    assert data["nav"]
+    assert all(item.get("token_delivery") in {"query", "postmessage"} for item in data["nav"])
+    workbench = next(item for item in data["nav"] if item["plugin"] == "coding")
+    assert workbench["token_delivery"] == "query"
 
 
 def test_failed_load_rolls_back_hooks_and_routers(tmp_path):
