@@ -77,7 +77,11 @@ const titleToolbar = reactive({ open: false, x: 0, y: 0 })
 
 let saveTimer = null
 let titleTimer = null
+let savingPromise = null
+let pendingSave = false
 let scrollFrame = 0
+const AUTOSAVE_DELAY = 700
+const TITLE_AUTOSAVE_DELAY = 600
 
 const userName = computed(() => appState.auth?.username || '本地用户')
 const settings = computed(() => doc.value?.settings || {})
@@ -108,8 +112,8 @@ const subline = computed(() => {
   if (!doc.value) return ''
   const parts = [`最近修改: ${fmtDateTime(doc.value.updated_at)}`]
   if (saving.value) parts.push('保存中…')
-  else if (dirty.value) parts.push('有未保存的修改')
-  else if (savedAt.value) parts.push(`已保存 ${savedAt.value}`)
+  else if (dirty.value) parts.push('自动保存中…')
+  else if (savedAt.value) parts.push(`已自动保存 ${savedAt.value}`)
   else parts.push('已保存到本地')
   return parts.join(' · ')
 })
@@ -261,13 +265,33 @@ function syncHeadings() {
   emit('headings', list)
 }
 
+function isDirtyNow(markdown = null) {
+  const current = markdown ?? (editorRef.value?.getMarkdown() ?? content.value)
+  const currentTitle = title.value.trim()
+  const savedTitle = doc.value?.title === '未命名文档' ? '' : doc.value?.title || ''
+  return current !== lastSaved.value || currentTitle !== savedTitle
+}
+
+function scheduleSave(delay = AUTOSAVE_DELAY) {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    save({ silent: true })
+  }, delay)
+}
+
 function onEditorChange({ markdown, blocks: next }) {
   content.value = markdown
   blocks.value = next
-  dirty.value = markdown !== lastSaved.value || title.value.trim() !== (doc.value?.title === '未命名文档' ? '' : doc.value?.title || '')
+  dirty.value = isDirtyNow(markdown)
   syncHeadings()
-  clearTimeout(saveTimer)
-  if (dirty.value) saveTimer = setTimeout(() => save({ silent: true }), 1500)
+  if (dirty.value) {
+    if (saving.value) pendingSave = true
+    scheduleSave()
+  } else {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
 }
 
 function onTitleInput() {
@@ -275,38 +299,65 @@ function onTitleInput() {
   dirty.value = true
   emit('meta', { title: title.value || '无标题页面', baseId: doc.value?.base_id })
   clearTimeout(titleTimer)
-  titleTimer = setTimeout(() => save({ silent: true }), 1200)
+  if (saving.value) pendingSave = true
+  titleTimer = setTimeout(() => {
+    titleTimer = null
+    save({ silent: true })
+  }, TITLE_AUTOSAVE_DELAY)
 }
 
 async function save({ silent = false } = {}) {
-  if (!doc.value || saving.value) return
-  clearTimeout(saveTimer)
-  clearTimeout(titleTimer)
-  const markdown = editorRef.value?.getMarkdown() ?? content.value
-  saving.value = true
-  try {
-    const res = await api.updateKnowledgeDoc(doc.value.id, { title: title.value.trim(), content: markdown, editor: userName.value })
-    const now = new Date().toISOString()
-    doc.value = { ...doc.value, title: res.title, updated_at: now, last_editor: userName.value }
-    lastSaved.value = markdown
-    dirty.value = false
-    savedAt.value = clock()
-    const item = (tree.value.docs || []).find((entry) => entry.id === doc.value.id)
-    if (item) {
-      item.title = res.title
-      item.updated_at = now
-    }
-    if (!silent) toast('已保存', 'good', 1400)
-  } catch (error) {
-    toast(error.message || '保存失败', 'bad', 4000)
-  } finally {
-    saving.value = false
+  if (!doc.value) return
+  if (saving.value) {
+    pendingSave = true
+    return savingPromise
   }
+  clearTimeout(saveTimer)
+  saveTimer = null
+  clearTimeout(titleTimer)
+  titleTimer = null
+  const markdown = editorRef.value?.getMarkdown() ?? content.value
+  const savedTitle = title.value.trim()
+  saving.value = true
+  let ok = false
+  savingPromise = (async () => {
+    try {
+      const res = await api.updateKnowledgeDoc(doc.value.id, { title: savedTitle, content: markdown, editor: userName.value })
+      const now = new Date().toISOString()
+      doc.value = { ...doc.value, title: res.title, updated_at: now, last_editor: userName.value }
+      lastSaved.value = markdown
+      savedAt.value = clock()
+      const item = (tree.value.docs || []).find((entry) => entry.id === doc.value.id)
+      if (item) {
+        item.title = res.title
+        item.updated_at = now
+      }
+      dirty.value = isDirtyNow()
+      ok = true
+      if (!silent) toast('已保存', 'good', 1400)
+    } catch (error) {
+      dirty.value = true
+      toast(error.message || '保存失败', 'bad', 4000)
+    } finally {
+      saving.value = false
+      if (ok && (dirty.value || pendingSave)) {
+        pendingSave = false
+        scheduleSave(200)
+      } else {
+        pendingSave = false
+      }
+    }
+  })()
+  await savingPromise
+  savingPromise = null
 }
 
 async function setMode(next) {
   if (next === mode.value) return
-  if (next === 'read' && dirty.value) await save({ silent: true })
+  if (next === 'read') {
+    if (saving.value && savingPromise) await savingPromise
+    if (dirty.value) await save({ silent: true })
+  }
   mode.value = next
   rememberMode(doc.value?.id || props.docId, next)
 }
@@ -655,6 +706,10 @@ function onBeforeUnload() {
   if (dirty.value) save({ silent: true })
 }
 
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden' && dirty.value) save({ silent: true })
+}
+
 function onGlobalKey(event) {
   const meta = event.metaKey || event.ctrlKey
   if (meta && event.key.toLowerCase() === 'f' && !event.shiftKey) {
@@ -686,11 +741,15 @@ watch(
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKey)
   window.addEventListener('beforeunload', onBeforeUnload)
+  window.addEventListener('pagehide', onBeforeUnload)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKey)
   window.removeEventListener('beforeunload', onBeforeUnload)
+  window.removeEventListener('pagehide', onBeforeUnload)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   clearTimeout(saveTimer)
   clearTimeout(titleTimer)
   cancelAnimationFrame(scrollFrame)

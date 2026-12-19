@@ -332,7 +332,16 @@ export class MindMapController {
         const dxScreen = event.clientX - drag.startX
         const dyScreen = event.clientY - drag.startY
         if (!drag.moved && Math.hypot(dxScreen, dyScreen) < 3) return
-        drag.moved = true
+        if (!drag.moved) {
+          drag.moved = true
+          this.stage.classList.add('is-node-dragging')
+          try {
+            this.stage.setPointerCapture(event.pointerId)
+            drag.captured = true
+          } catch {
+            /* capture is best effort */
+          }
+        }
         event.preventDefault()
         const scale = drag.scale || this.view.scale || 1
         const nextDx = Math.round(drag.originDx + dxScreen / scale)
@@ -364,10 +373,12 @@ export class MindMapController {
       const drag = this.nodeDrag
       this.nodeDrag = null
       this.stage.classList.remove('is-node-dragging')
-      try {
-        this.stage.releasePointerCapture(drag.pointerId)
-      } catch {
-        /* ignore */
+      if (drag.captured) {
+        try {
+          this.stage.releasePointerCapture(drag.pointerId)
+        } catch {
+          /* ignore */
+        }
       }
       if (!drag.moved) return
       this.selectedId = drag.id
@@ -464,13 +475,8 @@ export class MindMapController {
       originDy: Number(node.dy) || 0,
       scale: this.view.scale || 1,
       before: serializeMindmap(this.mindmap),
-      moved: false
-    }
-    this.stage.classList.add('is-node-dragging')
-    try {
-      this.stage.setPointerCapture(event.pointerId)
-    } catch {
-      /* capture is best effort */
+      moved: false,
+      captured: false
     }
   }
 
