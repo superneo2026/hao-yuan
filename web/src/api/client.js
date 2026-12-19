@@ -489,6 +489,17 @@ export function artifactUrl(id) {
   return `${BASE}/api/artifacts/${id}/file`
 }
 
+export function absoluteUrl(url) {
+  if (!url) return ''
+  if (/^(https?:|data:|blob:)/i.test(url)) return url
+  if (typeof window === 'undefined' || !window.location) return url
+  try {
+    return new URL(url, window.location.href).href
+  } catch {
+    return url
+  }
+}
+
 export function knowledgeHtmlPageUrl(page, kind = 'view') {
   const id = typeof page === 'string' ? page : page?.id || page?.html_page_id || ''
   if (!id) return ''

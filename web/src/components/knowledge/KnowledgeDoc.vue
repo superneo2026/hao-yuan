@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, knowledgeHtmlPageUrl } from '../../api/client'
+import { absoluteUrl, api, knowledgeHtmlPageUrl } from '../../api/client'
 import { state as appState, toast } from '../../stores/app'
 import { useKnowledge } from '../../knowledge/store.js'
 import { TEMPLATES } from '../../knowledge/templates.js'
@@ -97,8 +97,9 @@ const htmlPageUrl = computed(() => {
   if (doc.value.html_page_id) return knowledgeHtmlPageUrl(doc.value.html_page_id, 'view')
   return ''
 })
+const htmlPageAbsoluteUrl = computed(() => absoluteUrl(htmlPageUrl.value))
 function openHtmlPage() {
-  if (htmlPageUrl.value) window.open(htmlPageUrl.value, '_blank', 'noopener,noreferrer')
+  if (htmlPageAbsoluteUrl.value) window.open(htmlPageAbsoluteUrl.value, '_blank', 'noopener,noreferrer')
 }
 const base = computed(() => (doc.value ? baseOf(doc.value.base_id) : null))
 const tree = computed(() => (doc.value ? treeOf(doc.value.base_id) : { folders: [], docs: [] }))
@@ -895,7 +896,7 @@ defineExpose({
               <button type="button" class="kbtn primary" @click="openHtmlPage">
                 <KbIcon name="chevron-right" :size="14" /> 新窗口打开页面
               </button>
-              <button type="button" class="kbtn" @click="copyText(htmlPageUrl).then((ok) => toast(ok ? '页面链接已复制' : '复制失败', 'good', 1600))">
+              <button type="button" class="kbtn" @click="copyText(htmlPageAbsoluteUrl).then((ok) => toast(ok ? '页面链接已复制' : '复制失败', 'good', 1600))">
                 <KbIcon name="link" :size="14" /> 复制页面链接
               </button>
             </div>
