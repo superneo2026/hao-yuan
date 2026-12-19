@@ -262,6 +262,8 @@ def _row_to_message(row: dict[str, Any]) -> dict[str, Any]:
     content = row.get("content") or ""
     if role == "assistant":
         message: dict[str, Any] = {"role": "assistant", "content": content or None}
+        if row.get("reasoning"):
+            message["reasoning_content"] = row["reasoning"]
         if row.get("tool_args"):
             try:
                 calls = json.loads(row["tool_args"])

@@ -198,7 +198,7 @@ const visible = computed(() => {
 
 function iconFor(item) {
   if (item.scope === 'custom') return item.type === 'mcp' ? 'network' : 'link'
-  const map = { gitee: 'git', github: 'git', npm: 'puzzle', feishu: 'document', wecom: 'send' }
+  const map = { gitee: 'git', github: 'git', npm: 'puzzle', feishu: 'document', larksuite: 'document', wecom: 'send' }
   return map[item.name] || 'key'
 }
 
@@ -219,13 +219,31 @@ const oauthUrl = ref('')
 
 function openConnect(item) {
   active.value = item
-  mode.value = item.auth?.default || 'token'
+  const config = item.config || {}
+  mode.value = config._mode || item.auth?.default || 'token'
   oauthUrl.value = ''
   Object.keys(form).forEach((key) => delete form[key])
   for (const field of item.auth?.fields || []) {
-    form[field.key] = field.default ?? ''
+    if (field.secret) {
+      form[field.key] = ''
+    } else if (config[field.key] !== undefined && config[field.key] !== null) {
+      form[field.key] = config[field.key]
+    } else {
+      form[field.key] = field.default ?? ''
+    }
   }
   connectOpen.value = true
+}
+
+function fieldPlaceholder(field) {
+  if (field.secret && active.value?.config?.[field.key]) {
+    return t(
+      'connectors.secretKeepHint',
+      { mask: active.value.config[field.key] },
+      `已保存（${active.value.config[field.key]}），留空保持不变`
+    )
+  }
+  return field.placeholder
 }
 
 async function submitConnect() {
@@ -633,12 +651,12 @@ onMounted(() => {
             v-model="form[field.key]"
             class="field"
             :type="field.secret ? 'password' : field.type === 'number' ? 'number' : 'text'"
-            :placeholder="field.placeholder"
+            :placeholder="fieldPlaceholder(field)"
           />
           <small v-if="field.help">{{ field.help }}</small>
         </label>
         <p v-if="mode === 'oauth'" class="form-hint">
-          {{ t('connectors.oauthHelp', {}, '保存后会自动打开飞书授权页；授权完成后回来点击“测试连接”。') }}
+          {{ t('connectors.oauthHelp', { name: active?.title || '飞书' }, `保存后会自动打开${active?.title || '飞书'}授权页；授权完成后回来点击“测试连接”。`) }}
         </p>
         <div class="form-actions">
           <button class="btn" @click="connectOpen = false">{{ t('connectors.cancel', {}, '取消') }}</button>

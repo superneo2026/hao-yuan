@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any, AsyncGenerator
 
@@ -41,6 +42,89 @@ def _content_text(value: Any) -> str:
                     parts.append(part["content"])
         return "".join(parts)
     return ""
+
+
+_DSML_BAR = "\uff5c\uff5cDSML\uff5c\uff5c"
+_DSML_MARKER = "<" + _DSML_BAR
+_DSML_CALLS_RE = re.compile(
+    r"<\s*" + re.escape(_DSML_BAR) + r"\s*calls\s*>(.*?)</\s*" + re.escape(_DSML_BAR) + r"\s*calls\s*>",
+    re.S,
+)
+_DSML_INVOKE_RE = re.compile(
+    r"<\s*" + re.escape(_DSML_BAR) + r"\s*invoke\b([^>]*?)(?:/>|>(.*?)</\s*" + re.escape(_DSML_BAR) + r"\s*invoke\s*>)",
+    re.S,
+)
+_DSML_PARAM_RE = re.compile(
+    r"<\s*" + re.escape(_DSML_BAR) + r"\s*parameter\b([^>]*)>(.*?)</\s*" + re.escape(_DSML_BAR) + r"\s*parameter\s*>",
+    re.S,
+)
+_DSML_ATTR_RE = re.compile(r"""([A-Za-z_][\w-]*)\s*=\s*["']([^"']*)["']""")
+
+
+def _dsml_attrs(raw: str) -> dict[str, str]:
+    return {match.group(1): match.group(2) for match in _DSML_ATTR_RE.finditer(raw or "")}
+
+
+def _dsml_value(raw: str, string_attr: str) -> Any:
+    value = raw.strip("\r\n")
+    if string_attr == "true":
+        return value.strip()
+    if string_attr == "false":
+        try:
+            return json.loads(value)
+        except (ValueError, TypeError):
+            return value.strip()
+    try:
+        return json.loads(value)
+    except (ValueError, TypeError):
+        return value.strip()
+
+
+def _extract_dsml_calls(text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Convert DeepSeek DSML tool markup embedded in content into OpenAI tool calls.
+
+    Some DeepSeek endpoints stream tool requests as literal
+    ``<｜｜DSML｜｜ calls>`` blocks inside delta.content instead of structured
+    delta.tool_calls. Without this normalization the runtime renders the markup
+    as assistant text and the tool never executes.
+    """
+    if not text or _DSML_MARKER not in text:
+        return text, []
+    calls: list[dict[str, Any]] = []
+    for block in _DSML_CALLS_RE.findall(text):
+        for attrs_raw, inner in _DSML_INVOKE_RE.findall(block):
+            attrs = _dsml_attrs(attrs_raw)
+            name = str(attrs.get("name") or "").strip()
+            if not name:
+                continue
+            args: dict[str, Any] = {}
+            params = _DSML_PARAM_RE.findall(inner or "")
+            if params:
+                for param_attrs_raw, raw_value in params:
+                    param_attrs = _dsml_attrs(param_attrs_raw)
+                    key = str(param_attrs.get("name") or "").strip()
+                    if not key:
+                        continue
+                    args[key] = _dsml_value(raw_value, str(param_attrs.get("string") or "").lower())
+            elif (inner or "").strip():
+                try:
+                    parsed = json.loads(inner.strip())
+                except (ValueError, TypeError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    args = parsed
+            index = len(calls) + 1
+            calls.append(
+                {
+                    "id": f"call_dsml_{index}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+                }
+            )
+    if not calls:
+        return text, []
+    cleaned = _DSML_CALLS_RE.sub("", text).rstrip()
+    return cleaned, calls
 
 
 def _ready_tool_call(buffer: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -204,6 +288,8 @@ class DeepSeekProvider:
         finish_reason = "stop"
         started = time.monotonic()
         first = True
+        stream_pending = ""
+        dsml_started = False
 
         client = self._get_client()
         async with client.stream("POST", url, json=payload, headers=headers) as response:
@@ -249,7 +335,22 @@ class DeepSeekProvider:
                 content = _content_text(delta.get("content"))
                 if content:
                     text_parts.append(content)
-                    yield {"type": "delta", "text": content}
+                    if not dsml_started:
+                        stream_pending += content
+                        marker_at = stream_pending.find(_DSML_MARKER)
+                        if marker_at >= 0:
+                            safe = stream_pending[:marker_at]
+                            if safe:
+                                yield {"type": "delta", "text": safe}
+                            stream_pending = ""
+                            dsml_started = True
+                        else:
+                            keep = len(_DSML_MARKER) - 1
+                            if len(stream_pending) > keep:
+                                safe = stream_pending[:-keep]
+                                stream_pending = stream_pending[-keep:]
+                                if safe:
+                                    yield {"type": "delta", "text": safe}
                 for item in delta.get("tool_calls") or []:
                     index = int(item.get("index", 0))
                     if (
@@ -271,6 +372,11 @@ class DeepSeekProvider:
                     if function.get("arguments"):
                         buf["arguments"] += function["arguments"]
 
+        if stream_pending and not dsml_started:
+            yield {"type": "delta", "text": stream_pending}
+        cleaned_text, dsml_calls = _extract_dsml_calls("".join(text_parts))
+        if dsml_calls:
+            text_parts = [cleaned_text] if cleaned_text else []
         calls = []
         for index in sorted(tool_buffers):
             buf = tool_buffers[index]
@@ -285,6 +391,7 @@ class DeepSeekProvider:
                     "function": {"name": buf["name"], "arguments": json.dumps(args, ensure_ascii=False)},
                 }
             )
+        calls.extend(dsml_calls)
         message: dict[str, Any] = {
             "role": "assistant",
             "content": "".join(text_parts) or None,

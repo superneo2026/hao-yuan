@@ -70,12 +70,19 @@ async def request_json(
     json: Any = None,
     data: Any = None,
     timeout: float = 30.0,
+    raw: bool = False,
+    client: httpx.AsyncClient | None = None,
 ) -> Any:
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        if client is not None:
             response = await client.request(
                 method.upper(), url, headers=headers, params=params, json=json, data=data
             )
+        else:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as owned:
+                response = await owned.request(
+                    method.upper(), url, headers=headers, params=params, json=json, data=data
+                )
     except httpx.HTTPError as exc:
         raise ConnectorError(f"网络请求失败: {redact(exc)}") from exc
     if response.status_code >= 400:
@@ -84,6 +91,7 @@ async def request_json(
     if not response.content:
         return None
     try:
-        return sanitize(response.json())
+        payload = response.json()
+        return payload if raw else sanitize(payload)
     except ValueError:
         return redact(response.text)

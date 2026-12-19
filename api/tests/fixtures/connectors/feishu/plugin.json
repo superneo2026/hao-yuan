@@ -47,6 +47,16 @@
           "required": false,
           "type": "url",
           "placeholder": "http://127.0.0.1:8030/api/connectors/feishu/oauth/callback"
+        },
+        {
+          "key": "scopes",
+          "label": "用户授权权限 Scope",
+          "secret": false,
+          "required": false,
+          "type": "text",
+          "default": "wiki:wiki:readonly docx:document:readonly offline_access",
+          "placeholder": "wiki:wiki:readonly docx:document:readonly offline_access",
+          "help": "空格分隔；需在飞书开放平台为应用开通并发布对应权限。写入时追加 wiki:wiki docx:document drive:drive。"
         }
       ]
     },
@@ -57,6 +67,7 @@
       "doc.update",
       "doc.trash",
       "wiki.list",
+      "wiki.search",
       "wiki.nodes",
       "wiki.node.create",
       "wiki.node.delete"
@@ -68,12 +79,13 @@
       "feishu.doc.update",
       "feishu.doc.trash",
       "feishu.wiki.list",
+      "feishu.wiki.search",
       "feishu.wiki.nodes",
       "feishu.wiki.node.create",
       "feishu.wiki.node.delete"
     ]
   },
-  "contributes": {"tools": 9},
+  "contributes": {"tools": 10},
   "marketplace": {
     "category": "collaboration",
     "tags": ["飞书", "文档", "知识库", "官方连接器"],

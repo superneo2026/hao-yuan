@@ -138,7 +138,9 @@ def _context(name: str):
 
 
 def _filter_values(meta: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
-    allowed = {field["key"] for field in meta["auth"].get("fields") or []}
+    fields = meta["auth"].get("fields") or []
+    allowed = {field["key"] for field in fields}
+    secret_keys = {field["key"] for field in fields if field.get("secret")}
     cleaned: dict[str, Any] = {}
     for key, value in (values or {}).items():
         if key not in allowed:
@@ -146,6 +148,8 @@ def _filter_values(meta: dict[str, Any], values: dict[str, Any]) -> dict[str, An
         if value is None:
             continue
         if isinstance(value, str) and not value.strip():
+            continue
+        if key in secret_keys and isinstance(value, str) and value.startswith("****"):
             continue
         cleaned[key] = value
     return cleaned

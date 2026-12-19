@@ -1468,6 +1468,11 @@ class AgentRuntime:
             for item in (user_meta.get("skill_mentions") or [])
             if isinstance(item, dict) and str(item.get("name") or "").strip()
         ]
+        mention_connectors = [
+            str(item.get("name")).strip()
+            for item in (user_meta.get("connector_mentions") or [])
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        ]
 
         try:
             session_meta = json.loads(session.get("meta") or "{}")
@@ -1578,6 +1583,7 @@ class AgentRuntime:
                 strict,
                 inspect,
                 doc_ids,
+                mention_connectors,
             )
             await self._ensure_task_summary(session_id, run_id, session, state)
         except asyncio.CancelledError:
@@ -1745,20 +1751,48 @@ class AgentRuntime:
             return "low"
         return "low"
 
+    def _connector_tool_names(self, agent) -> list[str]:
+        if getattr(agent, "name", "") == "builder":
+            return []
+        try:
+            plugins = getattr(self.harness, "plugins", None)
+            manifests = getattr(plugins, "manifests", {}) or {}
+            enabled = getattr(plugins, "enabled", {}) or {}
+            loaded = getattr(plugins, "loaded", {}) or {}
+            connector_names = {
+                name
+                for name, manifest in manifests.items()
+                if str((manifest or {}).get("_source") or "") == "connector"
+                and bool(enabled.get(name))
+                and bool(loaded.get(name))
+            }
+        except Exception:
+            return []
+        if not connector_names:
+            return []
+        return [
+            spec.name
+            for spec in self.tools.list_specs()
+            if spec.source in connector_names and self.tools.get(spec.name)
+        ]
+
     def _tools_for(self, agent, kind: str, lite: bool, workspace: bool, text: str = "") -> list[str]:
-        if not agent.tools:
+        connector_tools = self._connector_tool_names(agent)
+        if not agent.tools and not connector_tools:
             return []
         if not workspace and getattr(agent, "kind", "") not in ("plan", "robot"):
             chat_safe = {"system_info", "calculator", "now", "echo", "web_fetch"}
-            return [name for name in agent.tools if name in chat_safe and self.tools.get(name)]
+            names = [name for name in agent.tools if name in chat_safe and self.tools.get(name)]
+            return list(dict.fromkeys([*names, *connector_tools]))
         names = [name for name in agent.tools if self.tools.get(name)]
+        names = list(dict.fromkeys([*names, *connector_tools]))
         if not names:
             return []
         # Plan agents already expose a tiny purpose-built toolset; the general
         # assistant only has chat-safe tools. Trimming either with LITE_TOOL_SET
         # would strip their entire toolset, so keep them intact.
         if lite and TOOL_SCHEMA_TRIM and getattr(agent, "kind", "") not in ("plan", "general"):
-            allowed = set(LITE_TOOL_SET) | {"plan_task", "update_plan"}
+            allowed = set(LITE_TOOL_SET) | {"plan_task", "update_plan"} | set(connector_tools)
             # Web/reference tool schemas are large and irrelevant to ordinary repo
             # work. Only advertise them when the request is actually about a web
             # deliverable or a reference file; otherwise they are pure token cost.
@@ -1800,9 +1834,13 @@ class AgentRuntime:
         strict: bool = False,
         inspect: bool = False,
         doc_ids: list[str] | None = None,
+        mention_connectors: list[str] | None = None,
     ) -> dict[str, Any]:
         session_id = session["id"]
         workspace = session.get("workspace") or ""
+        mention_connectors = [
+            str(name).strip() for name in (mention_connectors or []) if str(name).strip()
+        ]
         try:
             drive_meta = json.loads(session.get("meta") or "{}")
         except (ValueError, TypeError):
@@ -1928,6 +1966,45 @@ class AgentRuntime:
                     messages.insert(1, {"role": "system", "content": knowledge.format_explicit_docs(explicit)})
         except Exception:
             pass
+        if mention_connectors:
+            available = self._connector_tool_names(agent)
+            matched = [
+                name
+                for name in available
+                if any(name.startswith(prefix + ".") for prefix in mention_connectors)
+            ]
+            if matched:
+                workflow = ""
+                if "feishu" in mention_connectors:
+                    workflow = (
+                        "\n# Feishu natural-language workflow\n"
+                        "- Users will NOT know tool names, space_id, node_token or document_id. Never ask them for those.\n"
+                        "- IMPORTANT: when the user asks to find/search/read a Feishu document or knowledge-base topic by "
+                        "natural language, your FIRST tool call MUST be feishu.wiki.search with concise keywords extracted "
+                        "from the sentence (e.g. '帮我找年终总结文档' -> query='年终总结'). Do NOT start by enumerating spaces with "
+                        "feishu.wiki.list or nodes with feishu.wiki.nodes while a keyword is present; only fall back to "
+                        "feishu.wiki.list + feishu.wiki.nodes when search returns no matches or the user asks for a whole-library overview.\n"
+                        "- For a matched docx node, call feishu.doc.read with its obj_token, then summarize in the user's language.\n"
+                        "- To browse without a keyword (e.g. 'what is in my wiki'), call feishu.wiki.list, then feishu.wiki.nodes "
+                        "(traverse has_child nodes), then feishu.doc.read on the relevant docx nodes.\n"
+                        "- Do not answer that you cannot see Feishu data before actually calling these tools."
+                    )
+                messages.insert(
+                    1,
+                    {
+                        "role": "system",
+                        "content": (
+                            "# Verified connector tools\n"
+                            "The user explicitly referenced connector(s): "
+                            + ", ".join(mention_connectors)
+                            + ". These tools are enabled and connected: "
+                            + ", ".join(matched)
+                            + ". Call them to fetch or update external data instead of claiming you cannot access the connector. "
+                            "If a tool returns an authorization error, report the exact error and ask the user to re-authorize the connector."
+                            + workflow
+                        ),
+                    },
+                )
         if self.manager and self.manager.consume_interrupt(session_id):
             messages.append({"role": "user", "content": interrupt_notice()})
             await self.emit(session_id, "instruction.interrupted", {"status": "cancelled"}, run_id)
@@ -2266,6 +2343,8 @@ class AgentRuntime:
 
             if content or stored_calls:
                 assistant_message: dict[str, Any] = {"role": "assistant", "content": content or None}
+                if reasoning:
+                    assistant_message["reasoning_content"] = reasoning
                 if stored_calls:
                     assistant_message["tool_calls"] = stored_calls
                 messages.append(assistant_message)

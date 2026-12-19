@@ -21,6 +21,29 @@ def strict_provider() -> bool:
     return os.getenv("HAOYUAN_STRICT_PROVIDER", "").strip().lower() in {"1", "true", "yes"}
 
 
+_QUOTA_HINTS = (
+    "余额不足",
+    "无可用资源包",
+    "请充值",
+    "insufficient_quota",
+    "insufficient balance",
+    "insufficient_balance",
+    "quota exceeded",
+    "resource package",
+    "billing",
+    "arrears",
+    "\"code\":\"1113\"",
+    "\"code\": \"1113\"",
+    "\"code\":1113",
+    "\"code\": 1113",
+)
+
+
+def is_quota_error(body: str) -> bool:
+    text = (body or "").lower()
+    return any(hint in text for hint in _QUOTA_HINTS)
+
+
 def describe_provider_error(exc: Exception) -> str:
     """Turn raw provider failures into actionable messages for the UI."""
     if isinstance(exc, ProviderHTTPError):
@@ -30,6 +53,8 @@ def describe_provider_error(exc: Exception) -> str:
             return f"API Key 无效或无权限（HTTP {status}）"
         if status == 404:
             return "模型不存在或当前账号未开通（HTTP 404）"
+        if status == 429 and is_quota_error(exc.body or ""):
+            return "模型账户余额不足或无可用资源包，请充值或切换模型渠道（HTTP 429）"
         if status == 429:
             return "请求被限流（HTTP 429），请稍后重试"
         if status == 400:
@@ -175,12 +200,22 @@ class ModelGateway:
                     if isinstance(exc, ProviderHTTPError):
                         status = exc.status
                         if status == 429:
+                            if is_quota_error(exc.body or ""):
+                                # Billing/quota exhaustion is not a transient rate
+                                # limit: park it long enough to skip as fallback and
+                                # surface an actionable message instead of retrying.
+                                self._cool_down(prov, mdl, 600.0)
+                                break
                             delay = 20.0
                             try:
                                 if exc.retry_after:
                                     delay = max(5.0, min(120.0, float(exc.retry_after)))
                             except (TypeError, ValueError):
                                 pass
+                            if attempt + 1 < attempts:
+                                retry_wait = min(delay, max(2.0, PROVIDER_RETRY_BASE_SEC * (2 ** attempt)))
+                                await asyncio.sleep(retry_wait)
+                                continue
                             self._cool_down(prov, mdl, delay)
                             break
                         if 400 <= status < 500:

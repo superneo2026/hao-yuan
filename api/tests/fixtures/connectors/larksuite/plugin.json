@@ -1,0 +1,97 @@
+{
+  "name": "larksuite",
+  "title": "Larksuite",
+  "version": "1.0.0",
+  "kind": "connector",
+  "description": "连接 Larksuite（飞书国际版）文档与知识库：阅读、新建、编辑、删除文档与知识库节点。支持用户 OAuth 与企业自建应用。凭据仅保存在本地。",
+  "author": "HaoYuan",
+  "default_enabled": false,
+  "backend": "plugin.py",
+  "connector": {
+    "category": "collaboration",
+    "scope": "official",
+    "author": "HaoYuan",
+    "homepage": "https://open.larksuite.com",
+    "auth": {
+      "modes": ["oauth", "tenant"],
+      "default": "oauth",
+      "fields": [
+        {
+          "key": "app_id",
+          "label": "App ID",
+          "secret": false,
+          "required": true,
+          "type": "text",
+          "placeholder": "cli_..."
+        },
+        {
+          "key": "app_secret",
+          "label": "App Secret",
+          "secret": true,
+          "required": true,
+          "type": "password",
+          "help": "仅保存在本机 api/data/connectors，不会上传。"
+        },
+        {
+          "key": "domain",
+          "label": "开放平台域名",
+          "secret": false,
+          "required": false,
+          "default": "open.larksuite.com",
+          "placeholder": "open.larksuite.com"
+        },
+        {
+          "key": "redirect_uri",
+          "label": "OAuth 回调地址",
+          "secret": false,
+          "required": false,
+          "type": "url",
+          "placeholder": "http://127.0.0.1:8030/api/connectors/larksuite/oauth/callback"
+        },
+        {
+          "key": "scopes",
+          "label": "用户授权权限 Scope",
+          "secret": false,
+          "required": false,
+          "type": "text",
+          "default": "wiki:wiki:readonly docx:document:readonly offline_access",
+          "placeholder": "wiki:wiki:readonly docx:document:readonly offline_access",
+          "help": "空格分隔；需在 Larksuite 开放平台为应用开通并发布对应权限。写入时追加 wiki:wiki docx:document drive:drive。"
+        }
+      ]
+    },
+    "capabilities": [
+      "doc.read",
+      "doc.create",
+      "doc.append",
+      "doc.update",
+      "doc.trash",
+      "wiki.list",
+      "wiki.search",
+      "wiki.nodes",
+      "wiki.node.create",
+      "wiki.node.delete"
+    ],
+    "tools": [
+      "larksuite.doc.read",
+      "larksuite.doc.create",
+      "larksuite.doc.append",
+      "larksuite.doc.update",
+      "larksuite.doc.trash",
+      "larksuite.wiki.list",
+      "larksuite.wiki.search",
+      "larksuite.wiki.nodes",
+      "larksuite.wiki.node.create",
+      "larksuite.wiki.node.delete"
+    ]
+  },
+  "contributes": {"tools": 10},
+  "marketplace": {
+    "category": "collaboration",
+    "tags": ["Larksuite", "Lark", "飞书国际版", "文档", "知识库", "官方连接器"],
+    "icon": "document",
+    "featured": true
+  },
+  "api_version": 1,
+  "permissions": ["tools"]
+}

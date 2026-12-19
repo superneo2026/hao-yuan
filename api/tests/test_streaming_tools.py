@@ -70,6 +70,96 @@ def test_adapter_emits_ready_tool_call_before_stream_end():
     assert len(message["message"]["tool_calls"]) == 2
 
 
+def test_adapter_parses_dsml_tool_markup_from_content():
+    bar = "\uff5c\uff5cDSML\uff5c\uff5c"
+    markup = (
+        "I'll start by listing your Feishu wiki spaces.\n\n"
+        f"<{bar} calls>\n"
+        f'<{bar} invoke name="feishu.wiki.nodes">\n'
+        f'<{bar} parameter name="space_id" string="true">sp1</{bar} parameter>\n'
+        f'<{bar} parameter name="page_size" string="false">10</{bar} parameter>\n'
+        f"</{bar} invoke>\n"
+        f'<{bar} invoke name="feishu.wiki.list">\n\n</{bar} invoke>\n'
+        f"</{bar} calls>"
+    )
+    chunks = [markup[:18], markup[18:60], markup[60:]]
+    lines = []
+    for part in chunks:
+        lines.append(
+            "data: "
+            + json.dumps({"choices": [{"delta": {"content": part}, "finish_reason": None}]}, ensure_ascii=False)
+        )
+    lines.append('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}')
+    lines.append("data: [DONE]")
+    body = ("\n\n".join(lines) + "\n\n").encode("utf-8")
+
+    class _DsmlHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _DsmlHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    conf = ProviderConfig(
+        name="dsml-test",
+        base_url=f"http://127.0.0.1:{server.server_address[1]}",
+        models=["deepseek-flash"],
+        default_model="deepseek-flash",
+        api_key="sk-test",
+        supports_tools=True,
+    )
+
+    async def run():
+        provider = DeepSeekProvider()
+        events = []
+        try:
+            async for event in provider.stream(
+                [{"role": "user", "content": "list wiki"}], [], conf, "deepseek-flash", ""
+            ):
+                events.append(event)
+        finally:
+            await provider.aclose()
+        return events
+
+    try:
+        events = asyncio.run(run())
+    finally:
+        server.shutdown()
+
+    deltas = "".join(event.get("text", "") for event in events if event.get("type") == "delta")
+    assert "DSML" not in deltas
+    message = next(event for event in events if event.get("type") == "message")
+    assert message["message"]["content"] == "I'll start by listing your Feishu wiki spaces."
+    calls = message["message"]["tool_calls"]
+    assert [call["function"]["name"] for call in calls] == ["feishu.wiki.nodes", "feishu.wiki.list"]
+    assert json.loads(calls[0]["function"]["arguments"]) == {"space_id": "sp1", "page_size": 10}
+    assert json.loads(calls[1]["function"]["arguments"]) == {}
+
+
+def test_context_keeps_reasoning_content_for_assistant_tool_calls():
+    from core.context import _row_to_message
+
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "feishu.wiki.list", "arguments": "{}"}}]
+    message = _row_to_message(
+        {
+            "role": "assistant",
+            "content": "",
+            "reasoning": "I should list Feishu wiki spaces first.",
+            "tool_args": json.dumps(calls),
+        }
+    )
+    assert message["reasoning_content"] == "I should list Feishu wiki spaces first."
+    assert message["tool_calls"] == calls
+
+
 def _wait_status(client, session_id, statuses=("done", "error"), timeout=15.0):
     deadline = time.time() + timeout
     last = None

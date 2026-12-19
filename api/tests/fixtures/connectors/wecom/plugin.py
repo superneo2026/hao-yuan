@@ -42,6 +42,7 @@ async def _access_token(config: dict[str, Any]) -> str:
         "GET",
         f"{_base(config)}/cgi-bin/gettoken",
         params={"corpid": corpid, "corpsecret": corpsecret},
+        raw=True,
     )
     token = str((data or {}).get("access_token") or "")
     if not token:
