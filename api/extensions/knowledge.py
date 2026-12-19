@@ -14,7 +14,10 @@ from __future__ import annotations
 import html
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 import uuid
 from datetime import datetime, timezone
@@ -24,10 +27,10 @@ from urllib.parse import quote
 
 import jieba
 from fastapi import APIRouter, File, Form, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from configs.configs import prefix
+from configs.configs import HTML_PAGES_DIR, prefix
 from configs.models import PROVIDERS, resolve
 from core.harness import get_harness
 from extensions.common import fail, ok
@@ -83,6 +86,23 @@ CREATE TABLE IF NOT EXISTS kb_docs (
     views INTEGER DEFAULT 0,
     viewed_at TEXT DEFAULT '',
     sort INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    doc_type TEXT DEFAULT '',
+    html_page_id TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS kb_html_pages (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    base_id TEXT DEFAULT '',
+    folder_id TEXT DEFAULT '',
+    parent_doc_id TEXT DEFAULT '',
+    doc_id TEXT DEFAULT '',
+    filename TEXT DEFAULT '',
+    size INTEGER DEFAULT 0,
+    source TEXT DEFAULT 'ai',
+    session_id TEXT DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -427,6 +447,10 @@ async def _ensure(storage) -> None:
     key = str(getattr(storage, "db_path", "")) or "default"
     if key in _READY:
         return
+    try:
+        HTML_PAGES_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     async with storage.connect() as db:
         await db.executescript(SCHEMA)
         await _add_columns(
@@ -458,6 +482,8 @@ async def _ensure(storage) -> None:
                 "settings": "TEXT DEFAULT ''",
                 "owner": "TEXT DEFAULT ''",
                 "last_editor": "TEXT DEFAULT ''",
+                "doc_type": "TEXT DEFAULT ''",
+                "html_page_id": "TEXT DEFAULT ''",
             },
         )
         await _add_columns(
@@ -1584,7 +1610,7 @@ async def list_docs(
             total = int((await cursor.fetchone())[0])
         async with db.execute(
             "SELECT id, base_id, folder_id, title, summary, tags, pinned, starred, views, sort,"
-            " length(content) AS size, created_at, updated_at, viewed_at"
+            " length(content) AS size, created_at, updated_at, viewed_at, doc_type, html_page_id"
             f" FROM kb_docs{where} ORDER BY pinned DESC, sort ASC, updated_at DESC LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ) as cursor:
@@ -1611,7 +1637,7 @@ async def base_tree(base_id: str):
             folders = [dict(row) for row in await cursor.fetchall()]
         async with db.execute(
             "SELECT id, base_id, folder_id, parent_doc_id, title, pinned, starred, views, sort, updated_at,"
-            " is_template, last_editor"
+            " is_template, last_editor, doc_type, html_page_id"
             f" FROM kb_docs WHERE base_id=? AND {_live()} ORDER BY sort ASC, updated_at DESC",
             (base_id,),
         ) as cursor:
@@ -1631,7 +1657,7 @@ async def standalone_tree():
     async with harness.storage.connect() as db:
         async with db.execute(
             "SELECT id, base_id, folder_id, parent_doc_id, title, pinned, starred, views, sort, updated_at,"
-            " is_template, last_editor"
+            " is_template, last_editor, doc_type, html_page_id"
             f" FROM kb_docs WHERE (base_id IS NULL OR base_id='') AND {_live()}"
             " ORDER BY sort ASC, updated_at DESC"
         ) as cursor:
@@ -1680,7 +1706,8 @@ async def list_all_docs(
             total = int((await cursor.fetchone())[0])
         async with db.execute(
             "SELECT d.id, d.base_id, d.folder_id, d.title, d.summary, d.tags, d.pinned, d.starred,"
-            " d.views, length(d.content) AS size, d.created_at, d.updated_at, b.name AS base_name"
+            " d.views, length(d.content) AS size, d.created_at, d.updated_at, d.doc_type, d.html_page_id,"
+            " b.name AS base_name"
             f" FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id{where}"
             " ORDER BY d.pinned DESC, d.updated_at DESC LIMIT ? OFFSET ?",
             [*params, limit, offset],
@@ -1709,7 +1736,7 @@ async def list_doc_briefs(q: str = "", limit: int = 500):
     limit = max(1, min(int(limit or 500), 2000))
     async with harness.storage.connect() as db:
         async with db.execute(
-            "SELECT d.id, d.title, d.base_id, b.name AS base_name"
+            "SELECT d.id, d.title, d.base_id, d.doc_type, d.html_page_id, b.name AS base_name"
             " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
             f"{where} ORDER BY d.pinned DESC, d.updated_at DESC LIMIT ?",
             [*params, limit],
@@ -1730,7 +1757,7 @@ async def get_doc(doc_id: str):
         async with db.execute(
             "SELECT d.id, d.base_id, d.folder_id, d.parent_doc_id, d.title, d.content, d.summary, d.tags, d.pinned,"
             " d.starred, d.views, d.viewed_at, d.created_at, d.updated_at, d.updated_at AS updated,"
-            " d.is_template, d.settings, d.owner, d.last_editor,"
+            " d.is_template, d.settings, d.owner, d.last_editor, d.doc_type, d.html_page_id,"
             " b.name AS base_name, b.color AS base_color, f.name AS folder_name, p.title AS parent_doc_title"
             " FROM kb_docs d LEFT JOIN kb_bases b ON b.id=d.base_id"
             " LEFT JOIN kb_folders f ON f.id=d.folder_id"
@@ -1746,6 +1773,15 @@ async def get_doc(doc_id: str):
             "SELECT count(*) AS n FROM kb_doc_versions WHERE doc_id=?", (doc_id,)
         ) as cursor:
             version_count = int((await cursor.fetchone())[0])
+        html_row = None
+        if row and (row["doc_type"] or "") == "html_page" and row["html_page_id"]:
+            async with db.execute(
+                "SELECT id, title, description, base_id, folder_id, parent_doc_id, doc_id, size, source, created_at, updated_at"
+                " FROM kb_html_pages WHERE id=?",
+                (row["html_page_id"],),
+            ) as cursor:
+                found = await cursor.fetchone()
+                html_row = dict(found) if found else None
     if not row:
         return fail("文档不存在", 404)
     doc = dict(row)
@@ -1761,6 +1797,13 @@ async def get_doc(doc_id: str):
     doc["last_editor"] = doc.get("last_editor") or ""
     doc["open_comments"] = open_comments
     doc["version_count"] = version_count
+    doc["doc_type"] = doc.get("doc_type") or ""
+    doc["html_page_id"] = doc.get("html_page_id") or ""
+    if html_row:
+        html_row["view_url"] = f"/api/knowledge/html-pages/{html_row['id']}/view"
+        html_row["content_url"] = f"/api/knowledge/html-pages/{html_row['id']}/raw"
+        html_row["source_url"] = f"/api/knowledge/html-pages/{html_row['id']}/source"
+    doc["html_page"] = html_row
     return ok(doc)
 
 
@@ -1999,6 +2042,8 @@ async def _create_doc(
     parent_doc_id: str = "",
     owner: str = "",
     is_template: bool = False,
+    doc_type: str = "",
+    html_page_id: str = "",
 ):
     content = (content or "")[:MAX_DOC_CHARS]
     base_id = (base_id or "").strip()
@@ -2043,8 +2088,8 @@ async def _create_doc(
             next_sort = int((await cursor.fetchone())[0] or 0)
         await db.execute(
             "INSERT INTO kb_docs(id, base_id, folder_id, parent_doc_id, title, content, summary, tags, pinned, starred, views,"
-            " sort, created_at, updated_at, owner, last_editor, is_template)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?)",
+            " sort, created_at, updated_at, owner, last_editor, is_template, doc_type, html_page_id)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)",
             (
                 doc_id,
                 base_id,
@@ -2062,12 +2107,14 @@ async def _create_doc(
                 clean_owner,
                 clean_owner,
                 1 if is_template else 0,
+                doc_type or "",
+                html_page_id or "",
             ),
         )
         if base_id:
             await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, base_id))
         await db.commit()
-    return {"id": doc_id, "base_id": base_id, "title": clean_title, "size": len(content), "parent_doc_id": parent_doc_id}, None
+    return {"id": doc_id, "base_id": base_id, "title": clean_title, "size": len(content), "parent_doc_id": parent_doc_id, "doc_type": doc_type or "", "html_page_id": html_page_id or ""}, None
 
 
 @router.post("/knowledge/bases/{base_id}/docs/text")
@@ -2296,8 +2343,8 @@ async def duplicate_doc(doc_id: str):
             next_sort = int((await cursor.fetchone())[0] or 0)
         await db.execute(
             "INSERT INTO kb_docs(id, base_id, folder_id, parent_doc_id, title, content, summary, tags, pinned, starred, views,"
-            " sort, created_at, updated_at, owner, last_editor)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)",
+            " sort, created_at, updated_at, owner, last_editor, doc_type, html_page_id)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)",
             (
                 new_id,
                 doc["base_id"],
@@ -2314,6 +2361,8 @@ async def duplicate_doc(doc_id: str):
                 now,
                 doc.get("owner") or "",
                 doc.get("last_editor") or "",
+                doc.get("doc_type") or "",
+                doc.get("html_page_id") or "",
             ),
         )
         await db.execute("UPDATE kb_bases SET updated_at=? WHERE id=?", (now, doc["base_id"]))
@@ -2799,3 +2848,555 @@ async def knowledge_ai_stream(body: AiBody):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ---------------------------------------------------------------------------
+# AI 输出的 HTML 页面：独立文件目录 + 知识库链接记录
+# ---------------------------------------------------------------------------
+
+DEFAULT_BASE_ID = "kb_default"
+DEFAULT_BASE_NAME = "默认知识库"
+_HTML_FENCE_RE = re.compile(r"```(?:html|htm)?[ \t]*\r?\n(.*?)```", re.S | re.I)
+_HTML_DOC_RE = re.compile(r"(?is)(<!DOCTYPE\s+html.*?</html>|<html[\s>].*?</html>)")
+_HTML_TITLE_RE = re.compile(r"(?is)<title[^>]*>(.*?)</title>")
+_HTML_H1_RE = re.compile(r"(?is)<h1[^>]*>(.*?)</h1>")
+_HTML_TAG_RE = re.compile(r"(?s)<[^>]+>")
+
+
+def _html_pages_dir() -> Path:
+    path = HTML_PAGES_DIR
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _html_page_path(page_id: str) -> Path:
+    return _html_pages_dir() / f"{page_id}.html"
+
+
+def _html_plain(text: str, size: int = 200) -> str:
+    value = _HTML_TAG_RE.sub(" ", text or "")
+    value = html.unescape(value)
+    value = _WS_RE.sub(" ", value).strip()
+    return value[:size]
+
+
+def extract_html(text: str) -> str:
+    """从 AI 回复中提取完整的 HTML 页面代码（优先 ```html 代码块）。"""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    blocks = [m.group(1).strip() for m in _HTML_FENCE_RE.finditer(raw) if m.group(1).strip()]
+    for block in blocks:
+        if re.search(r"(?i)<!doctype\s+html|<html[\s>]|<body[\s>]", block):
+            return block
+    for block in blocks:
+        if re.search(r"(?i)<(div|section|main|style|script|table|h1|p)[\s>]", block):
+            return block
+    match = _HTML_DOC_RE.search(raw)
+    if match:
+        return match.group(1).strip()
+    if re.search(r"(?i)<(?:!doctype\s+html|html|body|main|section|div|style)\b", raw):
+        return raw
+    return ""
+
+
+def strip_html_code_blocks(text: str) -> str:
+    """去掉回复中的 ```html 代码块，聊天里只保留简短说明，页面由结果卡片展示。"""
+    value = _HTML_FENCE_RE.sub("", text or "")
+    match = _HTML_DOC_RE.search(value)
+    if match:
+        value = value[: match.start()] + value[match.end() :]
+    value = re.sub(r"\n{3,}", "\n\n", value).strip()
+    return value
+
+
+def _derive_html_title(html_text: str, fallback: str = "") -> str:
+    for pattern in (_HTML_TITLE_RE, _HTML_H1_RE):
+        match = pattern.search(html_text or "")
+        if match:
+            title = _html_plain(match.group(1), 120)
+            if title:
+                return title
+    value = _WS_RE.sub(" ", (fallback or "")).strip()
+    return value[:80]
+
+
+def _fallback_html(content: str) -> str:
+    body = html.escape((content or "").strip()[:180_000])
+    return (
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "<title>AI 输出</title>\n"
+        "<style>body{margin:0;padding:32px;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;"
+        "line-height:1.7;color:#1f2328;background:#f6f8fa}pre{white-space:pre-wrap;word-break:break-word;"
+        "max-width:920px;margin:0 auto;padding:24px;background:#fff;border:1px solid #d0d7de;border-radius:12px}</style>\n"
+        "</head>\n<body>\n<h1>AI 输出</h1>\n<pre>" + body + "</pre>\n</body>\n</html>\n"
+    )
+
+
+async def ensure_default_base(storage) -> str:
+    """未指定知识库时沿用知识库页面的「默认知识库」独立文档区（base_id=''）。
+
+    这样 AI 输出会直接出现在知识库侧栏顶部「默认知识库」下，不会额外创建一个
+    同名的知识库基底造成混淆。
+    """
+    await _ensure(storage)
+    return ""
+
+
+async def create_html_page(
+    title: str,
+    html_content: str,
+    description: str = "",
+    base_id: str = "",
+    folder_id: str = "",
+    parent_doc_id: str = "",
+    source: str = "ai",
+    session_id: str = "",
+) -> tuple[dict[str, Any] | None, str | None]:
+    harness = await get_harness()
+    storage = harness.storage
+    await _ensure(storage)
+    base_id = (base_id or "").strip()
+    if not base_id:
+        base_id = await ensure_default_base(storage)
+    elif not await _get_base(storage, base_id):
+        return None, "知识库不存在"
+    page_id = "hp_" + uuid.uuid4().hex[:12]
+    now = _now()
+    clean_title = (title or "").strip()[:200] or "HTML 页面"
+    clean_desc = (description or "").strip()[:400] or _html_plain(html_content, 160)
+    doc, error = await _create_doc(
+        base_id,
+        clean_title,
+        f"hy-html://{page_id}",
+        "",
+        False,
+        False,
+        folder_id,
+        parent_doc_id,
+        "AI",
+        False,
+        "html_page",
+        page_id,
+    )
+    if not doc:
+        return None, error or "创建 HTML 页面记录失败"
+    path = _html_page_path(page_id)
+    try:
+        path.write_text(html_content, encoding="utf-8")
+    except OSError as exc:
+        async with storage.connect() as db:
+            await db.execute("DELETE FROM kb_docs WHERE id=?", (doc["id"],))
+            await db.commit()
+        return None, f"写入 HTML 文件失败: {exc}"
+    try:
+        async with storage.connect() as db:
+            await db.execute(
+                "INSERT INTO kb_html_pages(id, title, description, base_id, folder_id, parent_doc_id, doc_id,"
+                " filename, size, source, session_id, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    page_id,
+                    clean_title,
+                    clean_desc,
+                    base_id,
+                    doc.get("folder_id") or "",
+                    doc.get("parent_doc_id") or "",
+                    doc["id"],
+                    path.name,
+                    len(html_content.encode("utf-8")),
+                    (source or "ai")[:20],
+                    (session_id or "")[:80],
+                    now,
+                    now,
+                ),
+            )
+            settings = {"kind": "html_page", "html_page_id": page_id}
+            await db.execute(
+                "UPDATE kb_docs SET settings=? WHERE id=?",
+                (_settings_text(settings), doc["id"]),
+            )
+            await db.commit()
+    except Exception as exc:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        async with storage.connect() as db:
+            await db.execute("DELETE FROM kb_docs WHERE id=?", (doc["id"],))
+            await db.commit()
+        return None, f"保存 HTML 页面元数据失败: {exc}"
+    return {
+        "id": page_id,
+        "title": clean_title,
+        "description": clean_desc,
+        "base_id": base_id,
+        "doc_id": doc["id"],
+        "size": len(html_content.encode("utf-8")),
+        "view_url": f"/api/knowledge/html-pages/{page_id}/view",
+        "content_url": f"/api/knowledge/html-pages/{page_id}/raw",
+        "source_url": f"/api/knowledge/html-pages/{page_id}/source",
+        "created_at": now,
+        "updated_at": now,
+    }, None
+
+
+def _html_page_out(row: dict[str, Any], base_name: str = "") -> dict[str, Any]:
+    page_id = row["id"]
+    return {
+        "id": page_id,
+        "title": row.get("title") or "HTML 页面",
+        "description": row.get("description") or "",
+        "base_id": row.get("base_id") or "",
+        "base_name": base_name or row.get("base_name") or "",
+        "folder_id": row.get("folder_id") or "",
+        "parent_doc_id": row.get("parent_doc_id") or "",
+        "doc_id": row.get("doc_id") or "",
+        "size": int(row.get("size") or 0),
+        "source": row.get("source") or "ai",
+        "session_id": row.get("session_id") or "",
+        "exists": _html_page_path(page_id).is_file(),
+        "created_at": row.get("created_at") or "",
+        "updated_at": row.get("updated_at") or "",
+        "view_url": f"/api/knowledge/html-pages/{page_id}/view",
+        "content_url": f"/api/knowledge/html-pages/{page_id}/raw",
+        "source_url": f"/api/knowledge/html-pages/{page_id}/source",
+    }
+
+
+async def apply_ai_output(
+    storage,
+    output_spec: dict[str, Any] | None,
+    content: str,
+    session_id: str = "",
+    user_text: str = "",
+    session_title: str = "",
+) -> dict[str, Any] | None:
+    """在 AI 回复完成后按用户选择的 # 输出方式写入知识库或保存为 HTML 页面。"""
+    spec = output_spec if isinstance(output_spec, dict) else {}
+    mode = str(spec.get("mode") or "").strip().lower()
+    if mode not in {"kb", "html"}:
+        return None
+    text = (content or "").strip()
+    if not text:
+        return None
+    base_id = str(spec.get("base_id") or "").strip()
+    folder_id = str(spec.get("folder_id") or "").strip()
+    parent_doc_id = str(spec.get("parent_doc_id") or "").strip()
+    if mode == "kb":
+        if not base_id:
+            base_id = await ensure_default_base(storage)
+        title = str(spec.get("title") or "").strip()
+        if not title:
+            heading = ""
+            for line in text.splitlines():
+                clean = line.strip()
+                if re.match(r"^#{1,6}\s+\S", clean):
+                    heading = _plain(re.sub(r"^#{1,6}\s+", "", clean))
+                    break
+                if clean and not heading and not clean.startswith(("```", "|", "---", "> ", "- ", "* ")):
+                    heading = _plain(clean)
+            first_line = next((_plain(line) for line in text.splitlines() if line.strip()), "")
+            generic = {"", "new task", "new coding task", "new conversation", "untitled", "新建任务", "新对话", "新会话", "未命名"}
+            clean_session = (session_title or "").strip()
+            if clean_session.lower() in generic:
+                clean_session = ""
+            title = (heading or first_line or _plain(user_text) or clean_session or "AI 回复")[:80]
+        doc, error = await _create_doc(
+            base_id,
+            title,
+            text,
+            spec.get("tags") or "",
+            False,
+            False,
+            folder_id,
+            parent_doc_id,
+            "AI",
+            False,
+        )
+        if not doc:
+            return {"mode": "kb", "ok": False, "error": error or "写入知识库失败"}
+        return {
+            "mode": "kb",
+            "ok": True,
+            "base_id": doc.get("base_id") or base_id,
+            "doc_id": doc.get("id") or "",
+            "title": doc.get("title") or title,
+        }
+    html_text = extract_html(text)
+    if not html_text:
+        html_text = _fallback_html(text)
+    fallback_title = user_text or session_title or ""
+    title = str(spec.get("title") or "").strip() or _derive_html_title(html_text, fallback_title)
+    page, error = await create_html_page(
+        title,
+        html_text,
+        description=str(spec.get("description") or "").strip() or _html_plain(html_text, 160),
+        base_id=base_id,
+        folder_id=folder_id,
+        parent_doc_id=parent_doc_id,
+        source="ai",
+        session_id=session_id,
+    )
+    if not page:
+        return {"mode": "html", "ok": False, "error": error or "保存 HTML 页面失败"}
+    return {
+        "mode": "html",
+        "ok": True,
+        "html_page_id": page["id"],
+        "doc_id": page["doc_id"],
+        "base_id": page["base_id"],
+        "title": page["title"],
+        "view_url": page["view_url"],
+    }
+
+
+def _open_local_path(target: Path, select: bool = False) -> tuple[bool, str]:
+    """在系统文件管理器中打开目录，或定位到具体 HTML 文件。"""
+    target = Path(target)
+    if select and not target.exists():
+        select = False
+    try:
+        if os.name == "nt":
+            if select:
+                subprocess.Popen(f'explorer /select,"{target}"')
+            else:
+                folder = target if target.is_dir() else target.parent
+                os.startfile(str(folder))
+        elif sys.platform == "darwin":
+            args = ["open", "-R", str(target)] if select else ["open", str(target if target.is_dir() else target.parent)]
+            subprocess.Popen(args)
+        else:
+            folder = target if target.is_dir() else target.parent
+            subprocess.Popen(["xdg-open", str(folder)])
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+class HtmlPageCreateBody(BaseModel):
+    title: str = ""
+    html: str = ""
+    description: str = ""
+    base_id: str = ""
+    folder_id: str = ""
+    parent_doc_id: str = ""
+
+
+@router.get("/knowledge/html-pages")
+async def list_html_pages(
+    page: int = 1,
+    page_size: int = 12,
+    q: str = "",
+    base_id: str = "",
+):
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 12), 100))
+    clauses: list[str] = ["1=1"]
+    params: list[Any] = []
+    query = (q or "").strip()
+    if query:
+        like = f"%{query}%"
+        clauses.append("(p.title LIKE ? OR p.description LIKE ?)")
+        params.extend([like, like])
+    if (base_id or "").strip():
+        clauses.append("p.base_id=?")
+        params.append(base_id.strip())
+    where = " WHERE " + " AND ".join(clauses)
+    async with harness.storage.connect() as db:
+        async with db.execute(f"SELECT count(*) AS n FROM kb_html_pages p{where}", params) as cursor:
+            total = int((await cursor.fetchone())[0])
+        pages = max(1, (total + page_size - 1) // page_size)
+        if page > pages:
+            page = pages
+        offset = (page - 1) * page_size
+        async with db.execute(
+            "SELECT p.*, b.name AS base_name FROM kb_html_pages p"
+            " LEFT JOIN kb_bases b ON b.id=p.base_id"
+            f"{where} ORDER BY p.created_at DESC LIMIT ? OFFSET ?",
+            [*params, page_size, offset],
+        ) as cursor:
+            rows = [dict(row) for row in await cursor.fetchall()]
+    items = [_html_page_out(row, row.get("base_name") or "") for row in rows]
+    return ok(
+        {
+            "items": items,
+            "pages": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": pages,
+        }
+    )
+
+
+@router.post("/knowledge/html-pages/open-directory")
+async def open_html_pages_directory():
+    folder = _html_pages_dir()
+    ok_open, error = _open_local_path(folder)
+    if not ok_open:
+        return fail(f"无法打开源文件目录: {error}", 500)
+    return ok({"path": str(folder)}, "已打开 HTML 源文件目录")
+
+
+@router.post("/knowledge/html-pages/{page_id}/open-location")
+async def open_html_page_location(page_id: str):
+    row = await _html_page_row(page_id)
+    if not row:
+        return fail("HTML 页面不存在", 404)
+    path = _html_page_path(page_id)
+    if not path.is_file():
+        return fail("HTML 源文件不存在", 404)
+    ok_open, error = _open_local_path(path, select=True)
+    if not ok_open:
+        return fail(f"无法打开源文件位置: {error}", 500)
+    return ok({"path": str(path)}, "已打开 HTML 源文件位置")
+
+
+@router.post("/knowledge/html-pages")
+async def create_html_page_endpoint(body: HtmlPageCreateBody):
+    title = (body.title or "").strip() or _derive_html_title(body.html, "")
+    page, error = await create_html_page(
+        title,
+        body.html or "",
+        description=body.description,
+        base_id=body.base_id,
+        folder_id=body.folder_id,
+        parent_doc_id=body.parent_doc_id,
+        source="manual",
+    )
+    if not page:
+        return fail(error or "保存 HTML 页面失败", 400)
+    return ok(page, "HTML 页面已保存")
+
+
+async def _html_page_row(page_id: str) -> dict[str, Any] | None:
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    async with harness.storage.connect() as db:
+        async with db.execute(
+            "SELECT p.*, b.name AS base_name FROM kb_html_pages p"
+            " LEFT JOIN kb_bases b ON b.id=p.base_id WHERE p.id=?",
+            (page_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+    return dict(row) if row else None
+
+
+@router.get("/knowledge/html-pages/{page_id}")
+async def get_html_page(page_id: str):
+    row = await _html_page_row(page_id)
+    if not row:
+        return fail("HTML 页面不存在", 404)
+    return ok(_html_page_out(row, row.get("base_name") or ""))
+
+
+@router.get("/knowledge/html-pages/{page_id}/raw")
+@router.get("/knowledge/html-pages/{page_id}/view")
+async def view_html_page(page_id: str):
+    row = await _html_page_row(page_id)
+    if not row:
+        return Response("HTML 页面不存在", status_code=404, media_type="text/plain; charset=utf-8")
+    path = _html_page_path(page_id)
+    if not path.is_file():
+        return Response("HTML 文件不存在", status_code=404, media_type="text/plain; charset=utf-8")
+    code = path.read_text(encoding="utf-8", errors="replace")
+    return Response(
+        content=code,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@router.get("/knowledge/html-pages/{page_id}/source")
+async def source_html_page(page_id: str):
+    row = await _html_page_row(page_id)
+    if not row:
+        return Response("HTML 页面不存在", status_code=404, media_type="text/plain; charset=utf-8")
+    path = _html_page_path(page_id)
+    if not path.is_file():
+        return Response("HTML 文件不存在", status_code=404, media_type="text/plain; charset=utf-8")
+    code = path.read_text(encoding="utf-8", errors="replace")
+    return Response(content=code, media_type="text/plain; charset=utf-8")
+
+
+@router.delete("/knowledge/html-pages/{page_id}")
+async def delete_html_page(page_id: str):
+    row = await _html_page_row(page_id)
+    if not row:
+        return fail("HTML 页面不存在", 404)
+    harness = await get_harness()
+    async with harness.storage.connect() as db:
+        if row.get("doc_id"):
+            await db.execute("DELETE FROM kb_docs WHERE id=?", (row["doc_id"],))
+        await db.execute("DELETE FROM kb_html_pages WHERE id=?", (page_id,))
+        await db.commit()
+    try:
+        _html_page_path(page_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+    return ok({"id": page_id}, "HTML 页面已删除")
+
+
+async def load_html_pages_for_context(page_ids: list[str] | None, budget: int = 16_000) -> list[dict[str, Any]]:
+    ids = [str(item).strip() for item in (page_ids or []) if str(item).strip()]
+    if not ids:
+        return []
+    harness = await get_harness()
+    await _ensure(harness.storage)
+    placeholders = ",".join("?" for _ in ids)
+    async with harness.storage.connect() as db:
+        async with db.execute(
+            "SELECT p.*, b.name AS base_name FROM kb_html_pages p"
+            " LEFT JOIN kb_bases b ON b.id=p.base_id"
+            f" WHERE p.id IN ({placeholders})",
+            ids,
+        ) as cursor:
+            rows = [dict(row) for row in await cursor.fetchall()]
+    by_id = {row["id"]: row for row in rows}
+    ordered = [by_id[item] for item in ids if item in by_id]
+    if not ordered:
+        return []
+    share = min(8_000, max(1_500, int((budget or 16_000) / len(ordered))))
+    out: list[dict[str, Any]] = []
+    for row in ordered:
+        code = ""
+        path = _html_page_path(row["id"])
+        try:
+            if path.is_file():
+                code = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            code = ""
+        truncated = len(code) > share
+        if truncated:
+            code = code[:share].rstrip() + "\n<!-- 页面代码过长，已截断 -->"
+        out.append(
+            {
+                "id": row["id"],
+                "title": row.get("title") or "HTML 页面",
+                "base_name": row.get("base_name") or "",
+                "description": row.get("description") or "",
+                "html": code,
+                "truncated": truncated,
+            }
+        )
+    return out
+
+
+def format_html_pages_context(pages: list[dict[str, Any]]) -> str:
+    if not pages:
+        return ""
+    lines = [
+        "# 用户显式 @ 引用的 HTML 页面",
+        "以下是用户引用的独立 HTML 页面（源数据为 HTML 代码），需要参考或修改它们时请直接使用其结构与内容。",
+    ]
+    for index, page in enumerate(pages, 1):
+        meta = " / ".join(part for part in [page.get("base_name") or "", page.get("description") or ""] if part)
+        head = f"[{index}] 《{page.get('title') or 'HTML 页面'}》"
+        if meta:
+            head += f"（{meta}）"
+        lines.append(head + "\n```html\n" + (page.get("html") or "") + "\n```")
+    return "\n\n".join(lines)

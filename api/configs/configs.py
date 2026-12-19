@@ -61,6 +61,8 @@ WORKSPACE_DIR = Path(os.getenv("HAOYUAN_WORKSPACE_DIR", DATA_DIR / "workspaces")
 ARTIFACTS_DIR = Path(os.getenv("HAOYUAN_ARTIFACTS_DIR", DATA_DIR / "artifacts")).expanduser().resolve()
 SNAPSHOTS_DIR = Path(os.getenv("HAOYUAN_SNAPSHOTS_DIR", DATA_DIR / "snapshots")).expanduser().resolve()
 UPLOADS_DIR = Path(os.getenv("HAOYUAN_UPLOADS_DIR", DATA_DIR / "uploads")).expanduser().resolve()
+# AI 输出的 HTML 页面独立存放目录：本地数据目录（已随 api/data/* 排除出 git 仓库）
+HTML_PAGES_DIR = Path(os.getenv("HAOYUAN_HTML_PAGES_DIR", DATA_DIR / "ai-html-pages")).expanduser().resolve()
 SKILLS_DIR = Path(os.getenv("HAOYUAN_SKILLS_DIR", API_DIR / "skills")).expanduser().resolve()
 PLUGINS_DIR = Path(os.getenv("HAOYUAN_PLUGINS_DIR", API_DIR / "plugins")).expanduser().resolve()
 GITIGNORE_PLUGINS_DIR = Path(

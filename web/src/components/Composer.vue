@@ -8,6 +8,7 @@ import DirPicker from './DirPicker.vue'
 import { workspaceRecreatedToast } from '../utils/workspace'
 import Icon from './Icon.vue'
 import MentionPicker from './MentionPicker.vue'
+import OutputPicker from './OutputPicker.vue'
 
 const text = ref('')
 const textarea = ref(null)
@@ -35,6 +36,7 @@ const {
   roleMentions,
   teamMentions,
   docMentions,
+  htmlMentions,
   skillMentions,
   connectorMentions,
   pickerOpen,
@@ -50,6 +52,9 @@ const {
   payload: mentionPayload
 } = useMentions()
 const pickerBottom = ref(128)
+const outputPickerOpen = ref(false)
+const outputBottom = ref(128)
+const outputTarget = ref(null)
 let historyIndex = -1
 let historyDraft = ''
 
@@ -291,7 +296,31 @@ function pickerBottomFor() {
 
 function openPicker() {
   pickerBottom.value = pickerBottomFor()
+  outputPickerOpen.value = false
   openMention()
+}
+
+function openOutputPicker() {
+  outputBottom.value = pickerBottomFor()
+  closeMention()
+  outputPickerOpen.value = true
+}
+
+function confirmOutput(value) {
+  outputTarget.value = value && value.mode ? value : null
+  outputPickerOpen.value = false
+  nextTick(() => textarea.value?.focus())
+}
+
+function removeOutput() {
+  outputTarget.value = null
+}
+
+function outputTargetLabel() {
+  const target = outputTarget.value
+  if (!target) return ''
+  if (target.mode === 'html') return `输出到HTML页面${target.title ? ' · ' + target.title : ''}`
+  return `输出到知识库文档${target.title ? ' · ' + target.title : ''}`
 }
 
 function onBeforeInput(event) {
@@ -302,6 +331,11 @@ function onBeforeInput(event) {
   const el = event.target
   const pos = el?.selectionStart ?? 0
   const before = (el?.value || '').slice(0, pos)
+  if (char === '#') {
+    event.preventDefault()
+    openOutputPicker()
+    return
+  }
   if (before && /[A-Za-z0-9_]$/.test(before)) return
   event.preventDefault()
   openPicker()
@@ -312,6 +346,9 @@ function onMentionToggle(option) {
 }
 
 watch(pickerOpen, (open, prev) => {
+  if (!open && prev) nextTick(() => textarea.value?.focus())
+})
+watch(outputPickerOpen, (open, prev) => {
   if (!open && prev) nextTick(() => textarea.value?.focus())
 })
 
@@ -355,7 +392,36 @@ function clearInput() {
   historyIndex = -1
   historyDraft = ''
   clearMentions()
+  outputTarget.value = null
   resize()
+}
+
+function snapshotInput() {
+  return {
+    text: text.value,
+    output: outputTarget.value ? { ...outputTarget.value } : null,
+    roles: [...roleMentions.value],
+    teams: [...teamMentions.value],
+    docs: [...docMentions.value],
+    htmls: [...htmlMentions.value],
+    skills: [...skillMentions.value],
+    connectors: [...connectorMentions.value]
+  }
+}
+
+function restoreInput(snapshot) {
+  if (!snapshot) return
+  text.value = snapshot.text || ''
+  if (text.value) localStorage.setItem(draftKey.value, text.value)
+  outputTarget.value = snapshot.output ? { ...snapshot.output } : null
+  roleMentions.value = [...(snapshot.roles || [])]
+  teamMentions.value = [...(snapshot.teams || [])]
+  docMentions.value = [...(snapshot.docs || [])]
+  htmlMentions.value = [...(snapshot.htmls || [])]
+  skillMentions.value = [...(snapshot.skills || [])]
+  connectorMentions.value = [...(snapshot.connectors || [])]
+  resize()
+  nextTick(() => textarea.value?.focus())
 }
 
 function gateAllowList() {
@@ -379,28 +445,33 @@ function singleAgentReason(plan) {
   return plan.reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
 }
 
-async function fallbackToRole(content, reason) {
+async function fallbackToRole(content, reason, extra = {}, snapshot = null) {
   clearInput()
   planning.value = false
   const why = reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
   toast(t('chat.teamFallbackRole', { reason: why }, '模型判断：{reason}，已改用默认角色执行'), 'info', 4800)
   if (defaultRole.value) await bindRole(defaultRole.value)
-  await sendMessage(content)
+  const sent = await sendMessage(content, extra)
+  if (!sent) restoreInput(snapshot)
 }
 
 async function send() {
   const content = text.value.trim()
   if (!content || state.busy.sending || planning.value) return
+  const snapshot = snapshotInput()
   const mention = mentionPayload()
   const mentionedAgents = mention.agents
   const planAgents = mention.planAgents
   const mentionedDocs = mention.docs
+  const output = outputTarget.value ? { ...outputTarget.value } : {}
   const mentionExtra = {
     agents: mentionedAgents,
     docs: mentionedDocs,
+    html_pages: mention.htmlPages || [],
     skills: mention.skills,
     connectors: mention.connectors,
-    teams: mention.teams
+    teams: mention.teams,
+    output
   }
   const docIds = mentionedDocs.map((item) => item.id)
   if (activeTeam.value) {
@@ -419,7 +490,8 @@ async function send() {
       }
     } else {
       clearInput()
-      await sendMessage(content)
+      const sent = await sendMessage(content, mentionExtra)
+      if (!sent) restoreInput(snapshot)
     }
     return
   }
@@ -466,7 +538,8 @@ async function send() {
         const reason = plan?.reason || t('chat.teamOneAgent', {}, '该任务单 Agent 即可完成')
         clearInput()
         toast(t('chat.mentionFallbackRole', { reason, role: chosen }, '模型判断：{reason}，改用「{role}」执行'), 'info', 4800)
-        await sendMessage(content, { ...mentionExtra, agent: chosen })
+        const sent = await sendMessage(content, { ...mentionExtra, agent: chosen })
+        if (!sent) restoreInput(snapshot)
       }
     } catch (error) {
       toast(error.message, 'bad', 7000)
@@ -487,12 +560,12 @@ async function send() {
           model: currentSession.value?.model || ''
         })
         if (!picked || picked.mode !== 'team') {
-          await fallbackToRole(content, picked?.reason)
+          await fallbackToRole(content, picked?.reason, mentionExtra, snapshot)
           return
         }
         team = execTeams.value.find((item) => item.name === picked.team) || null
         if (!team) {
-          await fallbackToRole(content, picked.reason)
+          await fallbackToRole(content, picked.reason, mentionExtra, snapshot)
           return
         }
       } else {
@@ -511,7 +584,7 @@ async function send() {
       const plannerOk = plan?.mode === 'multi' && tasks.length >= 2
       if (!plannerOk) {
         // 选择团队后仍由模型判断复杂度：单 Agent 足够时改用默认角色执行，而不是硬拆团队。
-        await fallbackToRole(content, singleAgentReason(plan))
+        await fallbackToRole(content, singleAgentReason(plan), mentionExtra, snapshot)
         return
       }
       const workspace = currentSession.value?.workspace || state.settings.default_workspace || ''
@@ -552,14 +625,16 @@ async function send() {
   }
   clearInput()
   if (!planAgents.length) await applyExecutor()
-  await sendMessage(content, {
+  const sent = await sendMessage(content, {
     ...mentionExtra,
     agent: planAgents.length === 1 ? planAgents[0].name : ''
   })
+  if (!sent) restoreInput(snapshot)
 }
 
 function onKeydown(event) {
   if (event.isComposing || event.keyCode === 229) return
+  if (outputPickerOpen.value || pickerOpen.value) return
   if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
     const el = event.target
     const start = el.selectionStart ?? 0
@@ -660,7 +735,14 @@ defineExpose({ fill })
       </div>
 
       <div class="composer-box">
-        <div v-if="mentionCount" class="mention-chips">
+        <div v-if="mentionCount || outputTarget" class="mention-chips">
+          <span v-if="outputTarget" class="mention-chip output" :class="outputTarget.mode">
+            <Icon :name="outputTarget.mode === 'html' ? 'code' : 'book'" :size="11" />
+            <span class="truncate"># {{ outputTargetLabel() }}</span>
+            <button type="button" :aria-label="'移除输出设置'" @click.stop="removeOutput">
+              <Icon name="close" :size="10" />
+            </button>
+          </span>
           <span v-for="role in roleMentions" :key="'role-' + role.name" class="mention-chip role">
             <Icon name="user" :size="11" />
             <span class="truncate">{{ role.label }}</span>
@@ -679,6 +761,13 @@ defineExpose({ fill })
             <Icon name="book" :size="11" />
             <span class="truncate">{{ doc.title }}</span>
             <button type="button" :aria-label="'移除 ' + doc.title" @click.stop="removeKind('doc', doc.id)">
+              <Icon name="close" :size="10" />
+            </button>
+          </span>
+          <span v-for="page in htmlMentions" :key="'html-' + page.id" class="mention-chip html">
+            <Icon name="code" :size="11" />
+            <span class="truncate">{{ page.title }}</span>
+            <button type="button" :aria-label="'移除 ' + page.title" @click.stop="removeKind('html', page.id)">
               <Icon name="close" :size="10" />
             </button>
           </span>
@@ -709,9 +798,13 @@ defineExpose({ fill })
         />
         <div class="composer-toolbar">
           <div class="row" style="gap: 5px; min-width: 0">
-            <button type="button" class="tool-pill mention-pill" v-tip="t('chat.mentionRefHint', {}, '用 @ 引用角色、团队、文档、技能或连接器')" :aria-label="t('chat.mentionRef', {}, '@ 引用')" @click="openPicker">
+            <button type="button" class="tool-pill mention-pill" v-tip="t('chat.mentionRefHint', {}, '用 @ 引用文档、技能、连接器、HTML页面、角色或团队')" :aria-label="t('chat.mentionRef', {}, '@ 引用')" @click="openPicker">
               <Icon name="layers" :size="13" />
               <span>{{ t('chat.mentionRef', {}, '@ 引用') }}</span>
+            </button>
+            <button type="button" class="tool-pill mention-pill output-pill" :class="{ on: !!outputTarget }" v-tip="t('chat.outputHint', {}, '用 # 输出到知识库文档或 HTML 页面')" :aria-label="t('chat.outputRef', {}, '# 输出')" @click="openOutputPicker">
+              <Icon name="file" :size="13" />
+              <span>{{ t('chat.outputRef', {}, '# 输出') }}</span>
             </button>
             <span class="exec-wrap">
               <button ref="execBtn" type="button" class="tool-pill exec-chip" v-tip="executorLabel" @click="toggleExecutor">
@@ -834,6 +927,13 @@ defineExpose({ fill })
     @toggle="onMentionToggle"
     @close="closeMention"
   />
+  <OutputPicker
+    v-if="outputPickerOpen"
+    :initial="outputTarget || {}"
+    :bottom="outputBottom"
+    @confirm="confirmOutput"
+    @close="outputPickerOpen = false"
+  />
 
 </template>
 
@@ -916,6 +1016,10 @@ defineExpose({ fill })
 .mention-chip.role { color: var(--brand); background: var(--brand-soft); border-color: var(--brand-line); }
 .mention-chip.team { color: var(--brand-2, #a78bfa); background: color-mix(in srgb, var(--brand-2, #a78bfa) 12%, transparent); border-color: color-mix(in srgb, var(--brand-2, #a78bfa) 30%, transparent); }
 .mention-chip.doc { color: var(--ink-2, var(--ink)); }
+.mention-chip.html { color: #b45309; background: color-mix(in srgb, #f59e0b 14%, transparent); border-color: color-mix(in srgb, #f59e0b 34%, transparent); }
+.mention-chip.output { color: var(--brand); background: var(--brand-soft); border-color: var(--brand-line); }
+.mention-chip.output.html { color: #b45309; background: color-mix(in srgb, #f59e0b 14%, transparent); border-color: color-mix(in srgb, #f59e0b 34%, transparent); }
+.mention-pill.output-pill.on { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .mention-chip.skill { color: var(--brand-2, #a78bfa); background: color-mix(in srgb, var(--brand-2, #a78bfa) 12%, transparent); border-color: color-mix(in srgb, var(--brand-2, #a78bfa) 30%, transparent); }
 .mention-chip.connector { color: var(--warn, #f59e0b); background: color-mix(in srgb, var(--warn, #f59e0b) 12%, transparent); border-color: color-mix(in srgb, var(--warn, #f59e0b) 30%, transparent); }
 .mention-chip button {

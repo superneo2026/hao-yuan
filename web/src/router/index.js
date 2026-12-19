@@ -79,6 +79,7 @@ const routes = [
   { path: '/teams/new', name: 'team-new', component: () => import('../views/RoleEditor.vue') },
   { path: '/teams/:name/edit', name: 'team-edit', component: () => import('../views/RoleEditor.vue') },
   { path: '/knowledge', name: 'knowledge', component: () => import('../views/Knowledge.vue') },
+  { path: '/knowledge/html', name: 'knowledge-html', component: () => import('../views/Knowledge.vue') },
   { path: '/knowledge/standalone', name: 'knowledge-standalone', component: () => import('../views/KnowledgeWorkspace.vue') },
   { path: '/knowledge/base/:baseId', name: 'knowledge-base', component: () => import('../views/KnowledgeWorkspace.vue') },
   { path: '/knowledge/doc/:docId', name: 'knowledge-doc', component: () => import('../views/KnowledgeWorkspace.vue') },
@@ -109,7 +110,7 @@ function mobilePathFor(to) {
   return '/m'
 }
 
-const KNOWLEDGE_ROUTES = ['knowledge', 'knowledge-base', 'knowledge-standalone', 'knowledge-doc']
+const KNOWLEDGE_ROUTES = ['knowledge', 'knowledge-html', 'knowledge-base', 'knowledge-standalone', 'knowledge-doc']
 
 function desktopPathFor(to) {
   if (to.name === 'mobile-chat') {

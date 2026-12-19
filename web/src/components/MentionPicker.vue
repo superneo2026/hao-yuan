@@ -15,6 +15,7 @@ const CATS = [
   { id: 'doc', icon: 'book', key: 'mention.catDoc', fallback: '文档' },
   { id: 'skill', icon: 'sparkles', key: 'mention.catSkill', fallback: '技能' },
   { id: 'connector', icon: 'puzzle', key: 'mention.catConnector', fallback: '连接器' },
+  { id: 'html', icon: 'code', key: 'mention.catHtml', fallback: 'HTML页面' },
   { id: 'role', icon: 'user', key: 'mention.catRole', fallback: '角色' },
   { id: 'team', icon: 'network', key: 'mention.catTeam', fallback: '团队' }
 ]
@@ -37,7 +38,7 @@ const catById = (id) => CATS.find((cat) => cat.id === id) || CATS[0]
 
 const matchText = (item, term) => {
   if (!term) return true
-  if (item.kind === 'doc') return String(item.label || '').toLowerCase().includes(term)
+  if (item.kind === 'doc' || item.kind === 'html') return `${item.label || ''} ${item.sub || ''}`.toLowerCase().includes(term)
   return `${item.label || ''} ${item.sub || ''} ${item.name || ''}`.toLowerCase().includes(term)
 }
 
@@ -176,7 +177,7 @@ defineExpose({ focus: () => search.value?.focus() })
     <div class="mention-head">
       <span class="mention-title">
         <Icon name="layers" :size="14" />
-        {{ t('mention.title', {}, '引用文档、技能，连接器或角色等') }}
+        {{ t('mention.title', {}, '引用文档、技能、连接器、HTML页面、角色或团队') }}
       </span>
       <span class="mention-count">{{ totalSelectedLabel }}</span>
       <button type="button" class="mention-close" @click="$emit('close')"><Icon name="close" :size="13" /></button>
@@ -186,7 +187,7 @@ defineExpose({ focus: () => search.value?.focus() })
       <input
         ref="search"
         v-model="query"
-        :placeholder="t('mention.search', {}, '搜索角色、团队、文档、技能、连接器…')"
+        :placeholder="t('mention.search', {}, '搜索文档、技能、连接器、HTML页面、角色、团队…')"
         @keydown="onKeydown"
       />
     </label>

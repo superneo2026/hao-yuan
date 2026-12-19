@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { currentSession, state, toast } from '../stores/app'
 import { t } from '../i18n'
 import { agentClass } from '../utils/agent'
@@ -12,6 +13,7 @@ import Icon from './Icon.vue'
 import Markdown from './Markdown.vue'
 import SentPromptModal from './SentPromptModal.vue'
 
+const router = useRouter()
 const scroller = ref(null)
 const autoScroll = ref(true)
 const activityOpen = ref({})
@@ -110,6 +112,7 @@ const groups = computed(() => {
         id: message.id,
         content: message.content || '',
         reasoning: message.reasoning || '',
+        meta: normalizeMeta(message.meta),
         tools,
         created_at: message.created_at
       })
@@ -412,9 +415,18 @@ function hasMentions(meta) {
     meta?.agent_mentions?.length ||
       meta?.team_mentions?.length ||
       meta?.doc_mentions?.length ||
+      meta?.html_mentions?.length ||
       meta?.skill_mentions?.length ||
-      meta?.connector_mentions?.length
+      meta?.connector_mentions?.length ||
+      meta?.output_target?.mode === 'kb' ||
+      meta?.output_target?.mode === 'html'
   )
+}
+
+function outputTargetLabel(target) {
+  if (!target || (target.mode !== 'kb' && target.mode !== 'html')) return ''
+  const base = target.mode === 'html' ? '# 输出到HTML页面' : '# 输出到知识库文档'
+  return target.title ? `${base} · ${target.title}` : base
 }
 
 function openSentPreview(group) {
@@ -422,6 +434,22 @@ function openSentPreview(group) {
     id: group.id,
     content: group.content || '',
     meta: normalizeMeta(group.meta)
+  }
+}
+
+function outputResult(segment) {
+  const result = segment?.meta?.output_result
+  return result && result.ok ? result : null
+}
+
+function openOutputResult(result) {
+  if (!result) return
+  if (result.mode === 'html' && result.view_url) {
+    window.open(result.view_url, '_blank', 'noopener,noreferrer')
+    return
+  }
+  if (result.mode === 'kb' && result.doc_id) {
+    router.push({ name: 'knowledge-doc', params: { docId: String(result.doc_id) } })
   }
 }
 </script>
@@ -459,6 +487,9 @@ function openSentPreview(group) {
               </div>
               <div class="user-text">{{ group.content }}</div>
               <div v-if="hasMentions(group.meta)" class="user-mentions">
+                <span v-if="outputTargetLabel(group.meta.output_target)" class="user-mention output" :class="group.meta.output_target.mode">
+                  <Icon :name="group.meta.output_target.mode === 'html' ? 'code' : 'book'" :size="10" />{{ outputTargetLabel(group.meta.output_target) }}
+                </span>
                 <span v-for="agent in group.meta.agent_mentions || []" :key="'a-' + agent.name" class="user-mention role">
                   <Icon name="user" :size="10" />{{ agent.label || agent.name }}
                 </span>
@@ -467,6 +498,9 @@ function openSentPreview(group) {
                 </span>
                 <span v-for="doc in group.meta.doc_mentions || []" :key="'d-' + doc.id" class="user-mention doc">
                   <Icon name="book" :size="10" />{{ doc.title || doc.id }}
+                </span>
+                <span v-for="page in group.meta.html_mentions || []" :key="'h-' + page.id" class="user-mention html">
+                  <Icon name="code" :size="10" />{{ page.title || page.id }}
                 </span>
                 <span v-for="skill in group.meta.skill_mentions || []" :key="'s-' + skill.name" class="user-mention skill">
                   <Icon name="sparkles" :size="10" />{{ skill.label || skill.name }}
@@ -502,6 +536,19 @@ function openSentPreview(group) {
                       <Icon :name="copiedKey === segment.id ? 'check' : 'copy'" :size="12" />
                     </button>
                   </div>
+                </div>
+                <div v-if="outputResult(segment)" class="output-result" :class="outputResult(segment).mode">
+                  <span class="output-result-icon">
+                    <Icon :name="outputResult(segment).mode === 'html' ? 'code' : 'book'" :size="16" />
+                  </span>
+                  <span class="output-result-body">
+                    <b>{{ outputResult(segment).mode === 'html' ? t('output.resultHtml', {}, '已生成 HTML 页面') : t('output.resultKb', {}, '已写入知识库文档') }}</b>
+                    <span>{{ outputResult(segment).title || outputResult(segment).doc_id }}</span>
+                  </span>
+                  <button type="button" class="output-result-btn" @click="openOutputResult(outputResult(segment))">
+                    {{ outputResult(segment).mode === 'html' ? t('output.openHtml', {}, '打开 HTML 页面') : t('output.openKb', {}, '查看知识库文档') }}
+                    <Icon name="arrow-right" :size="12" />
+                  </button>
                 </div>
                 <div v-if="segment.tools.length" class="tool-group">
                   <button class="tool-group-head" type="button" @click="toggleActivity(segment.id, activityVisible(segment.id))">
@@ -684,6 +731,64 @@ function openSentPreview(group) {
 .user-mention.team { color: var(--brand-2, #a78bfa); border-color: color-mix(in srgb, var(--brand-2, #a78bfa) 30%, transparent); background: color-mix(in srgb, var(--brand-2, #a78bfa) 12%, transparent); }
 .user-mention.skill { color: var(--brand-2, #a78bfa); border-color: color-mix(in srgb, var(--brand-2, #a78bfa) 30%, transparent); background: color-mix(in srgb, var(--brand-2, #a78bfa) 12%, transparent); }
 .user-mention.connector { color: var(--warn, #f59e0b); border-color: color-mix(in srgb, var(--warn, #f59e0b) 30%, transparent); background: color-mix(in srgb, var(--warn, #f59e0b) 12%, transparent); }
+.user-mention.html { color: #b45309; border-color: color-mix(in srgb, #f59e0b 34%, transparent); background: color-mix(in srgb, #f59e0b 14%, transparent); }
+.user-mention.output { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); font-weight: 650; }
+.user-mention.output.html { color: #b45309; border-color: color-mix(in srgb, #f59e0b 34%, transparent); background: color-mix(in srgb, #f59e0b 14%, transparent); }
+.output-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--brand-line);
+  border-radius: 12px;
+  background: var(--brand-soft);
+}
+.output-result.html {
+  border-color: color-mix(in srgb, #f59e0b 36%, transparent);
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+}
+.output-result-icon {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  color: var(--brand);
+}
+.output-result.html .output-result-icon {
+  background: color-mix(in srgb, #f59e0b 18%, transparent);
+  color: #b45309;
+}
+.output-result-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.output-result-body b { font-size: 12.5px; color: var(--ink); }
+.output-result-body span { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.output-result-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--brand-line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--brand);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.output-result.html .output-result-btn { color: #b45309; border-color: color-mix(in srgb, #f59e0b 36%, transparent); }
+.output-result-btn:hover { filter: brightness(1.04); box-shadow: 0 4px 12px rgba(0,0,0,.08); }
 .user-mention-more { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 10.5px; font-weight: 600; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); cursor: pointer; transition: .14s var(--ease, ease); }
 .user-mention-more:hover { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .assistant-block {

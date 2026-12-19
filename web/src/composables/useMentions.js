@@ -17,6 +17,7 @@ export function useMentions() {
   const roleMentions = ref([])
   const teamMentions = ref([])
   const docMentions = ref([])
+  const htmlMentions = ref([])
   const skillMentions = ref([])
   const connectorMentions = ref([])
 
@@ -25,6 +26,7 @@ export function useMentions() {
   const roleOptions = ref([])
   const teamOptions = ref([])
   const docOptions = ref([])
+  const htmlOptions = ref([])
   const skillOptions = ref([])
   const connectorOptions = ref([])
 
@@ -33,6 +35,7 @@ export function useMentions() {
   let skillsLoaded = false
   let connectorsLoaded = false
   let docsLoaded = false
+  let htmlLoaded = false
   let rolesRequest = null
 
   function fetchRoles() {
@@ -49,6 +52,7 @@ export function useMentions() {
     ...roleMentions.value.map((item) => `role:${item.name}`),
     ...teamMentions.value.map((item) => `team:${item.name}`),
     ...docMentions.value.map((item) => `doc:${item.id}`),
+    ...htmlMentions.value.map((item) => `html:${item.id}`),
     ...skillMentions.value.map((item) => `skill:${item.name}`),
     ...connectorMentions.value.map((item) => `connector:${item.name}`)
   ])
@@ -57,6 +61,7 @@ export function useMentions() {
       roleMentions.value.length +
       teamMentions.value.length +
       docMentions.value.length +
+      htmlMentions.value.length +
       skillMentions.value.length +
       connectorMentions.value.length
   )
@@ -64,6 +69,7 @@ export function useMentions() {
     ...roleOptions.value,
     ...teamOptions.value,
     ...docOptions.value,
+    ...htmlOptions.value,
     ...skillOptions.value,
     ...connectorOptions.value
   ])
@@ -137,6 +143,25 @@ export function useMentions() {
     }
   }
 
+  async function loadHtmlPages(force = false) {
+    if (htmlLoaded && !force) return
+    try {
+      const res = await api.knowledgeHtmlPages({ page: 1, page_size: 100 })
+      htmlOptions.value = (res.items || res.pages || []).map((page) => ({
+        key: `html:${page.id}`,
+        kind: 'html',
+        id: page.id,
+        doc_id: page.doc_id || '',
+        label: page.title || 'HTML 页面',
+        sub: [page.base_name || '', page.description || ''].filter(Boolean).join(' · '),
+        base_name: page.base_name || ''
+      }))
+      htmlLoaded = true
+    } catch {
+      /* html pages are optional */
+    }
+  }
+
   async function loadSkills() {
     if (skillsLoaded) return
     try {
@@ -177,12 +202,13 @@ export function useMentions() {
   async function loadAll(force = false) {
     if (force) {
       docsLoaded = false
+      htmlLoaded = false
     }
     if (loading.value) return
-    if (rolesLoaded && teamsLoaded && skillsLoaded && connectorsLoaded && docsLoaded) return
+    if (rolesLoaded && teamsLoaded && skillsLoaded && connectorsLoaded && docsLoaded && htmlLoaded) return
     loading.value = true
     try {
-      await Promise.allSettled([loadRoles(), loadTeams(), loadDocs(force), loadSkills(), loadConnectors()])
+      await Promise.allSettled([loadRoles(), loadTeams(), loadDocs(force), loadHtmlPages(force), loadSkills(), loadConnectors()])
     } finally {
       loading.value = false
     }
@@ -230,6 +256,21 @@ export function useMentions() {
           ]
       return
     }
+    if (option.kind === 'html') {
+      const exists = htmlMentions.value.some((item) => item.id === option.id)
+      htmlMentions.value = exists
+        ? htmlMentions.value.filter((item) => item.id !== option.id)
+        : [
+            ...htmlMentions.value,
+            {
+              id: option.id,
+              title: option.label || 'HTML 页面',
+              base_name: option.base_name || '',
+              doc_id: option.doc_id || ''
+            }
+          ]
+      return
+    }
     if (option.kind === 'skill') {
       const exists = skillMentions.value.some((item) => item.name === option.name)
       skillMentions.value = exists
@@ -249,6 +290,7 @@ export function useMentions() {
     if (kind === 'role') roleMentions.value = roleMentions.value.filter((item) => item.name !== id)
     else if (kind === 'team') teamMentions.value = teamMentions.value.filter((item) => item.name !== id)
     else if (kind === 'doc') docMentions.value = docMentions.value.filter((item) => item.id !== id)
+    else if (kind === 'html') htmlMentions.value = htmlMentions.value.filter((item) => item.id !== id)
     else if (kind === 'skill') skillMentions.value = skillMentions.value.filter((item) => item.name !== id)
     else if (kind === 'connector') connectorMentions.value = connectorMentions.value.filter((item) => item.name !== id)
   }
@@ -265,6 +307,7 @@ export function useMentions() {
     roleMentions.value = []
     teamMentions.value = []
     docMentions.value = []
+    htmlMentions.value = []
     skillMentions.value = []
     connectorMentions.value = []
   }
@@ -272,6 +315,7 @@ export function useMentions() {
   function payload() {
     const agents = roleMentions.value.map((item) => ({ name: item.name, label: item.label }))
     const docs = docMentions.value.map((item) => ({ id: item.id, title: item.title, base_name: item.base_name }))
+    const htmlPages = htmlMentions.value.map((item) => ({ id: item.id, title: item.title, base_name: item.base_name }))
     const skills = skillMentions.value.map((item) => ({ name: item.name, label: item.label }))
     const connectors = connectorMentions.value.map((item) => ({ name: item.name, label: item.label }))
     const teams = teamMentions.value.map((item) => ({
@@ -291,6 +335,7 @@ export function useMentions() {
       agents,
       planAgents: [...agentMap.values()],
       docs,
+      htmlPages,
       skills,
       connectors,
       teams
@@ -301,6 +346,7 @@ export function useMentions() {
     roleMentions,
     teamMentions,
     docMentions,
+    htmlMentions,
     skillMentions,
     connectorMentions,
     pickerOpen,

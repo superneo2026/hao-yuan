@@ -197,6 +197,25 @@ from core.runtime_helpers import (
     _plan_steps,
 )
 
+# When the user picks `#` output (knowledge base document / standalone HTML page),
+# the platform owns persistence. Hide every tool that could create or mutate
+# workspace files so the model delivers content in its final reply instead.
+OUTPUT_TARGET_BLOCKED_TOOLS = {
+    "write_file",
+    "edit_file",
+    "apply_patch",
+    "multi_edit",
+    "delete_path",
+    "move_path",
+    "run_shell",
+    "git",
+    "web_scaffold",
+    "web_audit",
+    "web_screenshot",
+    "task",
+    "write_text_file",
+    "append_file",
+}
 
 
 class AgentRuntime:
@@ -252,6 +271,12 @@ class AgentRuntime:
             for item in (user_meta.get("connector_mentions") or [])
             if isinstance(item, dict) and str(item.get("name") or "").strip()
         ]
+        html_page_ids = [
+            str(item.get("id")).strip()
+            for item in (user_meta.get("html_mentions") or [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        ]
+        output_target = user_meta.get("output_target") if isinstance(user_meta.get("output_target"), dict) else {}
 
         try:
             session_meta = json.loads(session.get("meta") or "{}")
@@ -308,6 +333,11 @@ class AgentRuntime:
             level != "simple" and needs_write(text, qa, requested, bool(session.get("workspace")))
         )
         thinking = self._thinking(session, provider, lite, level, qa or casual or inspect, task_type, audit)
+        output_mode = str(output_target.get("mode") or "").strip().lower()
+        output_task = output_mode in {"kb", "html"}
+        if output_task:
+            # The deliverable is the model's final text; skip long reasoning latency.
+            thinking = "off"
         run = await self.storage.create_run(session_id, provider, model, text)
         run_id = run["id"]
 
@@ -363,8 +393,29 @@ class AgentRuntime:
                 inspect,
                 doc_ids,
                 mention_connectors,
+                html_page_ids=html_page_ids,
+                output_target=output_target,
             )
-            await self._ensure_task_summary(session_id, run_id, session, state)
+            if output_target:
+                try:
+                    from extensions import knowledge
+
+                    saved = await knowledge.apply_ai_output(
+                        self.storage,
+                        output_target,
+                        state.get("final_text") or "",
+                        session_id=session_id,
+                        user_text=text,
+                        session_title=session.get("title") or "",
+                    )
+                    if saved:
+                        if saved.get("ok"):
+                            await self._attach_output_result(session_id, run_id, saved)
+                        await self.emit(session_id, "output.saved", saved, run_id)
+                except Exception as exc:
+                    await self.emit(session_id, "output.failed", {"error": str(exc)[:300]}, run_id)
+            if not output_task:
+                await self._ensure_task_summary(session_id, run_id, session, state)
         except asyncio.CancelledError:
             # Stop any background job this run started so a slow download/build
             # cannot keep running (and stealing bandwidth/CPU) after the user
@@ -400,6 +451,59 @@ class AgentRuntime:
                 await self.harness.call_hook("session.finished", session_id)
             except Exception:
                 pass
+
+    async def _attach_output_result(self, session_id: str, run_id: str, saved: dict[str, Any]) -> None:
+        """把 # 输出结果写回本轮最终 assistant 消息的 meta/内容，供聊天里展示结果卡片。"""
+        try:
+            rows = await self.storage.list_messages(session_id)
+        except Exception:
+            return
+        target = None
+        for row in reversed(rows):
+            if row.get("role") != "assistant":
+                continue
+            if run_id and row.get("run_id") != run_id:
+                continue
+            if (row.get("content") or "").strip():
+                target = row
+                break
+        if not target:
+            return
+        content = target.get("content") or ""
+        try:
+            meta = json.loads(target.get("meta") or "{}")
+        except (ValueError, TypeError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        result: dict[str, Any] = {
+            "mode": saved.get("mode") or "",
+            "ok": True,
+            "title": saved.get("title") or "",
+            "base_id": saved.get("base_id") or "",
+            "doc_id": saved.get("doc_id") or "",
+        }
+        if result["mode"] == "html":
+            from extensions import knowledge
+
+            result["html_page_id"] = saved.get("html_page_id") or ""
+            view_url = saved.get("view_url") or ""
+            if view_url:
+                result["view_url"] = view_url
+                result["source_url"] = view_url.replace("/view", "/source")
+            clean = knowledge.strip_html_code_blocks(content)
+            content = clean
+        meta["output_result"] = result
+        try:
+            await self.storage.update_message(target["id"], content=content, meta=meta)
+        except Exception:
+            return
+        await self.emit(
+            session_id,
+            "message.updated",
+            {"msg_id": target["id"], "content": content, "meta": meta},
+            run_id,
+        )
 
     async def _strict_route(self) -> bool:
         if os.getenv("HAOYUAN_STRICT_PROVIDER", "").strip().lower() in {"1", "true", "yes"}:
@@ -619,9 +723,19 @@ class AgentRuntime:
         inspect: bool = False,
         doc_ids: list[str] | None = None,
         mention_connectors: list[str] | None = None,
+        html_page_ids: list[str] | None = None,
+        output_target: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         session_id = session["id"]
         workspace = session.get("workspace") or ""
+        output_target = output_target if isinstance(output_target, dict) else {}
+        output_mode = str(output_target.get("mode") or "").strip().lower()
+        output_task = output_mode in {"kb", "html"}
+        if output_task:
+            write_required = False
+        html_page_ids = [
+            str(item).strip() for item in (html_page_ids or []) if str(item).strip()
+        ]
         mention_connectors = [
             str(name).strip() for name in (mention_connectors or []) if str(name).strip()
         ]
@@ -650,6 +764,7 @@ class AgentRuntime:
             and not lite
             and not qa
             and not inspect
+            and not output_task
         ):
             try:
                 repo_map_text, context_pack_text = await asyncio.to_thread(
@@ -660,7 +775,7 @@ class AgentRuntime:
                 context_pack_text = ""
         reference_text = ""
         reference_paths: list[str] = []
-        if workspace and not casual and not qa and not inspect:
+        if workspace and not casual and not qa and not inspect and not output_task:
             try:
                 reference_paths = reference.resolve_reference_paths(workspace, user_text)
                 blocks = [reference.digest(rel, 14000) for rel in reference_paths[:2]]
@@ -668,13 +783,13 @@ class AgentRuntime:
             except Exception:
                 reference_paths = []
                 reference_text = ""
-        output_targets = extract_output_targets(user_text, workspace) if write_required else []
-        requirements = requirements_mod.extract_requirements(user_text, workspace)
+        output_targets = [] if output_task else (extract_output_targets(user_text, workspace) if write_required else [])
+        requirements = {} if output_task else requirements_mod.extract_requirements(user_text, workspace)
         if orch_role in ("research", "reviewer"):
             # Research/review workers report findings back to the writer; they must
             # not be forced to reproduce the final deliverable file.
             output_targets = []
-        doc_mode = wants_document_workflow(user_text, write_required, kind, output_targets)
+        doc_mode = False if output_task else wants_document_workflow(user_text, write_required, kind, output_targets)
         if doc_mode:
             # Repository playbooks are noise for a document deliverable and used to
             # take up most of the (tiny) context budget.
@@ -698,10 +813,10 @@ class AgentRuntime:
             doc_mode=doc_mode,
             inspect=inspect,
         )
-        contract = budget_contract(user_text)
+        contract = "" if output_task else budget_contract(user_text)
         if contract:
             system += contract
-        requirements_contract = requirements_mod.render_contract(requirements)
+        requirements_contract = "" if output_task else requirements_mod.render_contract(requirements)
         if requirements_contract:
             system += requirements_contract
         if output_targets and _contains_date_placeholder(user_text):
@@ -724,6 +839,29 @@ class AgentRuntime:
                 "\n\n# Live host information (read-only)\n"
                 + host_info
                 + "\nUse this information to answer the user's question directly. Do not claim you cannot access system information."
+            )
+        if output_mode == "kb":
+            system += (
+                "\n\n# Output target: knowledge base document (platform-managed)\n"
+                "The user chose `#` output to save this reply as a knowledge base document. "
+                "Write the COMPLETE, well-structured deliverable directly in your final reply in Markdown — do not just summarize it. "
+                "CRITICAL: Do NOT create, write, edit, or move any files in the workspace; do NOT run shell commands to write files; "
+                "do NOT output workspace file paths or say you saved a file. The platform stores your final reply into the knowledge base automatically. "
+                "Ignore any older repository/file-delivery playbook instructions when they conflict with this output target."
+            )
+        elif output_mode == "html":
+            system += (
+                "\n\n# Output target: standalone HTML page (platform-managed)\n"
+                "The user chose `#` output to generate a polished standalone HTML page. "
+                "Your FINAL reply MUST contain ONE complete, self-contained HTML document inside a single ```html fenced code block. "
+                "CRITICAL: Do NOT create, write, edit, or move any .html/.md/other files in the workspace; do NOT run shell commands to write or screenshot files; "
+                "do NOT mention or output any workspace file path. The platform automatically extracts your ```html block and saves it into its own dedicated data directory "
+                "(api/data/ai-html-pages) and registers a knowledge base link record. "
+                "Requirements: start with <!DOCTYPE html>, include <html lang=\"zh-CN\">, meta viewport, embedded <style> and optional vanilla <script>; "
+                "use a modern, beautiful, responsive visual design with thoughtful typography, spacing, colors, cards, and interactions; "
+                "include real content from the user's request rather than placeholder text; avoid external build steps and avoid depending on local files. "
+                "Do not wrap the page in explanations after the code block; put at most a one-line summary before/after it. "
+                "Ignore any older repository/file-delivery playbook instructions when they conflict with this output target."
             )
         recent, summary, cursor = await self.context.load(session)
         if summary:
@@ -748,6 +886,15 @@ class AgentRuntime:
                 if explicit:
                     # 显式 # 引用优先于通用关键词检索，放在系统提示之后。
                     messages.insert(1, {"role": "system", "content": knowledge.format_explicit_docs(explicit)})
+        except Exception:
+            pass
+        try:
+            if html_page_ids:
+                from extensions import knowledge
+
+                html_pages = await knowledge.load_html_pages_for_context(html_page_ids)
+                if html_pages:
+                    messages.insert(1, {"role": "system", "content": knowledge.format_html_pages_context(html_pages)})
         except Exception:
             pass
         if mention_connectors:
@@ -793,6 +940,8 @@ class AgentRuntime:
             messages.append({"role": "user", "content": interrupt_notice()})
             await self.emit(session_id, "instruction.interrupted", {"status": "cancelled"}, run_id)
         tool_names = self._tools_for(agent, kind, lite, bool(workspace), user_text)
+        if output_task:
+            tool_names = [name for name in tool_names if name not in OUTPUT_TARGET_BLOCKED_TOOLS]
         if session.get("gate_mode") == "allow_all" or AUTO_APPROVE_HIGH_RISK:
             # Unattended runs have nobody to answer; remove the blocking tool
             # entirely instead of relying on the model to obey the prompt.
@@ -1834,7 +1983,7 @@ class AgentRuntime:
 
         if CHECKPOINT_ENABLED:
             await durability.clear_checkpoints(self.storage, session_id)
-        if task_summary_requested(session, state):
+        if task_summary_requested(session, state) and not output_task:
             await self._emit_done_manifest(session, session_id, run_id, state, "done", "turn complete")
             await self._ensure_task_summary(session_id, run_id, session, state, status="done")
         await self.storage.finish_run(run_id, "done", output=state["final_text"], step_count=state["total_steps"])

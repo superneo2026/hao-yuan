@@ -390,6 +390,21 @@ function applyEvent(event) {
       }
       break
     }
+    case 'message.updated': {
+      const msgId = payload.msg_id || ''
+      if (msgId) {
+        const idx = state.messages.findIndex((item) => item.id === msgId)
+        if (idx >= 0) {
+          state.messages[idx] = {
+            ...state.messages[idx],
+            content: payload.content !== undefined ? payload.content : state.messages[idx].content,
+            meta: payload.meta !== undefined ? payload.meta : state.messages[idx].meta
+          }
+        }
+        state.scrollTick++
+      }
+      break
+    }
     case 'tool.start': {
       const id = payload.call_id || `${payload.tool}-${Date.now()}`
       state.live.tools[id] = {
@@ -1205,11 +1220,12 @@ export async function createSession(payload = {}) {
   return session
 }
 
-function buildMentionMeta(agent, agents, docs, skills = [], connectors = [], teams = []) {
+function buildMentionMeta(agent, agents, docs, skills = [], connectors = [], teams = [], htmlPages = [], output = {}) {
   const meta = {}
   if (agent) meta.agent = agent
   if (agents.length) meta.agent_mentions = agents.map((item) => ({ name: item.name, label: item.label || item.name }))
   if (docs.length) meta.doc_mentions = docs.map((item) => ({ id: item.id, title: item.title || '', base_name: item.base_name || '' }))
+  if (htmlPages.length) meta.html_mentions = htmlPages.map((item) => ({ id: item.id, title: item.title || '', base_name: item.base_name || '' }))
   if (skills.length) meta.skill_mentions = skills.map((item) => ({ name: item.name, label: item.label || item.name }))
   if (connectors.length) meta.connector_mentions = connectors.map((item) => ({ name: item.name, label: item.label || item.name }))
   if (teams.length) {
@@ -1219,6 +1235,7 @@ function buildMentionMeta(agent, agents, docs, skills = [], connectors = [], tea
       members: Array.isArray(item.members) ? [...item.members] : []
     }))
   }
+  if (output && (output.mode === 'kb' || output.mode === 'html')) meta.output_target = { ...output }
   return meta
 }
 
@@ -1228,9 +1245,11 @@ export async function sendMessage(content, options = {}) {
   const agent = (options.agent || '').trim()
   const agents = Array.isArray(options.agents) ? options.agents : []
   const docs = Array.isArray(options.docs) ? options.docs : []
+  const htmlPages = Array.isArray(options.html_pages) ? options.html_pages : []
   const skills = Array.isArray(options.skills) ? options.skills : []
   const connectors = Array.isArray(options.connectors) ? options.connectors : []
   const teams = Array.isArray(options.teams) ? options.teams : []
+  const output = options.output && typeof options.output === 'object' ? options.output : {}
   // A model/thinking switch is applied through a PATCH; wait for it so the very
   // next run uses the newly selected model instead of the previous one.
   await pendingSessionPatch
@@ -1242,7 +1261,7 @@ export async function sendMessage(content, options = {}) {
   const firstQuestion = !session.first_question
   state.busy.sending = true
   try {
-    const result = await api.sendMessage(session.id, text, i18n.locale, { agent, agents, docs, skills, connectors, teams })
+    const result = await api.sendMessage(session.id, text, i18n.locale, { agent, agents, docs, html_pages: htmlPages, skills, connectors, teams, output })
     if (firstQuestion) {
       if (state.session && !state.session.first_question) {
         state.session = { ...state.session, first_question: text }
@@ -1254,14 +1273,16 @@ export async function sendMessage(content, options = {}) {
     }
     startSessionStream(session.id, streamAfterId)
     if (!state.messages.some((item) => item.id === result.msg_id)) {
-      state.messages.push({ id: result.msg_id, role: 'user', content: text, meta: result.meta || buildMentionMeta(agent, agents, docs, skills, connectors, teams), created_at: new Date().toISOString() })
+      state.messages.push({ id: result.msg_id, role: 'user', content: text, meta: result.meta || buildMentionMeta(agent, agents, docs, skills, connectors, teams, htmlPages, output), created_at: new Date().toISOString() })
     }
     if (!result.appended) {
       state.session = { ...state.session, status: 'queued' }
     }
     state.scrollTick++
+    return result
   } catch (error) {
     toast(error.message, 'bad')
+    return null
   } finally {
     state.busy.sending = false
   }

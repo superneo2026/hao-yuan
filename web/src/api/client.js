@@ -366,6 +366,11 @@ export const api = {
   },
   knowledgeAi: (body) => request('/api/knowledge/ai', { method: 'POST', body: JSON.stringify(body) }),
   searchKnowledge: (body) => request('/api/knowledge/search', { method: 'POST', body: JSON.stringify(body) }),
+  knowledgeHtmlPages: (params = {}) => request(`/api/knowledge/html-pages${qs(params)}`),
+  knowledgeHtmlPage: (id) => request(`/api/knowledge/html-pages/${id}`),
+  openKnowledgeHtmlPagesDir: () => request('/api/knowledge/html-pages/open-directory', { method: 'POST' }),
+  openKnowledgeHtmlPageLocation: (id) => request(`/api/knowledge/html-pages/${id}/open-location`, { method: 'POST' }),
+  deleteKnowledgeHtmlPage: (id) => request(`/api/knowledge/html-pages/${id}`, { method: 'DELETE' }),
 
   connectors: (params = {}) => request(`/api/connectors${qs(params)}`),
   connectorCategories: () => request('/api/connectors/categories'),
@@ -482,6 +487,12 @@ export const api = {
 
 export function artifactUrl(id) {
   return `${BASE}/api/artifacts/${id}/file`
+}
+
+export function knowledgeHtmlPageUrl(page, kind = 'view') {
+  const id = typeof page === 'string' ? page : page?.id || page?.html_page_id || ''
+  if (!id) return ''
+  return `${BASE}/api/knowledge/html-pages/${encodeURIComponent(id)}/${kind}`
 }
 
 export function knowledgeAssetUrl(url) {

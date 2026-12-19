@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api } from '../../api/client'
+import { api, knowledgeHtmlPageUrl } from '../../api/client'
 import { state as appState, toast } from '../../stores/app'
 import { useKnowledge } from '../../knowledge/store.js'
 import { TEMPLATES } from '../../knowledge/templates.js'
@@ -88,6 +88,18 @@ const TITLE_AUTOSAVE_DELAY = 600
 
 const userName = computed(() => appState.auth?.username || '本地用户')
 const settings = computed(() => doc.value?.settings || {})
+const isHtmlDoc = computed(
+  () => !!doc.value && (doc.value.doc_type === 'html_page' || settings.value.kind === 'html_page' || !!doc.value.html_page)
+)
+const htmlPageUrl = computed(() => {
+  if (!doc.value) return ''
+  if (doc.value.html_page?.id) return knowledgeHtmlPageUrl(doc.value.html_page, 'view')
+  if (doc.value.html_page_id) return knowledgeHtmlPageUrl(doc.value.html_page_id, 'view')
+  return ''
+})
+function openHtmlPage() {
+  if (htmlPageUrl.value) window.open(htmlPageUrl.value, '_blank', 'noopener,noreferrer')
+}
 const base = computed(() => (doc.value ? baseOf(doc.value.base_id) : null))
 const tree = computed(() => (doc.value ? treeOf(doc.value.base_id) : { folders: [], docs: [] }))
 const subpages = computed(() => (tree.value.docs || []).filter((item) => (item.parent_doc_id || '') === doc.value?.id).sort(docSort))
@@ -870,6 +882,26 @@ defineExpose({
       <div class="kdoc-canvas">
         <div v-if="loading" class="kdoc-loading"><span class="kspin"></span> 正在打开文档…</div>
         <template v-else-if="doc">
+          <div v-if="isHtmlDoc" class="kdoc-html-page">
+            <div class="kdoc-html-badge"><KbIcon name="doc" :size="14" /> HTML页面 · 链接记录</div>
+            <h1 class="kdoc-html-title">{{ title || doc.title || 'HTML页面' }}</h1>
+            <p class="kdoc-html-desc">{{ doc.html_page?.description || doc.summary || '该知识库记录指向一个独立的 HTML 页面文件，源数据为 HTML 页面代码。' }}</p>
+            <div class="kdoc-html-meta">
+              <span>知识库：{{ doc.base_name || '默认知识库' }}</span>
+              <span v-if="doc.html_page?.size">大小：{{ Math.max(1, Math.round((doc.html_page.size || 0) / 1024 * 10) / 10) }} KB</span>
+              <span>创建于：{{ fmtDateTime(doc.created_at) }}</span>
+            </div>
+            <div class="kdoc-html-actions">
+              <button type="button" class="kbtn primary" @click="openHtmlPage">
+                <KbIcon name="chevron-right" :size="14" /> 新窗口打开页面
+              </button>
+              <button type="button" class="kbtn" @click="copyText(htmlPageUrl).then((ok) => toast(ok ? '页面链接已复制' : '复制失败', 'good', 1600))">
+                <KbIcon name="link" :size="14" /> 复制页面链接
+              </button>
+            </div>
+            <iframe v-if="htmlPageUrl" :src="htmlPageUrl" class="kdoc-html-frame" title="HTML页面预览"></iframe>
+          </div>
+          <template v-else>
           <div v-if="settings.watermark" class="kdoc-watermark" aria-hidden="true">豪源 · {{ userName }}</div>
 
           <textarea
@@ -994,6 +1026,7 @@ defineExpose({
             <span class="sp"></span>
             <span class="kdoc-words">{{ wordTotal }} 字</span>
           </div>
+          </template>
         </template>
         <div v-else class="kempty kdoc-missing">
           <KbIcon name="doc" :size="30" />
@@ -1257,4 +1290,11 @@ defineExpose({
   .kdoc-tpl { flex-basis: 148px; }
   .kdoc-end { margin-top: 52px; }
 }
+.kdoc-html-page { display: flex; flex-direction: column; gap: 12px; }
+.kdoc-html-badge { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, #f59e0b 14%, transparent); color: #b45309; font-size: 12px; font-weight: 600; }
+.kdoc-html-title { margin: 0; font-size: 32px; letter-spacing: -.02em; color: var(--kb-ink); }
+.kdoc-html-desc { margin: 0; font-size: 14px; line-height: 1.65; color: var(--kb-muted); max-width: 760px; }
+.kdoc-html-meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--kb-faint); }
+.kdoc-html-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 6px; }
+.kdoc-html-frame { width: 100%; height: min(72vh, 760px); border: 1px solid var(--kb-line); border-radius: 14px; background: #fff; box-shadow: 0 12px 32px rgba(15, 23, 42, .08); }
 </style>

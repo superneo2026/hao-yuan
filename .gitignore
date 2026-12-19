@@ -16,6 +16,9 @@ venv/
 api/data/*
 api/data-*/
 !api/data/.gitkeep
+# AI-generated standalone HTML pages (never commit to git)
+api/data/ai-html-pages/
+api/data/html-pages/
 *.db
 *.db-wal
 *.db-shm

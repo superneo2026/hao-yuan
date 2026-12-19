@@ -1,7 +1,7 @@
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api } from '../api/client'
+import { api, knowledgeHtmlPageUrl } from '../api/client'
 import { toast } from '../stores/app'
 import { countDescendants } from '../knowledge/utils.js'
 import Icon from '../components/Icon.vue'
@@ -51,6 +51,30 @@ const globalDocs = ref([])
 const globalTotal = ref(0)
 const globalLoading = ref(false)
 
+const htmlPages = ref([])
+const htmlTotal = ref(0)
+const htmlPage = ref(1)
+const htmlPageSize = ref(12)
+const htmlTotalPages = ref(1)
+const htmlQuery = ref('')
+const htmlLoading = ref(false)
+const htmlJump = ref('')
+let htmlSearchTimer = null
+const htmlPageList = computed(() => {
+  const total = Math.max(1, htmlTotalPages.value || 1)
+  const cur = htmlPage.value || 1
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1)
+  const out = []
+  if (cur <= 4) {
+    out.push(1, 2, 3, 4, 5, '…', total)
+  } else if (cur >= total - 3) {
+    out.push(1, '…', total - 4, total - 3, total - 2, total - 1, total)
+  } else {
+    out.push(1, '…', cur - 1, cur, cur + 1, '…', total)
+  }
+  return out
+})
+
 
 
 
@@ -89,6 +113,7 @@ const suggestions = computed(() => {
 const crumbs = computed(() => {
   if (nav.value === 'starred') return ['我的收藏']
   if (nav.value === 'library') return ['全部文档']
+  if (nav.value === 'html') return ['HTML页面']
   if (nav.value === 'tags') return activeTag.value ? ['标签', activeTag.value] : ['标签']
   if (nav.value === 'search') return ['检索结果']
   return ['知识库']
@@ -120,6 +145,12 @@ function fmtNum(value) {
   if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
   return String(n)
+}
+function fmtSize(value) {
+  const n = Number(value) || 0
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${n} B`
 }
 function fmtDate(value) {
   if (!value) return '—'
@@ -610,10 +641,23 @@ async function applyRoute() {
     router.replace({ name: 'knowledge-doc', params: { docId: legacyDoc } })
     return
   }
+  if (route.name === 'knowledge-html') {
+    nav.value = 'html'
+    activeBaseId.value = ''
+    activeFolderId.value = null
+    activeTag.value = ''
+    await loadHtmlPages(1)
+    if (scrollRef.value) scrollRef.value.scrollTop = 0
+    return
+  }
   nav.value = 'home'
 }
 
 function goHome() {
+  if (route.name === 'knowledge-html') {
+    router.push({ name: 'knowledge' }).catch(() => {})
+    return
+  }
   nav.value = 'home'
   activeBaseId.value = ''
   activeFolderId.value = null
@@ -701,6 +745,94 @@ async function openLibrary() {
   sidebarOpen.value = false
   await loadGlobal({})
   if (scrollRef.value) scrollRef.value.scrollTop = 0
+}
+async function loadHtmlPages(page = htmlPage.value, options = {}) {
+  const silent = !!options.silent
+  if (!silent) htmlLoading.value = true
+  try {
+    const res = await api.knowledgeHtmlPages({
+      page,
+      page_size: htmlPageSize.value,
+      q: htmlQuery.value.trim()
+    })
+    htmlPages.value = res.items || res.pages || []
+    htmlTotal.value = Number(res.total) || 0
+    htmlPage.value = Number(res.page) || 1
+    htmlTotalPages.value = Math.max(1, Number(res.total_pages) || 1)
+  } catch (error) {
+    if (!silent) {
+      htmlPages.value = []
+      htmlTotal.value = 0
+      htmlPage.value = 1
+      htmlTotalPages.value = 1
+      toast(error.message || '加载 HTML 页面失败', 'bad', 4000)
+    }
+  } finally {
+    if (!silent) htmlLoading.value = false
+  }
+}
+async function openHtmlPages() {
+  sidebarOpen.value = false
+  if (route.name !== 'knowledge-html') {
+    await router.push({ name: 'knowledge-html' })
+    return
+  }
+  nav.value = 'html'
+  activeBaseId.value = ''
+  activeTag.value = ''
+  await loadHtmlPages(1)
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
+}
+async function openHtmlSourcesDir() {
+  try {
+    const res = await api.openKnowledgeHtmlPagesDir()
+    toast(`已打开源文件路径：${res?.path || ''}`, 'good', 2800)
+  } catch (error) {
+    toast(error.message || '打开源文件路径失败', 'bad', 4000)
+  }
+}
+async function openHtmlLocation(item) {
+  if (!item?.id) return
+  if (item.exists === false) {
+    toast('源文件已被删除', 'warn', 2600)
+    return
+  }
+  try {
+    const res = await api.openKnowledgeHtmlPageLocation(item.id)
+    toast(`已打开源文件位置：${res?.path || ''}`, 'good', 2800)
+  } catch (error) {
+    toast(error.message || '打开源文件位置失败', 'bad', 4000)
+  }
+}
+function onHtmlQueryInput() {
+  clearTimeout(htmlSearchTimer)
+  htmlSearchTimer = setTimeout(() => loadHtmlPages(1), 300)
+}
+function resetHtmlSearch() {
+  clearTimeout(htmlSearchTimer)
+  htmlQuery.value = ''
+  loadHtmlPages(1)
+}
+function htmlGoPage(page) {
+  const target = Math.max(1, Math.min(htmlTotalPages.value || 1, Number(page) || 1))
+  if (target === htmlPage.value && htmlLoading.value) return
+  loadHtmlPages(target)
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
+}
+function htmlJumpTo() {
+  const value = Number(String(htmlJump.value || '').trim())
+  if (!value) return
+  htmlJump.value = ''
+  htmlGoPage(value)
+}
+function openHtmlPage(item) {
+  if (item?.exists === false) {
+    toast('源文件已被删除', 'warn', 2600)
+    return
+  }
+  const url = knowledgeHtmlPageUrl(item, 'view')
+  if (!url) return
+  window.open(url, '_blank', 'noopener,noreferrer')
 }
 function goTags() {
   nav.value = 'tags'
@@ -830,6 +962,14 @@ function askDeleteFolder(folder) {
   confirm.id = folder.id
   confirm.title = folder.name || '未命名文件夹'
 }
+function askDeleteHtml(item) {
+  if (!item?.id) return
+  confirm.open = true
+  confirm.kind = 'html'
+  confirm.id = item.id
+  confirm.title = item.title || 'HTML 页面'
+  confirm.extra = item.exists === false
+}
 async function confirmDelete() {
   const { kind, id } = confirm
   try {
@@ -845,12 +985,16 @@ async function confirmDelete() {
       if (activeFolderId.value === id) activeFolderId.value = null
       folderModal.value = false
       toast('文件夹已删除', 'good')
+    } else if (kind === 'html') {
+      await api.deleteKnowledgeHtmlPage(id)
+      toast('HTML 页面已删除', 'good')
     } else {
       await api.trashKnowledgeDoc(id)
       toast('文档已移入回收站', 'good')
     }
     confirm.open = false
     await refresh()
+    if (kind === 'html') await loadHtmlPages(htmlPage.value)
     if (nav.value === 'starred') await loadGlobal({ starred: true })
     if (nav.value === 'library') await loadGlobal({})
     if (nav.value === 'tags' && activeTag.value) await loadGlobal({ tag: activeTag.value })
@@ -962,9 +1106,40 @@ async function uploadFile(event) {
   }
 }
 
+function onKnowledgeVisible() {
+  if (document.visibilityState === 'visible' && !loading.value) {
+    refresh()
+    if (nav.value === 'html') loadHtmlPages()
+  }
+}
+
+watch(
+  () => route.name,
+  (name, prev) => {
+    if (name === prev) return
+    if (name === 'knowledge' || name === 'knowledge-html') applyRoute()
+  }
+)
+
+let htmlPollTimer = null
+
 onMounted(async () => {
   await refresh()
   await applyRoute()
+  document.addEventListener('visibilitychange', onKnowledgeVisible)
+  window.addEventListener('focus', onKnowledgeVisible)
+  htmlPollTimer = setInterval(() => {
+    if (route.name === 'knowledge-html' && nav.value === 'html' && document.visibilityState === 'visible' && !htmlLoading.value) {
+      loadHtmlPages(htmlPage.value, { silent: true })
+    }
+  }, 5000)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onKnowledgeVisible)
+  window.removeEventListener('focus', onKnowledgeVisible)
+  if (htmlPollTimer) clearInterval(htmlPollTimer)
+  htmlPollTimer = null
 })
 </script>
 
@@ -998,6 +1173,10 @@ onMounted(async () => {
           <button class="folder-row all" @click="enterBase('')">
             <Icon name="file" :size="13" /> 未归属具体知识库的文档
             <span class="folder-count">{{ stats.standalone || 0 }}</span>
+          </button>
+          <button class="folder-row all html-entry" :class="{ active: nav === 'html' }" @click="openHtmlPages">
+            <Icon name="code" :size="13" /> HTML页面
+            <span class="folder-count">{{ htmlTotal || '—' }}</span>
           </button>
         </div>
 
@@ -1153,6 +1332,7 @@ onMounted(async () => {
               <div class="hero-actions">
                 <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建文档</button>
                 <button class="btn ghost sm" @click="openCreateDoc('')"><Icon name="file" :size="14" /> 默认知识库</button>
+                <button class="btn ghost sm" @click="openHtmlPages"><Icon name="code" :size="14" /> HTML页面</button>
                 <button class="btn ghost sm" @click="openBaseModal()"><Icon name="database" :size="14" /> 创建知识库</button>
                 <button class="btn ghost sm" :disabled="loading" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
               </div>
@@ -1340,6 +1520,85 @@ onMounted(async () => {
             </div>
           </template>
         </div>
+
+        <!-- ============ HTML PAGES ============ -->
+        <div v-else-if="nav === 'html'" class="list-view html-view">
+          <div class="section-head">
+            <h2><Icon name="code" :size="16" /> HTML页面</h2>
+            <span class="result-count">{{ htmlTotal }} 个页面</span>
+          </div>
+          <div class="html-toolbar">
+            <div class="html-search">
+              <Icon name="search" :size="15" />
+              <input v-model="htmlQuery" placeholder="搜索 HTML 页面标题或描述…" @input="onHtmlQueryInput" @keydown.enter.prevent="loadHtmlPages(1)" />
+              <button v-if="htmlQuery" class="clear-mini" @click="resetHtmlSearch"><Icon name="close" :size="12" /></button>
+            </div>
+            <select v-model.number="htmlPageSize" class="html-size" @change="loadHtmlPages(1)">
+              <option :value="12">12 / 页</option>
+              <option :value="24">24 / 页</option>
+              <option :value="48">48 / 页</option>
+            </select>
+            <button type="button" class="btn ghost sm html-dir-btn" title="打开 HTML 源文件所在目录" @click="openHtmlSourcesDir">
+              <Icon name="folder" :size="14" /> 打开源文件路径
+            </button>
+          </div>
+          <div v-if="htmlLoading" class="loading-block"><span class="spin"><Icon name="refresh" :size="20" /></span> 正在加载 HTML 页面…</div>
+          <div v-else-if="!htmlPages.length" class="empty-inline large">
+            <Icon name="code" :size="30" />
+            <b>还没有 HTML 页面</b>
+            <p>在 AI 对话框输入 #，选择「HTML页面」，让 AI 生成精美页面；生成后会自动出现在这里并归属到知识库。</p>
+          </div>
+          <div v-else class="html-grid">
+            <article v-for="item in htmlPages" :key="item.id" class="html-card" :class="{ deleted: item.exists === false }" @click="openHtmlPage(item)">
+              <span class="html-card-ico"><Icon name="code" :size="18" /></span>
+              <div class="html-card-body">
+                <div class="html-card-title">
+                  <b>{{ item.title }}</b>
+                  <span v-if="item.exists === false" class="html-deleted-pill">源文件已删除</span>
+                  <template v-else>
+                    <button type="button" class="html-locate-btn" title="打开源文件位置" @click.stop="openHtmlLocation(item)">
+                      <Icon name="folder" :size="12" /> 源文件
+                    </button>
+                    <span class="html-open-pill">打开 <Icon name="arrow-right" :size="11" /></span>
+                  </template>
+                  <button type="button" class="html-delete-btn" title="删除 HTML 页面" @click.stop="askDeleteHtml(item)">
+                    <Icon name="trash" :size="12" />
+                  </button>
+                </div>
+                <p class="html-card-desc">{{ item.description || 'AI 生成的独立 HTML 页面' }}</p>
+                <div class="doc-card-meta">
+                  <span class="meta-item"><Icon name="database" :size="11" /> {{ item.base_name || '默认知识库' }}</span>
+                  <span class="meta-item"><Icon name="clock" :size="11" /> {{ timeAgo(item.updated_at || item.created_at) }}</span>
+                  <span class="meta-item">{{ fmtSize(item.size) }}</span>
+                </div>
+              </div>
+            </article>
+          </div>
+          <div v-if="!htmlLoading && htmlPages.length" class="html-pager">
+            <span class="pager-info">第 {{ htmlPage }} / {{ htmlTotalPages }} 页 · 共 {{ htmlTotal }} 个页面</span>
+            <div class="pager-btns">
+              <button type="button" class="pager-btn" :disabled="htmlPage <= 1" @click="htmlGoPage(htmlPage - 1)">上一页</button>
+              <template v-for="(item, index) in htmlPageList" :key="`${item}-${index}`">
+                <span v-if="item === '…'" class="pager-ellipsis">…</span>
+                <button
+                  v-else
+                  type="button"
+                  class="pager-btn num"
+                  :class="{ active: item === htmlPage }"
+                  @click="htmlGoPage(item)"
+                >
+                  {{ item }}
+                </button>
+              </template>
+              <button type="button" class="pager-btn" :disabled="htmlPage >= htmlTotalPages" @click="htmlGoPage(htmlPage + 1)">下一页</button>
+            </div>
+            <div class="pager-jump">
+              <span>跳至</span>
+              <input v-model="htmlJump" inputmode="numeric" placeholder="页码" @keydown.enter.prevent="htmlJumpTo" />
+              <button type="button" class="pager-btn" @click="htmlJumpTo">前往</button>
+            </div>
+          </div>
+        </div>
       </div>
 
     </section>
@@ -1462,6 +1721,11 @@ onMounted(async () => {
         <div class="modal-body">
           <p v-if="confirm.kind === 'base'" class="confirm-text">删除知识库「{{ confirm.title }}」及其全部 {{ baseDocCount(confirm.id) }} 篇文档？此操作不可撤销。</p>
           <p v-else-if="confirm.kind === 'folder'" class="confirm-text">删除文件夹「{{ confirm.title }}」？其中的文档会移到根目录。</p>
+          <p v-else-if="confirm.kind === 'html'" class="confirm-text">
+            确定删除 HTML 页面「{{ confirm.title }}」吗？
+            <template v-if="confirm.extra">当前源文件已不存在，将删除该链接记录。</template>
+            <template v-else>将同时删除 HTML 源文件和知识库中的链接记录，此操作不可恢复。</template>
+          </p>
           <p v-else class="confirm-text">
             删除文档「{{ confirm.title }}」？<template v-if="confirm.extra">该文档包含 {{ confirm.extra }} 个子文档，将一并移入回收站；</template>删除后可在知识库回收站中恢复。
           </p>
@@ -1902,5 +2166,46 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
   .hero-quick span { display: none; }
   .home-cols { gap: 14px; }
   .panel-block { padding: 15px; }
+}
+.html-entry.active { color: var(--brand); background: var(--brand-soft); border-color: var(--brand-line); }
+.html-toolbar { display: flex; align-items: center; gap: 10px; margin: 12px 0 14px; flex-wrap: wrap; }
+.html-search { flex: 1; min-width: 220px; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--muted); }
+.html-search:focus-within { border-color: var(--brand-line); box-shadow: 0 0 0 3px var(--brand-soft); }
+.html-search input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; color: var(--ink); font: inherit; font-size: 13px; }
+.html-size { height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 12.5px; cursor: pointer; }
+.html-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.html-card { display: flex; align-items: flex-start; gap: 12px; padding: 15px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); cursor: pointer; transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease; }
+.html-card:hover { transform: translateY(-2px); border-color: var(--brand-line); box-shadow: 0 12px 28px color-mix(in srgb, var(--brand) 12%, transparent); }
+.html-card.deleted { opacity: .78; border-style: dashed; cursor: not-allowed; }
+.html-card.deleted:hover { transform: none; border-color: var(--line); box-shadow: none; }
+.html-card.deleted .html-card-ico { background: color-mix(in srgb, var(--danger, #ef4444) 12%, transparent); color: var(--danger, #ef4444); }
+.html-card.deleted .html-card-title b { color: var(--muted); text-decoration: line-through; }
+.html-deleted-pill { display: inline-flex; align-items: center; flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--danger, #ef4444) 12%, transparent); color: var(--danger, #ef4444); border: 1px solid color-mix(in srgb, var(--danger, #ef4444) 30%, transparent); font-size: 10.5px; font-weight: 600; }
+.html-card-ico { flex: 0 0 38px; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 11px; background: color-mix(in srgb, #f59e0b 16%, transparent); color: #b45309; }
+.html-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.html-card-title { display: flex; align-items: center; gap: 8px; }
+.html-card-title b { flex: 1; min-width: 0; font-size: 14px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.html-open-pill { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); font-size: 10.5px; font-weight: 600; }
+.html-locate-btn { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; height: 22px; padding: 0 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); color: var(--muted); font: inherit; font-size: 10.5px; cursor: pointer; }
+.html-locate-btn:hover { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.html-delete-btn { display: inline-grid; place-items: center; flex: 0 0 auto; width: 22px; height: 22px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); color: var(--muted); cursor: pointer; transition: .14s ease; }
+.html-delete-btn:hover { color: var(--danger, #ef4444); border-color: color-mix(in srgb, var(--danger, #ef4444) 36%, transparent); background: color-mix(in srgb, var(--danger, #ef4444) 10%, transparent); }
+.html-dir-btn { height: 36px; border-radius: 10px; white-space: nowrap; }
+.html-card-desc { margin: 0; font-size: 12px; line-height: 1.55; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 37px; }
+.html-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 20px; padding: 12px 4px 4px; border-top: 1px solid var(--line); }
+.pager-info { font-size: 12px; color: var(--muted); }
+.pager-btns { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.pager-btn { height: 30px; min-width: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; transition: .14s ease; }
+.pager-btn:hover:not(:disabled) { border-color: var(--brand-line); color: var(--brand); }
+.pager-btn:disabled { opacity: .45; cursor: not-allowed; }
+.pager-btn.num { padding: 0 8px; }
+.pager-btn.active { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+.pager-ellipsis { padding: 0 2px; color: var(--faint); font-size: 12px; }
+.pager-jump { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.pager-jump input { width: 58px; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 12px; outline: none; text-align: center; }
+.pager-jump input:focus { border-color: var(--brand-line); box-shadow: 0 0 0 3px var(--brand-soft); }
+@media (max-width: 720px) {
+  .html-grid { grid-template-columns: 1fr; }
+  .html-pager { justify-content: center; }
 }
 </style>

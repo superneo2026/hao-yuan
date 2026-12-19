@@ -162,6 +162,12 @@ class MentionRef(BaseModel):
     label: str = ""
 
 
+class MentionHtml(BaseModel):
+    id: str
+    title: str = ""
+    base_name: str = ""
+
+
 class MentionTeam(BaseModel):
     name: str
     label: str = ""
@@ -173,10 +179,12 @@ class MessageSend(BaseModel):
     locale: str = ""
     agents: list[MentionAgent] = []
     docs: list[MentionDoc] = []
+    html_pages: list[MentionHtml] = []
     skills: list[MentionRef] = []
     connectors: list[MentionRef] = []
     teams: list[MentionTeam] = []
     agent: str = ""
+    output: dict[str, Any] = {}
 
 
 class TitleBody(BaseModel):
@@ -670,6 +678,20 @@ def _mention_meta(body: MessageSend) -> dict[str, Any]:
                 "base_name": (item.base_name or "").strip(),
             }
         )
+    html_pages: list[dict[str, str]] = []
+    seen_html: set[str] = set()
+    for item in body.html_pages or []:
+        page_id = (item.id or "").strip()
+        if not page_id or page_id in seen_html:
+            continue
+        seen_html.add(page_id)
+        html_pages.append(
+            {
+                "id": page_id,
+                "title": (item.title or "").strip(),
+                "base_name": (item.base_name or "").strip(),
+            }
+        )
     skills = _mention_refs(body.skills or [], set())
     connectors = _mention_refs(body.connectors or [], set())
     teams: list[dict[str, Any]] = []
@@ -698,10 +720,21 @@ def _mention_meta(body: MessageSend) -> dict[str, Any]:
         meta["team_mentions"] = teams
     if docs:
         meta["doc_mentions"] = docs
+    if html_pages:
+        meta["html_mentions"] = html_pages
     if skills:
         meta["skill_mentions"] = skills
     if connectors:
         meta["connector_mentions"] = connectors
+    raw_output = body.output if isinstance(body.output, dict) else {}
+    output_mode = str(raw_output.get("mode") or "").strip().lower()
+    if output_mode in {"kb", "html"}:
+        output = {"mode": output_mode}
+        for key in ("base_id", "folder_id", "parent_doc_id", "title", "description"):
+            value = str(raw_output.get(key) or "").strip()
+            if value:
+                output[key] = value[:200] if key == "title" else value[:400]
+        meta["output_target"] = output
     return meta
 
 

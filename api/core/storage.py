@@ -560,6 +560,26 @@ class Storage:
         row = await self._one("SELECT rowid AS seq, * FROM messages WHERE id=?", (mid,))
         return row or {}
 
+    async def update_message(
+        self, message_id: str, content: str | None = None, meta: Any = None
+    ) -> None:
+        sets: list[str] = []
+        params: list[Any] = []
+        if content is not None:
+            sets.append("content=?")
+            params.append(redact_text(content))
+        if meta is not None:
+            if not isinstance(meta, str):
+                meta = json.dumps(redact_value(meta), ensure_ascii=False)
+            else:
+                meta = redact_text(meta)
+            sets.append("meta=?")
+            params.append(meta)
+        if not sets:
+            return
+        params.append(message_id)
+        await self._write(f"UPDATE messages SET {', '.join(sets)} WHERE id=?", tuple(params))
+
     async def update_message_usage(
         self, message_id: str, usage: dict[str, Any], cost_est: float = 0.0
     ) -> None:

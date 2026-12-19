@@ -19,6 +19,17 @@ const copied = ref(false)
 let copiedTimer = null
 
 const docs = computed(() => props.meta?.doc_mentions || [])
+const htmlPages = computed(() => props.meta?.html_mentions || [])
+const outputTarget = computed(() => {
+  const target = props.meta?.output_target
+  return target && (target.mode === 'kb' || target.mode === 'html') ? target : null
+})
+const outputTargetLabel = computed(() => {
+  const target = outputTarget.value
+  if (!target) return ''
+  const base = target.mode === 'html' ? '# 输出到 HTML 页面' : '# 输出到知识库文档'
+  return target.title ? `${base} · ${target.title}` : base
+})
 const roles = computed(() => props.meta?.agent_mentions || [])
 const teams = computed(() => props.meta?.team_mentions || [])
 const skills = computed(() => props.meta?.skill_mentions || [])
@@ -94,6 +105,7 @@ function rawPrompt() {
 
 function composedText() {
   const blocks = [props.content || '']
+  if (outputTarget.value) blocks.push(outputTargetLabel.value)
   if (docs.value.length) blocks.push(rawPrompt())
   if (others.value.length) {
     blocks.push(`${t('chat.sentRefList', {}, '引用项')}：${others.value.map((item) => item.label).join('、')}`)
@@ -159,7 +171,10 @@ onMounted(async () => {
     width="680px"
     @close="emit('close')"
   >
-    <div v-if="summaryParts.length" class="sent-summary">
+    <div v-if="summaryParts.length || outputTarget" class="sent-summary">
+      <span v-if="outputTarget" class="sent-badge output" :class="outputTarget.mode">
+        <Icon :name="outputTarget.mode === 'html' ? 'code' : 'book'" :size="11" />{{ outputTargetLabel }}
+      </span>
       <span v-for="part in summaryParts" :key="part.key" class="sent-badge" :class="part.key">
         <Icon :name="part.icon" :size="11" />{{ part.label }} {{ part.n }}
       </span>
@@ -193,9 +208,12 @@ onMounted(async () => {
       </article>
     </section>
 
-    <section v-if="others.length" class="sent-section">
+    <section v-if="others.length || htmlPages.length" class="sent-section">
       <div class="sent-label"><Icon name="layers" :size="12" />{{ t('chat.sentOthers', {}, '其他引用') }}</div>
       <div class="sent-chips">
+        <span v-for="page in htmlPages" :key="'html-' + page.id" class="sent-chip html">
+          <Icon name="code" :size="11" />{{ page.title || page.id }}
+        </span>
         <span v-for="item in others" :key="item.key" class="sent-chip" :class="item.kind">
           <Icon :name="item.icon" :size="11" />{{ item.label }}
         </span>
@@ -227,6 +245,9 @@ onMounted(async () => {
 .sent-badge.role { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .sent-badge.team, .sent-badge.skill { color: var(--brand-2, #a78bfa); border-color: color-mix(in srgb, var(--brand-2, #a78bfa) 32%, transparent); background: color-mix(in srgb, var(--brand-2, #a78bfa) 12%, transparent); }
 .sent-badge.connector { color: var(--warn, #f59e0b); border-color: color-mix(in srgb, var(--warn, #f59e0b) 32%, transparent); background: color-mix(in srgb, var(--warn, #f59e0b) 12%, transparent); }
+.sent-badge.output { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.sent-badge.output.html { color: #b45309; border-color: color-mix(in srgb, #f59e0b 34%, transparent); background: color-mix(in srgb, #f59e0b 14%, transparent); }
+.sent-chip.html { color: #b45309; border-color: color-mix(in srgb, #f59e0b 34%, transparent); background: color-mix(in srgb, #f59e0b 14%, transparent); }
 .sent-section { margin-bottom: 16px; }
 .sent-label { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12px; font-weight: 650; color: var(--ink); }
 .sent-count { font-size: 10px; color: var(--brand); background: var(--brand-soft); border: 1px solid var(--brand-line); padding: 0 6px; border-radius: 999px; }
