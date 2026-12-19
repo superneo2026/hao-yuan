@@ -1,8 +1,10 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useKnowledge } from '../../knowledge/store.js'
-import { baseColor, gradient, initial, buildTreeRows, fmtNum } from '../../knowledge/utils.js'
+import { baseColor, gradient, initial, buildTreeRows, countDescendants, fmtNum } from '../../knowledge/utils.js'
 import KbIcon from '../KbIcon.vue'
+import MoveModal from './MoveModal.vue'
+import ConfirmModal from './ConfirmModal.vue'
 
 const props = defineProps({
   baseId: { type: String, default: '' },
@@ -25,7 +27,8 @@ const emit = defineEmits([
   'share-base',
   'heading-click',
   'create-doc',
-  'create-folder'
+  'create-folder',
+  'doc-moved'
 ])
 
 const { state, treeOf, baseOf, toggleExpanded, expandAll, renameNode, moveNode, duplicateDoc, toggleStar, togglePin, trashDoc, removeFolder } = useKnowledge()
@@ -41,7 +44,12 @@ const renaming = reactive({ id: '', kind: '', value: '' })
 const drag = reactive({ id: '', kind: '' })
 const drop = reactive({ id: '', zone: '' })
 const rowMenu = reactive({ open: false, x: 0, y: 0, row: null })
+const moveDoc = ref(null)
+const deleteTarget = ref(null)
+const deleting = ref(false)
+const deleteSubCount = computed(() => countDescendants(tree.value, deleteTarget.value?.id))
 
+const isStandalone = computed(() => !props.baseId)
 const base = computed(() => baseOf(props.baseId))
 const tree = computed(() => treeOf(props.baseId))
 const rows = computed(() => {
@@ -64,6 +72,7 @@ const rowMenuItems = computed(() => {
   const items = [{ id: 'create', label: row.type === 'doc' ? '新建子页面' : '新建文档', icon: 'plus' }]
   items.push({ id: 'rename', label: '重命名', icon: 'edit' })
   if (row.type === 'doc') {
+    items.push({ id: 'move', label: '移动到…', icon: 'move' })
     items.push({ id: 'duplicate', label: '创建副本', icon: 'copy' })
     items.push({ id: 'star', label: row.doc.starred ? '取消收藏' : '添加到收藏', icon: 'star' })
     items.push({ id: 'pin', label: row.doc.pinned ? '取消置顶' : '添加到“置顶”', icon: 'pin' })
@@ -144,12 +153,13 @@ async function runRowAction(id) {
   try {
     if (id === 'create') quickCreate(row)
     else if (id === 'rename') startRename(row)
+    else if (id === 'move') moveDoc.value = row.doc
     else if (id === 'duplicate') await duplicateDoc(row.id, props.baseId)
     else if (id === 'star') await toggleStar(row.id)
     else if (id === 'pin') await togglePin(row.id, props.baseId)
     else if (id === 'copy-link') emit('copy-link', row.id)
     else if (id === 'delete') {
-      if (row.type === 'doc') await trashDoc(row.id, props.baseId)
+      if (row.type === 'doc') deleteTarget.value = row.doc
       else await removeFolder(row.id, props.baseId)
     }
   } catch (error) {
@@ -242,6 +252,27 @@ async function onDrop(event, row) {
   }
 }
 
+function onMoved() {
+  const id = moveDoc.value?.id || ''
+  moveDoc.value = null
+  if (id) emit('doc-moved', id)
+}
+
+async function confirmDeleteDoc() {
+  const target = deleteTarget.value
+  if (!target || deleting.value) return
+  deleting.value = true
+  try {
+    await trashDoc(target.id, props.baseId)
+    deleteTarget.value = null
+    if (target.id === props.docId) emit('open-base', props.baseId)
+  } catch (error) {
+    emit('error', error)
+  } finally {
+    deleting.value = false
+  }
+}
+
 function toggleSettings() {
   settingsOpen.value = !settingsOpen.value
   statsOpen.value = false
@@ -281,8 +312,18 @@ watch(
           <KbIcon name="chevron-down" :size="12" />
         </button>
         <div v-if="baseMenuOpen" class="kwt-pop" @click="baseMenuOpen = false">
-          <button type="button" class="kwt-pop-item" @click="emit('open-base', baseId)"><KbIcon name="home" :size="15" /> 知识库首页</button>
+          <button type="button" class="kwt-pop-item" @click="emit('open-base', baseId)"><KbIcon name="home" :size="15" /> {{ isStandalone ? '默认知识库首页' : '知识库首页' }}</button>
           <div class="kwt-pop-title">切换知识库</div>
+          <button
+            type="button"
+            class="kwt-pop-item"
+            :class="{ active: isStandalone }"
+            @click="emit('switch-base', '')"
+          >
+            <span class="kwt-dot" :style="{ background: baseColor(baseOf('')) }"></span>
+            <span class="truncate">默认知识库</span>
+            <em>{{ state.standaloneCount }}</em>
+          </button>
           <button
             v-for="item in state.bases"
             :key="item.id"
@@ -314,8 +355,9 @@ watch(
           <button type="button" title="目录设置" @click="toggleSettings"><KbIcon name="settings" :size="15" /></button>
         </div>
         <div v-if="createMenuOpen" class="kwt-pop kwt-pop-right" @click="createMenuOpen = false">
-          <button type="button" class="kwt-pop-item" @click="emit('create-doc', { baseId })"><KbIcon name="doc" :size="15" /> 新建文档</button>
-          <button type="button" class="kwt-pop-item" @click="emit('create-folder', { baseId })"><KbIcon name="folder" :size="15" /> 新建文件夹</button>
+          <button type="button" class="kwt-pop-item" @click="emit('create-doc', { baseId })"><KbIcon name="doc" :size="15" /> {{ isStandalone ? '新建默认知识库' : '新建文档' }}</button>
+          <button type="button" class="kwt-pop-item" @click="emit('create-doc', { baseId: '' })"><KbIcon name="doc" :size="15" /> 新建默认知识库</button>
+          <button v-if="!isStandalone" type="button" class="kwt-pop-item" @click="emit('create-folder', { baseId })"><KbIcon name="folder" :size="15" /> 新建文件夹</button>
         </div>
       </div>
 
@@ -368,7 +410,7 @@ watch(
             <button type="button" title="更多" @click="openRowMenu($event, row)"><KbIcon name="more" :size="14" /></button>
           </span>
         </div>
-        <div v-if="!rows.length" class="kwt-empty">{{ query ? '没有匹配的页面' : '这个知识库还没有文档' }}</div>
+        <div v-if="!rows.length" class="kwt-empty">{{ query ? '没有匹配的页面' : (isStandalone ? '还没有默认知识库' : '这个知识库还没有文档') }}</div>
       </div>
     </template>
 
@@ -428,6 +470,19 @@ watch(
         </button>
       </div>
     </Teleport>
+    <MoveModal v-if="moveDoc" :doc="moveDoc" @close="moveDoc = null" @moved="onMoved" />
+    <ConfirmModal
+      v-if="deleteTarget"
+      title="移入回收站"
+      :message="`确定删除「${deleteTarget.title || '无标题页面'}」吗？`"
+      :warn="deleteSubCount ? `该文档包含 ${deleteSubCount} 个子文档，将一并移入回收站。` : ''"
+      confirm-text="删除"
+      :busy="deleting"
+      @close="deleteTarget = null"
+      @confirm="confirmDeleteDoc"
+    >
+      删除后可在回收站中恢复。
+    </ConfirmModal>
   </aside>
 </template>
 

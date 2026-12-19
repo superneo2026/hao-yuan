@@ -6,11 +6,11 @@
 - Deploy latest: `deploy\update.bat` (Windows) / `bash deploy/update.sh` (Linux) — pulls, reinstalls deps, rebuilds web, restarts
 - Engine smoke: `python api/haoyuan_engine.py serve --port 8199 --detach --no-web --data-dir <tmp>` then `status --data-dir <tmp>` and `stop --data-dir <tmp>`
 - Cross-platform engine shim: `node bin/haoyuan-engine.js <command>`
-- Backend tests: `cd api && python -m pytest -q` (includes `tests/test_engine.py`)
+- Backend tests: `cd api && python -m pytest -q` (includes `tests/test_engine.py`; dev deps: `pip install -r api/requirements-dev.txt`)
 - Terminal CLI/TUI tests: `cd . && npm test` (version + TUI renderer/input/event reducer)
 - Backend run: `cd api && python main.py` (base port 8030, env `HAOYUAN_PORT`; auto +1 when busy, actual port written to `api/data/runtime.json`)
 - Frontend dev: `cd web && npm run dev` (base port 8130, env `HAOYUAN_WEB_PORT`; auto +1 when busy, proxies `/api`, `/docs` and `/ws` to `HAOYUAN_API_PORT` or `runtime.json` `api_port`)
-- Frontend build: `cd web && npm run build`
+- Frontend build: `cd web && npm run build` (i18n key check: `cd web && npm run check:i18n`)
 - Production: build the frontend, then run the API; the API serves `web/dist` at `/`.
 - Extension center (separate repo `../haoyuan-extension`, service `haoyuan-extension` on port 8182): `cd ../haoyuan-extension && python main.py` (env `PLUGIN_CENTER_PORT`). The API connects to it via `HAOYUAN_PLUGIN_CENTER_URL` (default `https://extension.hao-yuan.net`).
 

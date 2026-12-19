@@ -25,7 +25,7 @@ from core import connector_runtime as runtime
 from core import connector_vault as vault
 from core.connector_http import ConnectorError
 from core.plugin_contract import validate_manifest
-from extensions.marketplace import (
+from core.market_safety import (
     MANIFEST_MAX_BYTES,
     SKIP_DIRS,
     SKIP_NAMES,

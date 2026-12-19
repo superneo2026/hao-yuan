@@ -4,11 +4,12 @@ import { useRouter } from 'vue-router'
 import { api } from '../../api/client'
 import { state as appState, toast } from '../../stores/app'
 import { useKnowledge } from '../../knowledge/store.js'
-import { baseColor, gradient, initial, buildTreeRows, timeAgo, fmtNum, copyText } from '../../knowledge/utils.js'
+import { baseColor, gradient, initial, buildTreeRows, countDescendants, timeAgo, fmtNum, copyText } from '../../knowledge/utils.js'
 import KnowledgeHeader from './KnowledgeHeader.vue'
 import KbIcon from '../KbIcon.vue'
 import TemplateModal from './TemplateModal.vue'
 import BaseModal from './BaseModal.vue'
+import ConfirmModal from './ConfirmModal.vue'
 
 const props = defineProps({
   baseId: { type: String, required: true },
@@ -28,6 +29,10 @@ const view = ref('list')
 const templateOpen = ref(false)
 const baseModalOpen = ref(false)
 const loading = ref(false)
+const deleteTarget = ref(null)
+const deleting = ref(false)
+
+const deleteSubCount = computed(() => countDescendants(tree.value, deleteTarget.value?.id))
 
 const base = computed(() => baseOf(props.baseId))
 const tree = computed(() => treeOf(props.baseId))
@@ -48,7 +53,12 @@ const rows = computed(() => {
   return list
 })
 
-const shareLink = computed(() => `${window.location.origin}${window.location.pathname}#/knowledge/base/${encodeURIComponent(props.baseId)}`)
+const isStandalone = computed(() => !props.baseId)
+const shareLink = computed(() =>
+  isStandalone.value
+    ? `${window.location.origin}${window.location.pathname}#/knowledge/standalone`
+    : `${window.location.origin}${window.location.pathname}#/knowledge/base/${encodeURIComponent(props.baseId)}`
+)
 
 const crumbs = computed(() => [{ label: '知识库', action: 'open-knowledge' }, { label: base.value?.name || '知识库' }])
 const subline = computed(() => (base.value ? `更新于 ${timeAgo(base.value.updated_at)} · ${fmtNum(base.value.doc_count)} 篇文档` : ''))
@@ -98,13 +108,22 @@ async function star(row) {
   }
 }
 
-async function remove(row) {
-  if (!window.confirm(`删除「${row.doc.title}」？删除后可在回收站恢复。`)) return
+function remove(row) {
+  deleteTarget.value = row.doc
+}
+
+async function confirmDeleteDoc() {
+  const target = deleteTarget.value
+  if (!target || deleting.value) return
+  deleting.value = true
   try {
-    await trashDoc(row.doc.id, props.baseId)
+    await trashDoc(target.id, props.baseId)
+    deleteTarget.value = null
     emit('changed')
   } catch (error) {
     toast(error.message || '删除失败', 'bad', 4000)
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -122,6 +141,11 @@ async function saveBase(payload) {
 function focusSearch() {
   const input = document.querySelector('.kwb-search input')
   input?.focus()
+}
+
+function goBack() {
+  if (window.history.length > 1) router.back()
+  else router.push('/knowledge')
 }
 
 watch(
@@ -158,8 +182,9 @@ defineExpose({ refresh })
       @search="focusSearch"
       @create="(kind) => (kind === 'template' ? (templateOpen = true) : kind === 'import' ? emit('import') : create(kind))"
       @find="focusSearch"
-      @move="baseModalOpen = true"
-      @info="baseModalOpen = true"
+      @back="goBack"
+      @move="!isStandalone && (baseModalOpen = true)"
+      @info="!isStandalone && (baseModalOpen = true)"
     />
 
     <div class="kwb-scroll">
@@ -177,11 +202,11 @@ defineExpose({ refresh })
             </div>
           </div>
           <div class="kwb-actions">
-            <button type="button" class="kbtn primary" @click="create('doc')"><KbIcon name="plus" :size="15" /> 新建文档</button>
+          <button type="button" class="kbtn primary" @click="create('doc')"><KbIcon name="plus" :size="15" /> {{ isStandalone ? '新建默认知识库' : '新建文档' }}</button>
             <button type="button" class="kbtn" @click="templateOpen = true"><KbIcon name="template" :size="15" /> 模板库</button>
             <button type="button" class="kbtn" @click="emit('import')"><KbIcon name="upload" :size="15" /> 导入</button>
-            <button type="button" class="kbtn" @click="emit('create-folder')"><KbIcon name="folder" :size="15" /> 新建文件夹</button>
-            <button type="button" class="kbtn ghost" title="知识库设置" @click="baseModalOpen = true"><KbIcon name="settings" :size="16" /></button>
+            <button v-if="!isStandalone" type="button" class="kbtn" @click="emit('create-folder')"><KbIcon name="folder" :size="15" /> 新建文件夹</button>
+            <button v-if="!isStandalone" type="button" class="kbtn ghost" title="知识库设置" @click="baseModalOpen = true"><KbIcon name="settings" :size="16" /></button>
           </div>
         </section>
 
@@ -245,9 +270,9 @@ defineExpose({ refresh })
 
         <div v-else class="kempty kwb-empty">
           <KbIcon name="doc" :size="30" />
-          <b>{{ query || tab !== 'all' ? '没有匹配的文档' : '这个知识库还没有文档' }}</b>
+          <b>{{ query || tab !== 'all' ? '没有匹配的文档' : (isStandalone ? '还没有默认知识库' : '这个知识库还没有文档') }}</b>
           <span>{{ query || tab !== 'all' ? '换个筛选条件试试' : '新建文档、套用模板或导入文件，开始积累知识' }}</span>
-          <button type="button" class="kbtn primary" @click="create('doc')"><KbIcon name="plus" :size="15" /> 新建文档</button>
+          <button type="button" class="kbtn primary" @click="create('doc')"><KbIcon name="plus" :size="15" /> {{ isStandalone ? '新建默认知识库' : '新建文档' }}</button>
         </div>
       </div>
       <div v-else class="kempty kwb-empty">
@@ -258,7 +283,19 @@ defineExpose({ refresh })
     </div>
 
     <TemplateModal v-if="templateOpen" @close="templateOpen = false" @pick="createFromTemplate" />
-    <BaseModal v-if="baseModalOpen && base" :base="base" @close="baseModalOpen = false" @save="saveBase" />
+    <BaseModal v-if="baseModalOpen && base && !isStandalone" :base="base" @close="baseModalOpen = false" @save="saveBase" />
+    <ConfirmModal
+      v-if="deleteTarget"
+      title="移入回收站"
+      :message="`确定删除「${deleteTarget.title || '无标题页面'}」吗？`"
+      :warn="deleteSubCount ? `该文档包含 ${deleteSubCount} 个子文档，将一并移入回收站。` : ''"
+      confirm-text="删除"
+      :busy="deleting"
+      @close="deleteTarget = null"
+      @confirm="confirmDeleteDoc"
+    >
+      删除后可在回收站中恢复。
+    </ConfirmModal>
   </div>
 </template>
 

@@ -8,10 +8,15 @@ const state = reactive({
   loadingBases: false,
   loadingTrees: {},
   expanded: {},
+  standaloneCount: 0,
   loaded: false
 })
 
 let pendingBases = null
+
+function treeKey(baseId) {
+  return baseId === null || baseId === undefined ? '' : String(baseId)
+}
 
 async function loadBases(force = false) {
   if (state.loaded && !force) return state.bases
@@ -21,6 +26,7 @@ async function loadBases(force = false) {
     .knowledgeBases()
     .then((res) => {
       state.bases = res.bases || []
+      state.standaloneCount = Number(res.standalone?.doc_count) || 0
       state.loaded = true
       return state.bases
     })
@@ -36,24 +42,36 @@ async function loadBases(force = false) {
 }
 
 async function loadTree(baseId, force = false) {
-  if (!baseId) return null
-  if (state.trees[baseId] && !force) return state.trees[baseId]
-  state.loadingTrees[baseId] = true
+  if (baseId === null || baseId === undefined) return null
+  const id = String(baseId)
+  if (state.trees[id] && !force) return state.trees[id]
+  state.loadingTrees[id] = true
   try {
-    state.trees[baseId] = await api.knowledgeTree(baseId)
+    state.trees[id] = id ? await api.knowledgeTree(id) : await api.knowledgeStandaloneTree()
+    if (!id) state.standaloneCount = (state.trees[id].docs || []).length
   } catch {
-    state.trees[baseId] = { folders: [], docs: [] }
+    state.trees[id] = { folders: [], docs: [] }
   } finally {
-    state.loadingTrees[baseId] = false
+    state.loadingTrees[id] = false
   }
-  return state.trees[baseId]
+  return state.trees[id]
 }
 
 function treeOf(baseId) {
-  return state.trees[baseId] || { folders: [], docs: [] }
+  return state.trees[treeKey(baseId)] || { folders: [], docs: [] }
 }
 
 function baseOf(baseId) {
+  if (baseId === '' || baseId === null || baseId === undefined) {
+    return {
+      id: '',
+      name: '默认知识库',
+      description: '默认收纳未归属具体知识库的文档，可随时移动到任意知识库。',
+      color: '#64748b',
+      doc_count: state.standaloneCount,
+      updated_at: ''
+    }
+  }
   return state.bases.find((item) => item.id === baseId) || null
 }
 
@@ -127,10 +145,13 @@ async function renameNode(kind, id, baseId, value) {
 }
 
 async function moveNode(payload) {
-  await api.moveKnowledgeNode(payload)
+  const targetBase = payload.base_id === null || payload.base_id === undefined ? '' : String(payload.base_id)
+  const sourceBase = payload.from_base_id === null || payload.from_base_id === undefined ? null : String(payload.from_base_id)
+  await api.moveKnowledgeNode({ ...payload, base_id: targetBase })
   if (payload.parent_id) setExpanded(payload.parent_id, true)
   if (payload.parent_doc_id) setExpanded(payload.parent_doc_id, true)
-  await loadTree(payload.base_id, true)
+  await Promise.all([loadBases(true), loadTree(targetBase, true)])
+  if (sourceBase !== null && sourceBase !== targetBase) await loadTree(sourceBase, true)
   toast('已移动', 'good', 1500)
 }
 

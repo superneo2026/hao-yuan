@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { toast } from '../stores/app'
+import { countDescendants } from '../knowledge/utils.js'
 import Icon from '../components/Icon.vue'
 
 const route = useRoute()
@@ -29,6 +30,8 @@ const expandedNodes = reactive(new Set())
 const trees = reactive({})
 const dragState = reactive({ active: false, kind: '', id: '', baseId: '' })
 const dropState = reactive({ id: '', zone: '', root: '' })
+const baseDrag = ref('')
+const baseDrop = reactive({ id: '', zone: '' })
 
 const activeBaseId = ref('')
 const activeFolderId = ref(null)
@@ -54,6 +57,7 @@ const globalLoading = ref(false)
 const baseModal = ref(false)
 const saving = ref(false)
 const baseForm = reactive({ id: '', name: '', description: '', color: palette[0] })
+const createModal = reactive({ open: false, baseId: '', saving: false })
 const folderModal = ref(false)
 const folderForm = reactive({ id: '', base_id: '', parent_id: '', name: '' })
 const confirm = reactive({ open: false, kind: '', id: '', title: '', extra: null })
@@ -236,6 +240,61 @@ function revealDoc(baseId, docId) {
   const folderId = docMap.get(docId)?.folder_id || ''
   if (folderId) revealFolder(baseId, folderId)
 }
+function resetBaseDrag() {
+  baseDrag.value = ''
+  baseDrop.id = ''
+  baseDrop.zone = ''
+}
+function onBaseDragStart(event, base) {
+  baseDrag.value = base.id
+  try {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', `base:${base.id}`)
+  } catch {
+    /* ignore */
+  }
+}
+function onBaseDragOver(event, base) {
+  if (!baseDrag.value || baseDrag.value === base.id) return
+  const rect = event.currentTarget.getBoundingClientRect()
+  const zone = event.clientY - rect.top < rect.height / 2 ? 'before' : 'after'
+  baseDrop.id = base.id
+  baseDrop.zone = zone
+  try {
+    event.dataTransfer.dropEffect = 'move'
+  } catch {
+    /* ignore */
+  }
+}
+function onBaseDragLeave(base) {
+  if (baseDrop.id === base.id) {
+    baseDrop.id = ''
+    baseDrop.zone = ''
+  }
+}
+async function onBaseDrop(event, base) {
+  const draggedId = baseDrag.value
+  const zone = baseDrop.id === base.id && baseDrop.zone ? baseDrop.zone : 'before'
+  resetBaseDrag()
+  if (!draggedId || draggedId === base.id) return
+  const list = [...bases.value]
+  const fromIndex = list.findIndex((item) => item.id === draggedId)
+  if (fromIndex < 0) return
+  const [moved] = list.splice(fromIndex, 1)
+  let targetIndex = list.findIndex((item) => item.id === base.id)
+  if (targetIndex < 0) return
+  if (zone === 'after') targetIndex += 1
+  list.splice(targetIndex, 0, moved)
+  bases.value = list
+  try {
+    await api.reorderKnowledgeBases(list.map((item) => item.id))
+    toast('知识库排序已保存', 'good', 1400)
+  } catch (error) {
+    toast(error.message || '排序失败', 'bad', 4000)
+    await loadBases()
+  }
+}
+
 function resetDrag() {
   dragState.active = false
   dragState.kind = ''
@@ -457,9 +516,10 @@ function renameFromMenu() {
 }
 function deleteFromMenu() {
   const row = rowMenu.row
+  const baseId = rowMenu.baseId
   closeRowMenu()
   if (!row) return
-  if (row.type === 'doc') askDeleteDoc({ id: row.id, title: row.doc?.title })
+  if (row.type === 'doc') askDeleteDoc({ id: row.id, title: row.doc?.title, baseId })
   else askDeleteFolder(row.folder)
 }
 
@@ -492,7 +552,7 @@ async function refresh() {
 }
 async function loadTree(baseId) {
   try {
-    trees[baseId] = await api.knowledgeTree(baseId)
+    trees[baseId] = baseId === '' ? await api.knowledgeStandaloneTree() : await api.knowledgeTree(baseId)
   } catch {
     trees[baseId] = { folders: [], docs: [] }
   }
@@ -562,7 +622,11 @@ function goHome() {
 }
 
 function enterBase(id) {
-  if (!id) return
+  if (id === null || id === undefined) return
+  if (id === '') {
+    router.push({ name: 'knowledge-standalone' })
+    return
+  }
   router.push({ name: 'knowledge-base', params: { baseId: String(id) } })
 }
 
@@ -676,28 +740,51 @@ function syncTreeDoc(id, patch) {
   }
 }
 
+function openCreateModal() {
+  closeRowMenu()
+  createModal.baseId = ''
+  createModal.open = true
+}
+
 async function openCreateDoc(baseId, options = {}) {
-  if (!bases.value.length) {
-    toast('请先创建一个知识库', 'warn')
-    openBaseModal()
+  const opts = options && typeof options === 'object' ? options : {}
+  const explicit = opts.baseId !== undefined || (baseId !== undefined && baseId !== null)
+  if (!explicit) {
+    openCreateModal()
     return
   }
-  const opts = options && typeof options === 'object' ? options : {}
-  const targetBase = opts.baseId || baseId || bases.value[0].id
+  const targetBase = opts.baseId !== undefined ? opts.baseId : baseId
+  await createDocIn(targetBase, opts)
+}
+
+async function createDocIn(targetBase, opts = {}) {
   closeRowMenu()
   try {
     const saved = await api.addKnowledgeDocText(targetBase, {
       title: '',
       content: '',
       tags: '',
-      folder_id: opts.folderId || '',
+      folder_id: targetBase ? opts.folderId || '' : '',
       parent_doc_id: opts.parentDocId || ''
     })
     await refresh()
     await loadTree(targetBase)
     if (saved?.id) router.push({ name: 'knowledge-doc', params: { docId: saved.id } })
+    return saved
   } catch (error) {
     toast(error.message || '创建失败', 'bad', 5000)
+  }
+}
+
+async function confirmCreateDoc() {
+  if (createModal.saving) return
+  createModal.saving = true
+  try {
+    const target = createModal.baseId === null || createModal.baseId === undefined ? '' : createModal.baseId
+    const saved = await createDocIn(target, {})
+    if (saved?.id) createModal.open = false
+  } finally {
+    createModal.saving = false
   }
 }
 
@@ -728,6 +815,7 @@ function askDeleteDoc(target) {
   confirm.kind = 'doc'
   confirm.id = target.id
   confirm.title = target.title || '未命名文档'
+  confirm.extra = target.baseId !== undefined ? countDescendants(trees[target.baseId], target.id) : 0
 }
 function askDeleteBase(base) {
   if (!base?.id) return
@@ -904,12 +992,38 @@ onMounted(async () => {
 
         <div class="side-group">
           <div class="side-group-head">
+            <span>默认知识库</span>
+            <button class="mini-add" title="新建默认知识库" @click="openCreateDoc('')"><Icon name="plus" :size="13" /></button>
+          </div>
+          <button class="folder-row all" @click="enterBase('')">
+            <Icon name="file" :size="13" /> 未归属具体知识库的文档
+            <span class="folder-count">{{ stats.standalone || 0 }}</span>
+          </button>
+        </div>
+
+        <div class="side-group">
+          <div class="side-group-head">
             <span>知识库</span>
             <button class="mini-add" title="新建知识库" @click="openBaseModal()"><Icon name="plus" :size="13" /></button>
           </div>
           <div class="base-list">
             <div v-for="b in filteredBases" :key="b.id" class="base-entry">
-              <div class="base-row" :class="{ active: activeBaseId === b.id && nav === 'base' && activeFolderId === null }">
+              <div
+                class="base-row"
+                :class="{
+                  active: activeBaseId === b.id && nav === 'base' && activeFolderId === null,
+                  dragging: baseDrag === b.id,
+                  'drop-before': baseDrop.id === b.id && baseDrop.zone === 'before',
+                  'drop-after': baseDrop.id === b.id && baseDrop.zone === 'after'
+                }"
+                draggable="true"
+                @dragstart.stop="onBaseDragStart($event, b)"
+                @dragend="resetBaseDrag"
+                @dragover.prevent.stop="onBaseDragOver($event, b)"
+                @dragleave.stop="onBaseDragLeave(b)"
+                @drop.prevent.stop="onBaseDrop($event, b)"
+              >
+                <span class="base-grip" title="拖动调整知识库排序">⋮⋮</span>
                 <button class="base-main" @click="enterBase(b.id)">
                   <span class="base-dot" :style="{ background: baseColor(b) }"></span>
                   <span class="base-name">{{ b.name }}</span>
@@ -999,7 +1113,7 @@ onMounted(async () => {
       <header class="kb-toolbar" :class="{ 'is-home': nav === 'home' }">
         <button class="icon-btn menu-btn" title="菜单" @click="sidebarOpen = true"><Icon name="menu" :size="17" /></button>
         <button v-if="sideCollapsed" class="icon-btn side-open-btn" title="展开知识树" @click="expandSidebar"><Icon name="panel" :size="17" /></button>
-        <div class="crumbs">
+        <div v-if="nav !== 'home'" class="crumbs">
           <template v-for="(crumb, index) in crumbs" :key="index">
             <span class="crumb-sep" v-if="index">/</span>
             <span class="crumb" :class="{ last: index === crumbs.length - 1 }">{{ crumb }}</span>
@@ -1038,6 +1152,7 @@ onMounted(async () => {
               </div>
               <div class="hero-actions">
                 <button class="btn primary sm" @click="openCreateDoc()"><Icon name="plus" :size="14" /> 新建文档</button>
+                <button class="btn ghost sm" @click="openCreateDoc('')"><Icon name="file" :size="14" /> 默认知识库</button>
                 <button class="btn ghost sm" @click="openBaseModal()"><Icon name="database" :size="14" /> 创建知识库</button>
                 <button class="btn ghost sm" :disabled="loading" @click="pickFile"><Icon name="upload" :size="14" /> 导入</button>
               </div>
@@ -1105,7 +1220,7 @@ onMounted(async () => {
                   <span class="doc-ico" :class="{ pin: item.pinned }"><Icon :name="item.pinned ? 'pin' : 'file'" :size="15" /></span>
                   <span class="doc-row-main">
                     <b>{{ item.title }}</b>
-                    <small>{{ item.base_name || '未分组' }} · {{ timeAgo(item.updated_at) }}</small>
+                    <small>{{ item.base_name || '默认知识库' }} · {{ timeAgo(item.updated_at) }}</small>
                   </span>
                   <span v-if="item.starred" class="star-on"><Icon name="star" :size="13" /></span>
                   <Icon name="chevron-right" :size="14" class="doc-row-arrow" />
@@ -1129,7 +1244,7 @@ onMounted(async () => {
                   <span class="doc-ico star"><Icon name="star" :size="14" /></span>
                   <span class="doc-row-main">
                     <b>{{ item.title }}</b>
-                    <small>{{ item.base_name || '未分组' }} · {{ timeAgo(item.updated_at) }}</small>
+                    <small>{{ item.base_name || '默认知识库' }} · {{ timeAgo(item.updated_at) }}</small>
                   </span>
                   <Icon name="chevron-right" :size="14" class="doc-row-arrow" />
                 </button>
@@ -1176,7 +1291,7 @@ onMounted(async () => {
               </div>
               <p class="result-snippet" v-html="highlight(hit.snippet, resultTerms)"></p>
               <div class="result-foot">
-                <span class="base-pill"><span class="cdot" :style="{ background: baseColorBy(hit.base_id, hit.base_name) }"></span>{{ hit.base_name || '未分组' }}</span>
+                <span class="base-pill"><span class="cdot" :style="{ background: baseColorBy(hit.base_id, hit.base_name) }"></span>{{ hit.base_name || '默认知识库' }}</span>
                 <span class="meta-item"><Icon name="clock" :size="12" /> {{ timeAgo(hit.updated_at) }}</span>
                 <span v-for="tag in (hit.tags || []).slice(0, 3)" :key="tag" class="tag">#{{ tag }}</span>
               </div>
@@ -1214,7 +1329,7 @@ onMounted(async () => {
                   </div>
                   <p class="doc-card-desc">{{ item.summary || '—' }}</p>
                   <div class="doc-card-meta">
-                    <span class="meta-item"><Icon name="database" :size="11" /> {{ item.base_name || '未分组' }}</span>
+                    <span class="meta-item"><Icon name="database" :size="11" /> {{ item.base_name || '默认知识库' }}</span>
                     <span class="meta-item"><Icon name="clock" :size="11" /> {{ timeAgo(item.updated_at) }}</span>
                   </div>
                 </div>
@@ -1243,6 +1358,55 @@ onMounted(async () => {
       <button class="danger" @click="deleteFromMenu"><Icon name="trash" :size="14" /> 删除</button>
     </div>
 
+
+    <!-- ============ CREATE DOC MODAL ============ -->
+    <div v-if="createModal.open" class="overlay" @click.self="createModal.open = false">
+      <div class="modal sm">
+        <div class="modal-head">
+          <h3><Icon name="file" :size="16" /> 新建文档</h3>
+          <button class="icon-x" @click="createModal.open = false"><Icon name="close" :size="16" /></button>
+        </div>
+        <div class="modal-body">
+          <p class="create-tip">选择新文档的归属位置</p>
+          <div class="create-choices">
+            <button
+              type="button"
+              class="create-choice"
+              :class="{ active: createModal.baseId === '' }"
+              @click="createModal.baseId = ''"
+            >
+              <span class="choice-radio" :class="{ on: createModal.baseId === '' }"></span>
+              <span class="choice-main">
+                <b>默认知识库</b>
+                <small>默认收纳未归属具体知识库的文档，可随时移动到其他知识库</small>
+              </span>
+              <em>默认</em>
+            </button>
+            <button
+              v-for="b in bases"
+              :key="b.id"
+              type="button"
+              class="create-choice"
+              :class="{ active: createModal.baseId === b.id }"
+              @click="createModal.baseId = b.id"
+            >
+              <span class="choice-radio" :class="{ on: createModal.baseId === b.id }"></span>
+              <span class="choice-dot" :style="{ background: baseColor(b) }"></span>
+              <span class="choice-main">
+                <b>{{ b.name }}</b>
+                <small>{{ b.doc_count }} 篇文档{{ b.description ? ` · ${b.description}` : '' }}</small>
+              </span>
+            </button>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" @click="createModal.open = false">取消</button>
+          <button class="btn primary" :disabled="createModal.saving" @click="confirmCreateDoc">
+            <Icon name="plus" :size="14" /> {{ createModal.saving ? '创建中…' : '创建' }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <!-- ============ BASE MODAL ============ -->
     <div v-if="baseModal" class="overlay" @click.self="baseModal = false">
@@ -1298,7 +1462,9 @@ onMounted(async () => {
         <div class="modal-body">
           <p v-if="confirm.kind === 'base'" class="confirm-text">删除知识库「{{ confirm.title }}」及其全部 {{ baseDocCount(confirm.id) }} 篇文档？此操作不可撤销。</p>
           <p v-else-if="confirm.kind === 'folder'" class="confirm-text">删除文件夹「{{ confirm.title }}」？其中的文档会移到根目录。</p>
-          <p v-else class="confirm-text">删除文档「{{ confirm.title }}」？删除后可在知识库回收站中恢复。</p>
+          <p v-else class="confirm-text">
+            删除文档「{{ confirm.title }}」？<template v-if="confirm.extra">该文档包含 {{ confirm.extra }} 个子文档，将一并移入回收站；</template>删除后可在知识库回收站中恢复。
+          </p>
         </div>
         <div class="modal-foot">
           <button class="btn ghost" @click="confirm.open = false">取消</button>
@@ -1382,12 +1548,22 @@ onMounted(async () => {
 .clear-mini:hover { background: var(--surface-3); color: var(--ink); }
 .side-nav button.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 
+.kb-side, .kb-toolbar, .hero-brand-text h1, .section-head { user-select: none; -webkit-user-select: none; }
 .side-group { margin-top: 6px; }
 .side-group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px; margin: 12px 0 6px; font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); font-weight: 650; }
 .mini-add { border: none; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; }
 .mini-add:hover { background: var(--surface-3); color: var(--brand); }
 .base-list { display: flex; flex-direction: column; gap: 2px; }
 .base-entry { min-width: 0; }
+.base-row { position: relative; }
+.base-grip { flex: 0 0 auto; width: 14px; color: var(--faint); font-size: 11px; line-height: 1; letter-spacing: -2px; cursor: grab; opacity: .45; user-select: none; transition: opacity .12s, color .12s; }
+.base-row:hover .base-grip { opacity: 1; color: var(--ink-2); }
+.base-row:active .base-grip { cursor: grabbing; }
+.base-row.dragging { opacity: .45; }
+.base-row.drop-before::before,
+.base-row.drop-after::after { content: ""; position: absolute; left: 8px; right: 8px; height: 2px; border-radius: 2px; background: var(--brand); pointer-events: none; z-index: 2; }
+.base-row.drop-before::before { top: -1px; }
+.base-row.drop-after::after { bottom: -1px; }
 .base-row { display: flex; align-items: center; border-radius: 9px; transition: .14s; }
 .base-row:hover { background: var(--surface-2); }
 .base-row.active { background: var(--brand-soft); }
@@ -1622,6 +1798,19 @@ button.tag { border: none; cursor: pointer; font-family: inherit; }
 .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 120; padding: 16px; }
 .modal { width: min(600px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-soft); overflow: hidden; }
 .modal.sm { width: min(460px, 100%); }
+.create-tip { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+.create-choices { display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto; }
+.create-choice { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); color: var(--ink); text-align: left; cursor: pointer; transition: border-color .14s, background .14s, box-shadow .14s; }
+.create-choice:hover { border-color: var(--brand-line); }
+.create-choice.active { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 14%, transparent); }
+.choice-radio { width: 16px; height: 16px; flex: 0 0 16px; border: 2px solid var(--line); border-radius: 50%; display: grid; place-items: center; }
+.choice-radio.on { border-color: var(--brand); }
+.choice-radio.on::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
+.choice-dot { width: 10px; height: 10px; flex: 0 0 10px; border-radius: 3px; }
+.choice-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.choice-main b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choice-main small { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.create-choice em { flex: 0 0 auto; font-style: normal; font-size: 11px; color: var(--brand); padding: 1px 7px; border-radius: 99px; background: var(--brand-soft); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 15px 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .modal-head h3 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .icon-x { border: none; background: transparent; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; }

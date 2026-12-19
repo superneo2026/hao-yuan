@@ -213,7 +213,7 @@ function resetForm() {
 async function load() {
   loading.value = true
   try {
-    data.value = await api.roles()
+    data.value = await api.roles({ market: false })
     if (isEdit.value) {
       const detail = await api.roleDetail(isTeam.value ? 'team' : 'role', editingName.value)
       form.name = detail.name

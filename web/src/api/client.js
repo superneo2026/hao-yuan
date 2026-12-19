@@ -129,6 +129,80 @@ export async function supervisorChatStream({ message, chatId = '', model = '', o
   }
 }
 
+export async function knowledgeAiStream({ docId = '', action = 'ask', question = '', selection = '', content = '', language = '英语', onEvent, signal }) {
+  const headers = { 'Content-Type': 'application/json' }
+  const token = getAuthToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  const response = await fetch(`${BASE}/api/knowledge/ai/stream`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      doc_id: docId,
+      action,
+      question,
+      selection,
+      content,
+      language
+    }),
+    signal
+  })
+  if (response.status === 401) {
+    clearAuthToken()
+    window.dispatchEvent(new CustomEvent('hy:unauthorized'))
+  }
+  if (!response.ok || !response.body) {
+    let detail = `HTTP ${response.status}`
+    try {
+      const payload = await response.json()
+      detail = payload?.message || payload?.detail || detail
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail)
+  }
+  const contentType = response.headers.get('Content-Type') || ''
+  if (contentType.includes('application/json')) {
+    const payload = await response.json()
+    if (payload && typeof payload.code === 'number' && payload.code !== 200) {
+      throw new Error(payload.message || 'AI 请求失败')
+    }
+    if (payload?.data?.text) onEvent?.('delta', { type: 'delta', text: payload.data.text })
+    if (payload?.data) onEvent?.('done', { type: 'done', ...payload.data })
+    return
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const dispatch = (chunk) => {
+    let event = 'message'
+    let data = ''
+    for (const line of chunk.split('\n')) {
+      if (line.startsWith('event:')) event = line.slice(6).trim()
+      else if (line.startsWith('data:')) data += line.slice(5).trim()
+    }
+    if (!data) return
+    try {
+      onEvent?.(event, JSON.parse(data))
+    } catch {
+      /* skip malformed frames */
+    }
+  }
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let boundary = buffer.indexOf('\n\n')
+    while (boundary >= 0) {
+      const chunk = buffer.slice(0, boundary)
+      buffer = buffer.slice(boundary + 2)
+      dispatch(chunk)
+      boundary = buffer.indexOf('\n\n')
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.trim()) dispatch(buffer)
+}
+
 export const api = {
   health: () => request('/api/health'),
   updateCheck: () => request('/api/update/check'),
@@ -196,7 +270,7 @@ export const api = {
   uninstallPlugin: (name, purgeData = false) =>
     request(`/api/plugins/${name}?purge_data=${purgeData ? 'true' : 'false'}`, { method: 'DELETE' }),
 
-  roles: () => request('/api/roles'),
+  roles: (params = {}) => request(`/api/roles${qs(params)}`),
   installRole: (body) => request('/api/roles/install', { method: 'POST', body: JSON.stringify(body) }),
   uninstallRole: (type, name) => request(`/api/roles/${type}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   publishRole: (type, name) => request(`/api/roles/${type}/${encodeURIComponent(name)}/publish`, { method: 'POST' }),
@@ -224,11 +298,14 @@ export const api = {
   knowledgeStats: () => request('/api/knowledge/stats'),
   knowledgeBases: () => request('/api/knowledge/bases'),
   createKnowledgeBase: (body) => request('/api/knowledge/bases', { method: 'POST', body: JSON.stringify(body) }),
+  reorderKnowledgeBases: (ids) => request('/api/knowledge/bases/reorder', { method: 'POST', body: JSON.stringify({ ids }) }),
   updateKnowledgeBase: (id, body) => request(`/api/knowledge/bases/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteKnowledgeBase: (id) => request(`/api/knowledge/bases/${id}`, { method: 'DELETE' }),
   knowledgeDocs: (id, params = {}) => request(`/api/knowledge/bases/${id}/docs${qs(params)}`),
   knowledgeAllDocs: (params = {}) => request(`/api/knowledge/docs${qs(params)}`),
+  knowledgeDocBriefs: (params = {}) => request(`/api/knowledge/docs/brief${qs(params)}`),
   knowledgeTree: (id) => request(`/api/knowledge/bases/${id}/tree`),
+  knowledgeStandaloneTree: () => request('/api/knowledge/standalone/tree'),
   moveKnowledgeNode: (body) => request('/api/knowledge/move', { method: 'POST', body: JSON.stringify(body) }),
   knowledgeFolders: (id) => request(`/api/knowledge/bases/${id}/folders`),
   createKnowledgeFolder: (id, body) => request(`/api/knowledge/bases/${id}/folders`, { method: 'POST', body: JSON.stringify(body) }),
@@ -241,6 +318,7 @@ export const api = {
   knowledgeDocVersions: (id) => request(`/api/knowledge/docs/${id}/versions`),
   knowledgeDocVersion: (id, versionId) => request(`/api/knowledge/docs/${id}/versions/${versionId}`),
   restoreKnowledgeDocVersion: (id, versionId) => request(`/api/knowledge/docs/${id}/versions/${versionId}/restore`, { method: 'POST' }),
+  rollbackKnowledgeDoc: (id) => request(`/api/knowledge/docs/${id}/rollback`, { method: 'POST' }),
   downloadKnowledgeDoc: async (id) => {
     const token = getAuthToken()
     const response = await fetch(`${BASE}/api/knowledge/docs/${id}/download`, {
@@ -249,11 +327,18 @@ export const api = {
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     return { blob: await response.blob(), filename: filenameFromResponse(response) }
   },
-  addKnowledgeDocText: (id, body) => request(`/api/knowledge/bases/${id}/docs/text`, { method: 'POST', body: JSON.stringify(body) }),
+  addKnowledgeDocText: (id, body) =>
+    id
+      ? request(`/api/knowledge/bases/${id}/docs/text`, { method: 'POST', body: JSON.stringify(body) })
+      : request('/api/knowledge/docs/text', { method: 'POST', body: JSON.stringify({ ...body, base_id: '' }) }),
   addKnowledgeDocFile: (id, file, title = '') => {
     const form = new FormData()
     form.append('file', file)
     if (title) form.append('title', title)
+    if (!id) {
+      form.append('base_id', '')
+      return request('/api/knowledge/docs', { method: 'POST', body: form })
+    }
     return request(`/api/knowledge/bases/${id}/docs`, { method: 'POST', body: form })
   },
   updateKnowledgeDoc: (id, body) => request(`/api/knowledge/docs/${id}`, { method: 'PUT', body: JSON.stringify(body) }),

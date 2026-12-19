@@ -4,6 +4,7 @@ import { api } from '../../api/client'
 import { toast } from '../../stores/app'
 import { timeAgo } from '../../knowledge/utils.js'
 import KModal from './KModal.vue'
+import ConfirmModal from './ConfirmModal.vue'
 import KbIcon from '../KbIcon.vue'
 
 const emit = defineEmits(['close', 'changed'])
@@ -11,6 +12,7 @@ const emit = defineEmits(['close', 'changed'])
 const docs = ref([])
 const loading = ref(false)
 const busy = ref(false)
+const pending = ref(null)
 
 async function load() {
   loading.value = true
@@ -38,30 +40,32 @@ async function restore(doc) {
   }
 }
 
-async function purge(doc) {
-  busy.value = true
-  try {
-    await api.deleteKnowledgeDoc(doc.id)
-    toast('已彻底删除', 'good', 1600)
-    await load()
-    emit('changed')
-  } catch (error) {
-    toast(error.message || '删除失败', 'bad', 4000)
-  } finally {
-    busy.value = false
-  }
+function purge(doc) {
+  pending.value = { type: 'doc', doc }
 }
 
 async function empty() {
-  if (!window.confirm('清空回收站后文档将无法恢复，确定继续？')) return
+  if (!docs.value.length) return
+  pending.value = { type: 'empty' }
+}
+
+async function confirmPending() {
+  const target = pending.value
+  if (!target || busy.value) return
   busy.value = true
   try {
-    await api.emptyKnowledgeTrash()
-    toast('回收站已清空', 'good', 1600)
+    if (target.type === 'empty') {
+      await api.emptyKnowledgeTrash()
+      toast('回收站已清空', 'good', 1600)
+    } else {
+      await api.deleteKnowledgeDoc(target.doc.id)
+      toast('已彻底删除', 'good', 1600)
+    }
+    pending.value = null
     await load()
     emit('changed')
   } catch (error) {
-    toast(error.message || '清空失败', 'bad', 4000)
+    toast(error.message || '操作失败', 'bad', 4000)
   } finally {
     busy.value = false
   }
@@ -78,7 +82,7 @@ onMounted(load)
         <span class="trash-icon"><KbIcon name="doc" :size="16" /></span>
         <span class="trash-main">
           <b>{{ doc.title || '无标题页面' }}</b>
-          <small>{{ doc.base_name || '未分组' }} · 删除于 {{ timeAgo(doc.deleted_at) }}</small>
+          <small>{{ doc.base_name || '默认知识库' }} · 删除于 {{ timeAgo(doc.deleted_at) }}</small>
         </span>
         <button type="button" class="kbtn sm" :disabled="busy" @click="restore(doc)"><KbIcon name="history" :size="13" /> 恢复</button>
         <button type="button" class="kbtn sm danger" :disabled="busy" @click="purge(doc)">彻底删除</button>
@@ -96,6 +100,18 @@ onMounted(load)
       <button type="button" class="kbtn primary" @click="emit('close')">完成</button>
     </template>
   </KModal>
+  <ConfirmModal
+    v-if="pending"
+    :title="pending.type === 'empty' ? '清空回收站' : '彻底删除'"
+    :message="pending.type === 'empty' ? '确定清空回收站吗？' : `确定彻底删除「${pending.doc.title || '无标题页面'}」吗？`"
+    :warn="pending.type === 'empty' ? '回收站中的全部文档将被永久删除，无法恢复。' : '彻底删除后无法恢复。'"
+    :confirm-text="pending.type === 'empty' ? '清空' : '彻底删除'"
+    :busy="busy"
+    @close="pending = null"
+    @confirm="confirmPending"
+  >
+    {{ pending.type === 'empty' ? '此操作不可撤销。' : '如需保留，请先取消并恢复文档。' }}
+  </ConfirmModal>
 </template>
 
 <style scoped>

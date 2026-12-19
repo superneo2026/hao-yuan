@@ -153,7 +153,7 @@ function pickExecutor(value) {
 }
 async function loadExecOptions() {
   try {
-    const res = await api.roles()
+    const res = await api.roles({ market: false })
     const defRole = res.default || ''
     defaultRole.value = defRole
     const rolePool = [...(res.builtin || []), ...(res.installed?.roles || [])]

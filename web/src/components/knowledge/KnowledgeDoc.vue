@@ -8,7 +8,7 @@ import { TEMPLATES } from '../../knowledge/templates.js'
 import { extractHeadings, blocksPlainText, documentToStandaloneHtml, wordCount, parseBlocks } from '../../knowledge/markdown.js'
 import { defaultFlowGraph } from '../../knowledge/flow/schema.js'
 import { defaultMindmap } from '../../knowledge/mindmap/schema.js'
-import { baseColor, docPath, docSort, downloadText, fmtDate, fmtDateTime, initial, copyText, readingMinutes } from '../../knowledge/utils.js'
+import { baseColor, countDescendants, docPath, docSort, downloadText, fmtDate, fmtDateTime, initial, copyText, readingMinutes } from '../../knowledge/utils.js'
 import BlockEditor from '../BlockEditor.vue'
 import KbIcon from '../KbIcon.vue'
 import KnowledgeHeader from './KnowledgeHeader.vue'
@@ -17,6 +17,7 @@ import ShareModal from './ShareModal.vue'
 import DocInfoModal from './DocInfoModal.vue'
 import HistoryModal from './HistoryModal.vue'
 import MoveModal from './MoveModal.vue'
+import ConfirmModal from './ConfirmModal.vue'
 import TemplateModal from './TemplateModal.vue'
 import AiPanel from './AiPanel.vue'
 import CommentsPanel from './CommentsPanel.vue'
@@ -59,6 +60,8 @@ const shareOpen = ref(false)
 const infoOpen = ref(false)
 const historyOpen = ref(false)
 const moveOpen = ref(false)
+const deleteOpen = ref(false)
+const deleting = ref(false)
 const templateOpen = ref(false)
 const presentOpen = ref(false)
 const mentionsOpen = ref(false)
@@ -88,12 +91,12 @@ const settings = computed(() => doc.value?.settings || {})
 const base = computed(() => (doc.value ? baseOf(doc.value.base_id) : null))
 const tree = computed(() => (doc.value ? treeOf(doc.value.base_id) : { folders: [], docs: [] }))
 const subpages = computed(() => (tree.value.docs || []).filter((item) => (item.parent_doc_id || '') === doc.value?.id).sort(docSort))
+const deleteSubCount = computed(() => (doc.value ? countDescendants(tree.value, doc.value.id) : 0))
 const ancestors = computed(() => (doc.value ? docPath(tree.value, doc.value.id).slice(0, -1) : []))
 const isEmpty = computed(() => blocks.value.length === 1 && blocks.value[0].type === 'p' && !(blocks.value[0].text || '').trim())
 const wordTotal = computed(() => wordCount(blocksPlainText(blocks.value)))
 const minutes = computed(() => readingMinutes(blocksPlainText(blocks.value)))
 const shareLink = computed(() => `${window.location.origin}${window.location.pathname}#/knowledge/doc/${encodeURIComponent(props.docId)}`)
-const follow = computed(() => !!settings.value.follow)
 const liked = computed(() => !!settings.value.liked)
 const likes = computed(() => Number(settings.value.likes) || 0)
 const canEdit = computed(() => (settings.value.permission || 'edit') === 'edit')
@@ -385,11 +388,6 @@ function syncWidgets(widgets) {
   }
 }
 
-async function toggleFollow() {
-  await updateSettings({ follow: !follow.value })
-  toast(follow.value ? '已关注文档更新' : '已取消关注', 'good', 1600)
-}
-
 async function toggleLike() {
   if (liked.value) await updateSettings({ liked: false, likes: Math.max(0, likes.value - 1) })
   else await updateSettings({ liked: true, likes: likes.value + 1 })
@@ -443,12 +441,33 @@ async function duplicate() {
   }
 }
 
-async function remove() {
+async function openBase(id) {
+  if (id === '' || id === null || id === undefined) {
+    router.push({ name: 'knowledge-standalone' })
+    return
+  }
+  router.push({ name: 'knowledge-base', params: { baseId: id } })
+}
+
+function remove() {
   if (!doc.value) return
-  if (!window.confirm(`删除「${title.value || '无标题页面'}」？删除后可在回收站恢复。`)) return
-  const baseId = doc.value.base_id
-  await trashDoc(doc.value.id, baseId)
-  router.push({ name: 'knowledge-base', params: { baseId } })
+  deleteOpen.value = true
+}
+
+async function confirmDeleteDoc() {
+  if (!doc.value || deleting.value) return
+  deleting.value = true
+  const baseId = doc.value.base_id || ''
+  try {
+    await trashDoc(doc.value.id, baseId)
+    deleteOpen.value = false
+    if (baseId) router.push({ name: 'knowledge-base', params: { baseId } })
+    else router.push({ name: 'knowledge-standalone' })
+  } catch (error) {
+    toast(error.message || '删除失败', 'bad', 4000)
+  } finally {
+    deleting.value = false
+  }
 }
 
 function download(kind) {
@@ -518,6 +537,16 @@ async function saveVersion() {
   } catch (error) {
     toast(error.message || '保存失败', 'bad', 4000)
   }
+}
+
+function goBack() {
+  if (window.history.length > 1) {
+    router.back()
+    return
+  }
+  const baseId = doc.value?.base_id || ''
+  if (baseId) router.push({ name: 'knowledge-base', params: { baseId } })
+  else router.push({ name: 'knowledge-standalone' })
 }
 
 function applyTemplate(item) {
@@ -757,6 +786,7 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({
+  load,
   save,
   setMode,
   scrollToHeading,
@@ -782,7 +812,6 @@ defineExpose({
       :panel-open="panelOpen"
       :pinned="!!doc?.pinned"
       :starred="!!doc?.starred"
-      :follow="follow"
       :is-template="!!doc?.is_template"
       :settings="settings"
       :user="userName"
@@ -790,7 +819,7 @@ defineExpose({
       @toggle-panel="emit('toggle-panel')"
       @go-home="router.push('/')"
       @open-knowledge="router.push('/knowledge')"
-      @open-base="(id) => router.push({ name: 'knowledge-base', params: { baseId: id } })"
+      @open-base="openBase"
       @open-doc="(id) => router.push({ name: 'knowledge-doc', params: { docId: id } })"
       @share="shareOpen = true"
       @set-mode="setMode"
@@ -807,20 +836,20 @@ defineExpose({
       @translate="translateDoc"
       @print="printDoc"
       @save-version="saveVersion"
+      @back="goBack"
       @info="infoOpen = true"
       @mentions="mentionsOpen = true"
       @history="historyOpen = true"
       @comments="commentsResolved = true; commentsOpen = true"
       @delete="remove"
       @update-settings="updateSettings"
-      @follow="toggleFollow"
       @template-toggle="toggleTemplate"
       @widget="(id) => id === 'shortcut' && toggleShortcut()"
       @copy-markdown="copyMarkdown"
       @import="importInput?.click()"
     />
 
-    <div class="kdoc" :class="[`kdoc-${settings.width || 'default'}`, `kdoc-font-${settings.fontSize || 'md'}`]">
+    <div class="kdoc" :class="[`kdoc-${settings.width || 'wide'}`, `kdoc-font-${settings.fontSize || 'md'}`]">
     <div v-if="findOpen" class="kdoc-find">
       <FindBar
         ref="findRef"
@@ -1032,6 +1061,19 @@ defineExpose({
     />
 
     <MoveModal v-if="moveOpen" :doc="doc" @close="moveOpen = false" @moved="load(docId)" />
+
+    <ConfirmModal
+      v-if="deleteOpen && doc"
+      title="移入回收站"
+      :message="`确定删除「${title || '无标题页面'}」吗？`"
+      :warn="deleteSubCount ? `该文档包含 ${deleteSubCount} 个子文档，将一并移入回收站。` : ''"
+      confirm-text="删除"
+      :busy="deleting"
+      @close="deleteOpen = false"
+      @confirm="confirmDeleteDoc"
+    >
+      删除后可在回收站中恢复。
+    </ConfirmModal>
 
     <TemplateModal v-if="templateOpen" @close="templateOpen = false" @pick="applyTemplate" />
 

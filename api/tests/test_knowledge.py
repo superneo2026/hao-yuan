@@ -119,6 +119,10 @@ def test_knowledge_crud_search_and_files(client):
         uploaded = _ok(upload)
         assert uploaded["title"] == "导入的文档"
 
+        briefs = _ok(client.get("/api/knowledge/docs/brief", params={"q": "安装"}))
+        assert any(item["id"] == install["id"] for item in briefs["docs"])
+        assert all("content" not in item for item in briefs["docs"])
+
         stats = _ok(client.get("/api/knowledge/stats"))
         assert stats["bases"] >= 1
         assert stats["docs"] >= 3
@@ -130,6 +134,21 @@ def test_knowledge_crud_search_and_files(client):
 
     remaining = _ok(client.get("/api/knowledge/bases"))["bases"]
     assert all(item["id"] != base_id for item in remaining)
+
+
+def test_knowledge_reorder_bases(client):
+    first = _ok(client.post("/api/knowledge/bases", json={"name": "测试-排序1"}))
+    second = _ok(client.post("/api/knowledge/bases", json={"name": "测试-排序2"}))
+    try:
+        existing = [item["id"] for item in _ok(client.get("/api/knowledge/bases"))["bases"]]
+        desired = [second["id"], first["id"], *[item for item in existing if item not in {first["id"], second["id"]}]]
+        saved = _ok(client.post("/api/knowledge/bases/reorder", json={"ids": desired}))
+        assert saved["ids"] == desired
+        reordered = [item["id"] for item in _ok(client.get("/api/knowledge/bases"))["bases"]]
+        assert reordered == desired
+    finally:
+        client.delete(f"/api/knowledge/bases/{first['id']}")
+        client.delete(f"/api/knowledge/bases/{second['id']}")
 
 
 def test_knowledge_folders_star_versions_and_related(client):
@@ -171,6 +190,13 @@ def test_knowledge_folders_star_versions_and_related(client):
         _ok(client.post(f"/api/knowledge/docs/{doc_id}/versions/{version_id}/restore"))
         restored = _ok(client.get(f"/api/knowledge/docs/{doc_id}"))
         assert "第一版内容" in restored["content"]
+
+        _ok(client.put(f"/api/knowledge/docs/{doc_id}", json={"content": "# 进阶\n\n第三版内容。", "title": "进阶文档 v3"}))
+        rolled = _ok(client.post(f"/api/knowledge/docs/{doc_id}/rollback"))
+        assert rolled["id"] == doc_id
+        after_rollback = _ok(client.get(f"/api/knowledge/docs/{doc_id}"))
+        assert "第一版内容" in after_rollback["content"] or "第二版内容" in after_rollback["content"]
+        assert after_rollback["content"] != "# 进阶\n\n第三版内容。"
 
         related = _ok(client.get(f"/api/knowledge/docs/{doc_id}/related"))["docs"]
         assert isinstance(related, list)
@@ -367,22 +393,38 @@ def test_knowledge_trash_restore_and_purge(client):
                 json={"title": "子页面", "content": "子内容", "parent_doc_id": parent["id"]},
             )
         )
+        child_two = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "子页面二", "content": "子内容二", "parent_doc_id": parent["id"]},
+            )
+        )
+        grandchild = _ok(
+            client.post(
+                f"/api/knowledge/bases/{base_id}/docs/text",
+                json={"title": "孙页面", "content": "孙内容", "parent_doc_id": child["id"]},
+            )
+        )
+        all_ids = {parent["id"], child["id"], child_two["id"], grandchild["id"]}
         trashed = _ok(client.post(f"/api/knowledge/docs/{parent['id']}/trash"))
-        assert set(trashed["ids"]) == {parent["id"], child["id"]}
-        assert client.get(f"/api/knowledge/docs/{parent['id']}").json()["code"] == 404
-        assert client.get(f"/api/knowledge/docs/{child['id']}").json()["code"] == 404
+        assert set(trashed["ids"]) == all_ids
+        for item_id in all_ids:
+            assert client.get(f"/api/knowledge/docs/{item_id}").json()["code"] == 404
         assert _ok(client.get(f"/api/knowledge/bases/{base_id}/tree"))["docs"] == []
         listed = _ok(client.get("/api/knowledge/trash"))["docs"]
-        assert {item["id"] for item in listed} == {parent["id"], child["id"]}
+        assert {item["id"] for item in listed} == all_ids
 
         _ok(client.post(f"/api/knowledge/docs/{parent['id']}/restore"))
         assert _ok(client.get(f"/api/knowledge/docs/{child['id']}"))["title"] == "子页面"
+        assert _ok(client.get(f"/api/knowledge/docs/{child_two['id']}"))["title"] == "子页面二"
+        assert _ok(client.get(f"/api/knowledge/docs/{grandchild['id']}"))["title"] == "孙页面"
         assert _ok(client.get("/api/knowledge/trash"))["docs"] == []
 
         _ok(client.post(f"/api/knowledge/docs/{parent['id']}/trash"))
         purged = _ok(client.delete("/api/knowledge/trash"))
-        assert purged["purged"] == 2
-        assert client.get(f"/api/knowledge/docs/{child['id']}").json()["code"] == 404
+        assert purged["purged"] == 4
+        for item_id in all_ids:
+            assert client.get(f"/api/knowledge/docs/{item_id}").json()["code"] == 404
     finally:
         client.delete(f"/api/knowledge/bases/{base_id}")
 
@@ -489,6 +531,17 @@ def test_knowledge_ai_endpoint_uses_mock_provider(client):
         assert answer["action"] == "summarize"
         assert answer["mock"] is True
         assert isinstance(answer["text"], str) and answer["text"]
+
+        streamed = client.post(
+            "/api/knowledge/ai/stream",
+            json={"doc_id": doc["id"], "action": "summarize"},
+        )
+        assert streamed.status_code == 200
+        assert "text/event-stream" in streamed.headers.get("content-type", "")
+        assert "event: meta" in streamed.text
+        assert "event: delta" in streamed.text
+        assert "event: done" in streamed.text
+
         missing = client.post(
             "/api/knowledge/ai", json={"doc_id": doc["id"], "action": "polish"}
         ).json()
@@ -594,6 +647,77 @@ def test_format_explicit_docs_marks_structured_diagrams():
     assert "含流程图 1 个、思维导图 1 个（已结构化）" in text
     assert "开启部署 --> 测试是否通过？" in text
     assert "  - 后端（备注：FastAPI）" in text
+
+
+def test_knowledge_standalone_docs_and_cross_base_move(client):
+    base_a = _ok(client.post("/api/knowledge/bases", json={"name": "测试-跨库A"}))
+    base_b = _ok(client.post("/api/knowledge/bases", json={"name": "测试-跨库B"}))
+    cleanup_ids: list[str] = []
+    try:
+        standalone = _ok(
+            client.post(
+                "/api/knowledge/docs/text",
+                json={"base_id": "", "title": "独立文档", "content": "不属于任何知识库的内容"},
+            )
+        )
+        cleanup_ids.append(standalone["id"])
+        assert standalone["base_id"] == ""
+        tree = _ok(client.get("/api/knowledge/standalone/tree"))
+        assert any(d["id"] == standalone["id"] for d in tree["docs"])
+        detail = _ok(client.get(f"/api/knowledge/docs/{standalone['id']}"))
+        assert detail["base_id"] == ""
+        assert detail["base_name"] == ""
+        listed = _ok(client.get("/api/knowledge/docs"))
+        assert any(d["id"] == standalone["id"] and d["base_id"] == "" for d in listed["docs"])
+        bases_info = _ok(client.get("/api/knowledge/bases"))
+        assert bases_info["standalone"]["doc_count"] >= 1
+
+        child = _ok(
+            client.post(
+                "/api/knowledge/docs/text",
+                json={"base_id": "", "title": "独立子页", "content": "子页", "parent_doc_id": standalone["id"]},
+            )
+        )
+        cleanup_ids.append(child["id"])
+        assert child["parent_doc_id"] == standalone["id"]
+
+        folder_b = _ok(client.post(f"/api/knowledge/bases/{base_b['id']}/folders", json={"name": "B 目录"}))
+        moved = _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "doc", "id": standalone["id"], "base_id": base_b["id"], "parent_id": folder_b["id"]},
+            )
+        )
+        assert moved["base_id"] == base_b["id"]
+        assert moved["previous_base_id"] == ""
+        tree_b = _ok(client.get(f"/api/knowledge/bases/{base_b['id']}/tree"))
+        by_id = {d["id"]: d for d in tree_b["docs"]}
+        assert by_id[standalone["id"]]["folder_id"] == folder_b["id"]
+        assert by_id[child["id"]]["base_id"] == base_b["id"]
+        assert all(d["id"] not in {standalone["id"], child["id"]} for d in _ok(client.get("/api/knowledge/standalone/tree"))["docs"])
+
+        _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "doc", "id": standalone["id"], "base_id": base_a["id"], "parent_id": ""},
+            )
+        )
+        tree_a = _ok(client.get(f"/api/knowledge/bases/{base_a['id']}/tree"))
+        assert any(d["id"] == standalone["id"] and d["folder_id"] == "" for d in tree_a["docs"])
+
+        _ok(
+            client.post(
+                "/api/knowledge/move",
+                json={"kind": "doc", "id": standalone["id"], "base_id": "", "parent_id": ""},
+            )
+        )
+        assert any(d["id"] == standalone["id"] for d in _ok(client.get("/api/knowledge/standalone/tree"))["docs"])
+        assert _ok(client.get(f"/api/knowledge/docs/{child['id']}"))["base_id"] == ""
+    finally:
+        client.delete(f"/api/knowledge/bases/{base_a['id']}")
+        client.delete(f"/api/knowledge/bases/{base_b['id']}")
+        for doc_id in cleanup_ids:
+            client.delete(f"/api/knowledge/docs/{doc_id}")
 
 
 def test_knowledge_search_and_slices_read_diagrams(client):

@@ -54,9 +54,14 @@ const folderModal = reactive({ open: false, baseId: '', folder: null })
 const importInput = ref(null)
 const importBaseId = ref('')
 
+const isStandalone = computed(() => route.name === 'knowledge-standalone')
 const isDoc = computed(() => route.name === 'knowledge-doc')
 const docId = computed(() => (isDoc.value ? String(route.params.docId || '') : ''))
-const baseId = computed(() => (isDoc.value ? docMeta.value.baseId : String(route.params.baseId || '')))
+const baseId = computed(() => {
+  if (isDoc.value) return docMeta.value.baseId || ''
+  if (isStandalone.value) return ''
+  return String(route.params.baseId || '')
+})
 const panelVisible = computed(() => (isMobile.value ? mobileTreeOpen.value : panelOpen.value))
 
 function syncViewport() {
@@ -90,16 +95,15 @@ function openDoc(id) {
 
 function openBase(id) {
   mobileTreeOpen.value = false
-  if (!id) return
+  if (id === '' || id === null || id === undefined) {
+    router.push({ name: 'knowledge-standalone' })
+    return
+  }
   router.push({ name: 'knowledge-base', params: { baseId: id } })
 }
 
 async function onCreateDoc(payload = {}) {
-  const target = payload.baseId || baseId.value || state.bases[0]?.id
-  if (!target) {
-    baseModalOpen.value = true
-    return
-  }
+  const target = payload.baseId !== undefined ? payload.baseId : (isStandalone.value ? '' : baseId.value || state.bases[0]?.id || '')
   try {
     const created = await createDoc(target, { parent_doc_id: payload.parentDocId || '', folder_id: payload.folderId || '' })
     mobileTreeOpen.value = false
@@ -148,14 +152,14 @@ async function copyDocLink(id) {
 }
 
 function startImport() {
-  importBaseId.value = baseId.value
+  importBaseId.value = baseId.value || ''
   importInput.value?.click()
 }
 
 async function onImportFile(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
-  if (!file || !importBaseId.value) return
+  if (!file || importBaseId.value === null || importBaseId.value === undefined) return
   try {
     const created = await api.addKnowledgeDocFile(importBaseId.value, file)
     await loadTree(importBaseId.value, true)
@@ -169,6 +173,11 @@ async function onImportFile(event) {
 async function refreshTrees() {
   await loadBases(true)
   for (const base of state.bases) await loadTree(base.id, true)
+  if (Object.prototype.hasOwnProperty.call(state.trees, '')) await loadTree('', true)
+}
+
+function onDocMoved(id) {
+  if (id && id === docId.value) docRef.value?.load?.(id)
 }
 
 function onKeydown(event) {
@@ -224,6 +233,7 @@ onBeforeUnmount(() => {
         @heading-click="(id) => docRef?.scrollToHeading(id)"
         @create-doc="onCreateDoc"
         @create-folder="openFolderModal"
+        @doc-moved="onDocMoved"
         @error="(error) => toast(error?.message || '操作失败', 'bad', 4000)"
       />
     </div>

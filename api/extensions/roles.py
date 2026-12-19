@@ -8,12 +8,14 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import io
 import json
 import re
 import shutil
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -489,26 +491,82 @@ def _team_issues(harness, body: RoleBody) -> list[str]:
     return issues
 
 
-@router.get("/roles")
-async def list_all():
-    harness = await get_harness()
-    center = EXTENSION_URL.rstrip("/")
+_MARKET_CACHE: dict[str, Any] = {"roles": [], "teams": [], "fetched_at": 0.0}
+_MARKET_TTL = 300.0
+_MARKET_REFRESHING = False
+_MARKET_TIMEOUT = httpx.Timeout(1.5, connect=0.8)
+
+
+async def _fetch_market(center: str) -> dict[str, list]:
     market: dict[str, list] = {"roles": [], "teams": []}
     try:
-        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-            for plural in ("roles", "teams"):
-                resp = await client.get(f"{center}/api/plugin-center/{plural}")
-                if resp.status_code == 200:
-                    market[plural] = (resp.json().get("data") or {}).get("items") or []
+        async with httpx.AsyncClient(timeout=_MARKET_TIMEOUT, trust_env=False) as client:
+            async def one(plural: str) -> list:
+                try:
+                    resp = await client.get(f"{center}/api/plugin-center/{plural}")
+                    if resp.status_code == 200:
+                        return (resp.json().get("data") or {}).get("items") or []
+                except Exception:
+                    return []
+                return []
+
+            roles, teams = await asyncio.gather(one("roles"), one("teams"))
+            market["roles"] = roles
+            market["teams"] = teams
     except Exception:
         pass
+    return market
+
+
+async def _refresh_market(center: str) -> dict[str, list]:
+    global _MARKET_REFRESHING
+    _MARKET_REFRESHING = True
+    try:
+        fresh = await _fetch_market(center)
+        if fresh.get("roles") or fresh.get("teams") or not (_MARKET_CACHE["roles"] or _MARKET_CACHE["teams"]):
+            _MARKET_CACHE["roles"] = fresh.get("roles") or []
+            _MARKET_CACHE["teams"] = fresh.get("teams") or []
+        _MARKET_CACHE["fetched_at"] = time.time()
+    finally:
+        _MARKET_REFRESHING = False
+    return {"roles": list(_MARKET_CACHE["roles"]), "teams": list(_MARKET_CACHE["teams"])}
+
+
+def _schedule_market_refresh(center: str) -> None:
+    global _MARKET_REFRESHING
+    if _MARKET_REFRESHING:
+        return
+    try:
+        asyncio.create_task(_refresh_market(center))
+    except RuntimeError:
+        _MARKET_REFRESHING = False
+
+
+async def _market_items(center: str, enabled: bool) -> dict[str, list]:
+    if not enabled:
+        return {"roles": list(_MARKET_CACHE["roles"]), "teams": list(_MARKET_CACHE["teams"])}
+    cached = bool(_MARKET_CACHE["roles"] or _MARKET_CACHE["teams"])
+    age = time.time() - float(_MARKET_CACHE.get("fetched_at") or 0)
+    if _MARKET_CACHE["fetched_at"] and age < _MARKET_TTL:
+        return {"roles": list(_MARKET_CACHE["roles"]), "teams": list(_MARKET_CACHE["teams"])}
+    if cached and _MARKET_CACHE["fetched_at"]:
+        _schedule_market_refresh(center)
+        return {"roles": list(_MARKET_CACHE["roles"]), "teams": list(_MARKET_CACHE["teams"])}
+    return await _refresh_market(center)
+
+
+@router.get("/roles")
+async def list_all(market: bool = True):
+    harness = await get_harness()
+    center = EXTENSION_URL.rstrip("/")
+    market_data = await _market_items(center, market)
     installed = {"roles": _installed("role"), "teams": _installed("team")}
     default = _default_name(harness)
     for plural_key, rtype in (("roles", "role"), ("teams", "team")):
         names = {item["name"] for item in installed[plural_key]}
         for item in installed[plural_key]:
             item["is_default"] = item["name"] == default
-        for item in market[plural_key]:
+        for item in market_data[plural_key]:
             item["installed"] = item.get("name") in names
     return ok(
         {
@@ -519,7 +577,7 @@ async def list_all():
             "builtin": _builtin_agents(harness),
             "builtin_teams": _system_teams(),
             "installed": installed,
-            "market": market,
+            "market": market_data,
         }
     )
 

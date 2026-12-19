@@ -13,10 +13,10 @@ const emit = defineEmits(['toggle', 'close'])
 
 const CATS = [
   { id: 'doc', icon: 'book', key: 'mention.catDoc', fallback: '文档' },
-  { id: 'role', icon: 'user', key: 'mention.catRole', fallback: '角色' },
-  { id: 'team', icon: 'network', key: 'mention.catTeam', fallback: '团队' },
   { id: 'skill', icon: 'sparkles', key: 'mention.catSkill', fallback: '技能' },
-  { id: 'connector', icon: 'puzzle', key: 'mention.catConnector', fallback: '连接器' }
+  { id: 'connector', icon: 'puzzle', key: 'mention.catConnector', fallback: '连接器' },
+  { id: 'role', icon: 'user', key: 'mention.catRole', fallback: '角色' },
+  { id: 'team', icon: 'network', key: 'mention.catTeam', fallback: '团队' }
 ]
 
 const query = ref('')
@@ -25,6 +25,9 @@ const active = ref(0)
 const armed = ref(false)
 const search = ref(null)
 const listEl = ref(null)
+const visibleCount = ref({})
+const PAGE_SIZE = 5
+const PAGE_STEP = 10
 
 const selectedSet = computed(() => new Set(props.selected || []))
 const count = computed(() => (props.selected || []).length)
@@ -32,17 +35,27 @@ const count = computed(() => (props.selected || []).length)
 const catLabel = (cat) => t(cat.key, {}, cat.fallback)
 const catById = (id) => CATS.find((cat) => cat.id === id) || CATS[0]
 
-const matchText = (item, term) =>
-  !term || `${item.label || ''} ${item.sub || ''} ${item.name || ''}`.toLowerCase().includes(term)
+const matchText = (item, term) => {
+  if (!term) return true
+  if (item.kind === 'doc') return String(item.label || '').toLowerCase().includes(term)
+  return `${item.label || ''} ${item.sub || ''} ${item.name || ''}`.toLowerCase().includes(term)
+}
 
 const groups = computed(() => {
   const term = query.value.trim().toLowerCase()
   return CATS.filter((cat) => activeKind.value === 'all' || cat.id === activeKind.value)
-    .map((cat) => ({
-      cat,
-      items: props.options.filter((item) => item.kind === cat.id && matchText(item, term))
-    }))
-    .filter((group) => group.items.length)
+    .map((cat) => {
+      const all = props.options.filter((item) => item.kind === cat.id && matchText(item, term))
+      const limit = visibleCount.value[cat.id] || PAGE_SIZE
+      const items = all.slice(0, limit)
+      return {
+        cat,
+        items,
+        total: all.length,
+        hasMore: all.length > items.length
+      }
+    })
+    .filter((group) => group.total)
 })
 
 const flat = computed(() => groups.value.flatMap((group) => group.items))
@@ -54,6 +67,11 @@ const totalSelectedLabel = computed(() =>
 
 function toggle(option) {
   emit('toggle', option)
+}
+
+function expandGroup(kind) {
+  const current = visibleCount.value[kind] || PAGE_SIZE
+  visibleCount.value = { ...visibleCount.value, [kind]: current + PAGE_STEP }
 }
 
 function pickOption(option) {
@@ -137,10 +155,12 @@ watch(flat, () => {
 watch(query, () => {
   active.value = 0
   armed.value = false
+  visibleCount.value = {}
 })
 watch(activeKind, () => {
   active.value = 0
   armed.value = false
+  visibleCount.value = {}
 })
 
 onMounted(() => {
@@ -156,7 +176,7 @@ defineExpose({ focus: () => search.value?.focus() })
     <div class="mention-head">
       <span class="mention-title">
         <Icon name="layers" :size="14" />
-        {{ t('mention.title', {}, '引用角色、文档、技能或连接器') }}
+        {{ t('mention.title', {}, '引用文档、技能，连接器或角色等') }}
       </span>
       <span class="mention-count">{{ totalSelectedLabel }}</span>
       <button type="button" class="mention-close" @click="$emit('close')"><Icon name="close" :size="13" /></button>
@@ -200,7 +220,7 @@ defineExpose({ focus: () => search.value?.focus() })
         <div class="mention-group">
           <Icon :name="group.cat.icon" :size="11" />
           {{ catLabel(group.cat) }}
-          <span class="mention-group-count">{{ group.items.length }}</span>
+          <span class="mention-group-count">{{ group.total }}</span>
         </div>
         <button
           v-for="option in group.items"
@@ -220,6 +240,10 @@ defineExpose({ focus: () => search.value?.focus() })
           </span>
           <span v-if="statusOf(option)" class="mention-status">{{ statusOf(option) }}</span>
           <Icon v-if="selectedSet.has(option.key)" name="check" :size="14" class="mention-check" />
+        </button>
+        <button v-if="group.hasMore" type="button" class="mention-more" @click="expandGroup(group.cat.id)">
+          <Icon name="chevron-down" :size="12" />
+          {{ t('mention.more', { n: group.total - group.items.length }, `更多（还有 ${group.total - group.items.length} 项）`) }}
         </button>
       </template>
     </div>
@@ -290,6 +314,8 @@ defineExpose({ focus: () => search.value?.focus() })
 .mention-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mention-status { flex: 0 0 auto; font-size: 10px; color: var(--muted); padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); }
 .mention-check { flex: 0 0 auto; color: var(--brand); }
+.mention-more { display: flex; align-items: center; justify-content: center; gap: 5px; width: calc(100% - 12px); margin: 2px 6px 4px; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 8px; background: transparent; color: var(--brand); font: inherit; font-size: 11.5px; cursor: pointer; transition: background .14s, border-color .14s; }
+.mention-more:hover { background: var(--brand-soft); border-color: var(--brand-line); }
 .mention-foot { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
 .mention-tip { font-size: 10.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mention-done { margin-left: auto; height: 28px; padding: 0 14px; border: none; border-radius: 8px; background: var(--brand-gradient-vivid, var(--brand)); color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; flex: 0 0 auto; }

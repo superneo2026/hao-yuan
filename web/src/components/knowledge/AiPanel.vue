@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { api } from '../../api/client'
+import { knowledgeAiStream } from '../../api/client'
 import { toast } from '../../stores/app'
 import { markdownToHtml } from '../../knowledge/markdown.js'
 import KbIcon from '../KbIcon.vue'
@@ -36,6 +36,7 @@ const docActions = [
 ]
 
 const hasSelection = computed(() => !!props.selection.trim())
+const streamingActive = computed(() => messages.value.some((item) => item.streaming))
 
 async function scrollToEnd() {
   await nextTick()
@@ -47,20 +48,52 @@ async function run(action, question = '') {
   const labels = Object.fromEntries([...selectionActions, ...docActions].map((item) => [item.id, item.label]))
   messages.value.push({ role: 'user', text: question || labels[action] || action })
   busy.value = true
+  mockNotice.value = false
+  const reply = { role: 'assistant', text: '', action, html: '', streaming: true }
+  messages.value.push(reply)
   await scrollToEnd()
+  let finished = false
   try {
-    const res = await api.knowledgeAi({
-      doc_id: props.docId,
+    await knowledgeAiStream({
+      docId: props.docId,
       action,
       question,
       selection: props.selection,
-      language: '英语'
+      language: '英语',
+      onEvent: (event, data) => {
+        if (event === 'meta') {
+          mockNotice.value = !!data.mock
+        } else if (event === 'delta') {
+          reply.text += data.text || ''
+          scrollToEnd()
+        } else if (event === 'done') {
+          finished = true
+          if (data.text !== undefined) reply.text = data.text || reply.text
+          if (data.mock !== undefined) mockNotice.value = !!data.mock
+          reply.streaming = false
+          reply.html = markdownToHtml(reply.text || '')
+          if (!reply.text.trim()) reply.text = '（没有返回内容）'
+          scrollToEnd()
+        } else if (event === 'error') {
+          finished = true
+          reply.streaming = false
+          reply.error = true
+          reply.text = data.message || 'AI 暂不可用'
+          scrollToEnd()
+        }
+      }
     })
-    mockNotice.value = !!res.mock
-    messages.value.push({ role: 'assistant', text: res.text || '（没有返回内容）', action, html: markdownToHtml(res.text || '') })
+    if (!finished) {
+      reply.streaming = false
+      if (!reply.text.trim()) reply.text = '（没有返回内容）'
+      reply.html = markdownToHtml(reply.text || '')
+    }
   } catch (error) {
-    messages.value.push({ role: 'assistant', text: error.message || 'AI 暂不可用', error: true })
+    reply.streaming = false
+    reply.error = true
+    reply.text = error.message || 'AI 暂不可用'
   } finally {
+    reply.streaming = false
     busy.value = false
     await scrollToEnd()
   }
@@ -116,11 +149,11 @@ watch(
       <div v-for="(message, index) in messages" :key="index" class="kai-msg" :class="message.role">
         <div v-if="message.role === 'user'" class="kai-bubble user">{{ message.text }}</div>
         <template v-else>
-          <div class="kai-bubble ai" :class="{ error: message.error }">
+          <div class="kai-bubble ai" :class="{ error: message.error, streaming: message.streaming }">
             <div v-if="message.html" class="kai-html" v-html="message.html"></div>
-            <div v-else>{{ message.text }}</div>
+            <div v-else class="kai-plain">{{ message.text }}<span v-if="message.streaming" class="kai-cursor"></span></div>
           </div>
-          <div v-if="!message.error" class="kai-tools">
+          <div v-if="!message.error && !message.streaming" class="kai-tools">
             <button v-if="hasSelection && selectionSource === 'toolbar'" type="button" class="kbtn sm" @click="emit('replace', message.text)"><KbIcon name="edit" :size="13" /> 替换选中</button>
             <button type="button" class="kbtn sm" @click="emit('insert', message.text)"><KbIcon name="plus" :size="13" /> 插入到下方</button>
             <button type="button" class="kbtn ghost sm" @click="emit('copy', message.text)"><KbIcon name="copy" :size="13" /> 复制</button>
@@ -128,7 +161,7 @@ watch(
         </template>
       </div>
 
-      <div v-if="busy" class="kai-msg assistant">
+      <div v-if="busy && !streamingActive" class="kai-msg assistant">
         <div class="kai-bubble ai"><span class="kspin"></span> 正在思考…</div>
       </div>
       <p v-if="mockNotice" class="kai-notice">当前未配置模型密钥，返回的是本地模拟结果。配置后可获得真实回答。</p>
@@ -159,6 +192,10 @@ watch(
 .kai-bubble.user { background: var(--kb-blue); color: #fff; border-bottom-right-radius: 4px; }
 .kai-bubble.ai { background: var(--kb-bg-2); color: var(--kb-ink); border-bottom-left-radius: 4px; display: flex; align-items: center; gap: 8px; }
 .kai-bubble.ai.error { color: #f53f3f; }
+.kai-bubble.ai.streaming { align-items: flex-start; }
+.kai-plain { white-space: pre-wrap; }
+.kai-cursor { display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: -2px; background: currentColor; animation: kai-blink 1s steps(2) infinite; }
+@keyframes kai-blink { 50% { opacity: 0; } }
 .kai-html { min-width: 0; }
 .kai-html :deep(p) { margin: .4em 0; }
 .kai-html :deep(p:first-child) { margin-top: 0; }

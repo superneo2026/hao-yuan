@@ -16,7 +16,6 @@ const props = defineProps({
   panelOpen: { type: Boolean, default: true },
   pinned: { type: Boolean, default: false },
   starred: { type: Boolean, default: false },
-  follow: { type: Boolean, default: false },
   isTemplate: { type: Boolean, default: false },
   settings: { type: Object, default: () => ({}) },
   user: { type: String, default: '' },
@@ -47,13 +46,13 @@ const emit = defineEmits([
   'translate',
   'print',
   'save-version',
+  'back',
   'info',
   'mentions',
   'history',
   'comments',
   'delete',
   'update-settings',
-  'follow',
   'template-toggle',
   'widget',
   'copy-markdown',
@@ -78,8 +77,8 @@ const submenuRef = ref(null)
 const root = ref(null)
 
 const widths = [
-  { id: 'default', label: '默认', icon: 'width-default' },
-  { id: 'wide', label: '较宽', icon: 'width-wide' },
+  { id: 'default', label: '标准', icon: 'width-default' },
+  { id: 'wide', label: '默认', icon: 'width-wide' },
   { id: 'full', label: '全宽', icon: 'width-full' }
 ]
 const fontSizes = [
@@ -118,7 +117,6 @@ const linkAccess = [
 const moreItems = computed(() => [
   { id: 'page-settings', label: '页面设置', icon: 'page-settings', children: true },
   { id: 'present', label: '演示模式', icon: 'presentation' },
-  { id: 'follow', label: '关注文档更新', icon: 'bell', toggle: props.follow },
   { id: 'find', label: '查找和替换', icon: 'find-replace' },
   { id: 'shortcut', label: '添加快捷方式到', icon: 'shortcut', children: true },
   { id: 'move', label: '移动到', icon: 'move' },
@@ -315,7 +313,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
         </div>
       </div>
 
-      <button type="button" class="kwh-icon kwh-hide-sm" :class="{ on: follow }" title="关注文档更新" @click="emit('follow')"><KbIcon name="bell" :size="17" /></button>
+      <button v-if="showEdit" type="button" class="kwh-icon kwh-hide-sm" :class="{ on: starred }" :title="starred ? '取消收藏' : '添加到收藏'" @click="emit('star')"><KbIcon name="star" :size="17" /></button>
 
       <div class="kwh-anchor">
         <button type="button" class="kwh-icon" :class="{ active: open === 'more' }" title="更多" @click="toggle('more')"><KbIcon name="more" :size="17" /></button>
@@ -347,7 +345,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
                 :key="item.id"
                 type="button"
                 class="kwh-width"
-                :class="{ on: (settings.width || 'default') === item.id }"
+                :class="{ on: (settings.width || 'wide') === item.id }"
                 @click="setSetting('width', item.id)"
               >
                 <span class="kwh-width-page"><i :class="item.id"></i></span>
@@ -377,7 +375,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
             <div class="kwh-sub-title">添加快捷方式到</div>
             <button type="button" class="kwh-item" @click="close(); emit('widget', 'shortcut')"><KbIcon name="sidebar" :size="16" /> 左侧目录</button>
             <button type="button" class="kwh-item" @click="close(); emit('pin')"><KbIcon name="pin" :size="16" /> 置顶文档</button>
-            <button type="button" class="kwh-item" @click="close(); emit('star')"><KbIcon name="star" :size="16" /> 我的收藏</button>
+            <button type="button" class="kwh-item" @click="close(); emit('star')"><KbIcon name="star" :size="16" /> {{ starred ? '取消收藏' : '收藏文档' }}</button>
           </div>
 
           <div v-else-if="sub === 'download'" ref="submenuRef" class="kwh-submenu" :class="{ 'side-right': subSide === 'right' }" :style="{ top: `${subTop}px` }">
@@ -460,7 +458,9 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
       </button>
       <LanguageSelect />
       <AccountMenu v-if="state.auth.authenticated" />
-      <span v-else class="kwh-avatar" :title="user || '本地用户'">{{ (user || 'H').slice(0, 1).toUpperCase() }}</span>
+      <button type="button" class="kwh-icon kwh-back" title="回退上一个页面" aria-label="回退上一个页面" @click="emit('back')">
+        <KbIcon name="arrow-left" :size="17" />
+      </button>
     </div>
   </header>
 </template>

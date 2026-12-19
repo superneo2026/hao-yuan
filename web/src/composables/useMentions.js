@@ -33,6 +33,17 @@ export function useMentions() {
   let skillsLoaded = false
   let connectorsLoaded = false
   let docsLoaded = false
+  let rolesRequest = null
+
+  function fetchRoles() {
+    if (!rolesRequest) {
+      rolesRequest = api.roles({ market: false }).catch(() => {
+        rolesRequest = null
+        return null
+      })
+    }
+    return rolesRequest
+  }
 
   const selectedKeys = computed(() => [
     ...roleMentions.value.map((item) => `role:${item.name}`),
@@ -60,7 +71,8 @@ export function useMentions() {
   async function loadRoles() {
     if (rolesLoaded) return
     try {
-      const res = await api.roles()
+      const res = await fetchRoles()
+      if (!res) return
       const roles = [...(res.builtin || []), ...(res.installed?.roles || [])]
       roleOptions.value = uniqueBy(roles, (role) => role.name).map((role) => ({
         key: `role:${role.name}`,
@@ -79,7 +91,8 @@ export function useMentions() {
   async function loadTeams() {
     if (teamsLoaded) return
     try {
-      const res = await api.roles()
+      const res = await fetchRoles()
+      if (!res) return
       const teams = [
         ...(res.builtin_teams || []),
         ...(res.installed?.teams || []),
@@ -109,13 +122,13 @@ export function useMentions() {
   async function loadDocs(force = false) {
     if (docsLoaded && !force) return
     try {
-      const res = await api.knowledgeAllDocs({ limit: 500 })
+      const res = await api.knowledgeDocBriefs({ limit: 500 })
       docOptions.value = (res.docs || []).map((doc) => ({
         key: `doc:${doc.id}`,
         kind: 'doc',
         id: doc.id,
         label: doc.title || '未命名文档',
-        sub: [doc.base_name, ...(Array.isArray(doc.tags) ? doc.tags : [])].filter(Boolean).join(' · '),
+        sub: doc.base_name || '',
         base_name: doc.base_name || ''
       }))
       docsLoaded = true

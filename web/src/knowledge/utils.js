@@ -120,6 +120,30 @@ export function buildTreeRows(tree, expanded, { showFolders = true } = {}) {
   return rows
 }
 
+export function countDescendants(tree, docId) {
+  if (!tree || !docId) return 0
+  const children = new Map()
+  for (const doc of tree.docs || []) {
+    const parent = doc.parent_doc_id || ''
+    if (!parent) continue
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent).push(doc.id)
+  }
+  let count = 0
+  const seen = new Set([docId])
+  const stack = [docId]
+  while (stack.length) {
+    const current = stack.pop()
+    for (const child of children.get(current) || []) {
+      if (seen.has(child)) continue
+      seen.add(child)
+      count += 1
+      stack.push(child)
+    }
+  }
+  return count
+}
+
 export function docPath(tree, docId) {
   if (!tree || !docId) return []
   const map = new Map((tree.docs || []).map((item) => [item.id, item]))

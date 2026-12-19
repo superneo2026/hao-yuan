@@ -1,8 +1,7 @@
 import { createApp } from 'vue'
-import App from './App.vue'
-import router from './router'
 import { initPwa } from './pwa'
 import { tipDirective } from './utils/tooltip'
+import { initI18n } from './i18n'
 import './styles/theme.css'
 
 initPwa()
@@ -28,4 +27,14 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   })
 }
 
-createApp(App).use(router).directive('tip', tipDirective).mount('#app')
+// Load the persisted locale chunk before importing app modules so any
+// module-level t() call sees the right language on first paint.
+initI18n()
+  .catch(() => {})
+  .then(async () => {
+    const [{ default: App }, { default: router }] = await Promise.all([
+      import('./App.vue'),
+      import('./router')
+    ])
+    createApp(App).use(router).directive('tip', tipDirective).mount('#app')
+  })

@@ -13,7 +13,7 @@ const router = useRouter()
 
 function goHome() {
   state.mobileNavOpen = false
-  if (['knowledge', 'knowledge-base', 'knowledge-doc'].includes(route.name)) {
+  if (['knowledge', 'knowledge-base', 'knowledge-standalone', 'knowledge-doc'].includes(route.name)) {
     router.push('/knowledge')
     return
   }
@@ -24,6 +24,7 @@ function goHome() {
 const titleKeys = {
   knowledge: 'nav.knowledge',
   'knowledge-base': 'nav.knowledge',
+  'knowledge-standalone': 'nav.knowledge',
   'knowledge-doc': 'nav.knowledge',
   plugins: 'plugins.myPluginsTitle',
   'plugin-center': 'plugins.centerTitle',
@@ -45,10 +46,10 @@ const connectionLabel = computed(() => {
 
 <template>
   <header class="app-topbar">
-    <button v-if="!['knowledge-base', 'knowledge-doc'].includes(route.name)" class="icon-btn mobile-nav-btn" :title="t('nav.menu')" @click="state.mobileNavOpen = !state.mobileNavOpen">
+    <button v-if="!['knowledge-base', 'knowledge-standalone', 'knowledge-doc'].includes(route.name)" class="icon-btn mobile-nav-btn" :title="t('nav.menu')" @click="state.mobileNavOpen = !state.mobileNavOpen">
       <Icon name="menu" :size="17" />
     </button>
-    <div class="crumbs">
+    <div v-if="route.name !== 'knowledge'" class="crumbs">
       <button type="button" class="crumb-root" :title="t('nav.workbench')" @click="goHome">
         <span class="crumb-mark">H</span><span class="crumb-brand">{{ t('app.title') }}</span>
       </button>
@@ -101,7 +102,7 @@ const connectionLabel = computed(() => {
   pointer-events: none;
 }
 .mobile-nav-btn { display: none; width: 32px; height: 32px; flex: 0 0 32px; }
-.crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; user-select: none; -webkit-user-select: none; }
 .crumb-root { display: inline-flex; align-items: center; gap: 7px; min-width: 0; border: none; background: transparent; color: inherit; font-family: inherit; padding: 2px 6px; margin-left: -6px; border-radius: 8px; cursor: pointer; transition: background .14s; }
 .crumb-root:hover { background: var(--surface-2); }
 .crumb-root:active { transform: translateY(1px); }
