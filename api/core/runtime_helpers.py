@@ -21,6 +21,7 @@ from core.intent import (
     _PROJECT_MARKER_FILES,
     estimate_complexity,
     is_casual_chat,
+    is_information_request,
     is_question,
 )
 from core.links import truncate_preserving_url
@@ -304,9 +305,12 @@ def _describe_deliverable(path: str, since: float) -> tuple[str, bool]:
 def task_summary_requested(session: dict[str, Any], state: dict[str, Any]) -> bool:
     """Only substantive tasks get a closing summary and delivery manifest.
 
-    Simple Q&A, casual chat and read-only inspection finish with the model's
-    normal reply; forcing a delivery summary there produces misleading
-    "no deliverable file" / manifest noise for a one-line answer.
+    Simple Q&A, casual chat, explanations and read-only inspection finish with
+    the model's normal reply; forcing a delivery summary there produces
+    misleading "no deliverable file" / manifest noise for a one-line answer.
+    This also applies when the prompt merely scores as "complex" (a path plus
+    feature labels such as "一键构建并发版" inflate the complexity estimate) as
+    long as the run did not write anything or ask for a deliverable.
     """
     state = state or {}
     if state.get("output_targets") or state.get("written_paths"):
@@ -319,18 +323,21 @@ def task_summary_requested(session: dict[str, Any], state: dict[str, Any]) -> bo
         plan = {}
     if isinstance(plan, dict) and plan.get("steps"):
         return True
+    text = str(state.get("user_text") or session.get("first_question") or "").strip()
+    # Read-only answer runs (chat, Q&A, explanation, inspection) never need a
+    # delivery summary even when they used shell/read tools or scored "complex".
+    if not state.get("write_required"):
+        if state.get("casual") or state.get("qa") or state.get("inspect"):
+            return False
+        if text and is_information_request(text):
+            return False
     complexity = str(state.get("complexity") or "").strip().lower()
     if complexity:
         if complexity == "complex":
             return True
         if state.get("write_required") or state.get("shell_calls"):
             return True
-        if state.get("casual") or state.get("qa") or state.get("inspect"):
-            return False
         return complexity != "simple"
-    if state.get("casual") or state.get("qa") or state.get("inspect"):
-        return False
-    text = str(state.get("user_text") or session.get("first_question") or "").strip()
     if text and estimate_complexity(text) == "simple" and (is_casual_chat(text) or is_question(text)):
         return False
     return True

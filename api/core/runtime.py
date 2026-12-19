@@ -2876,12 +2876,12 @@ class AgentRuntime:
         status: str = "",
         error: str = "",
     ) -> None:
-        """Persist a deterministic delivery summary for every terminal state.
+        """Persist a deterministic delivery summary for substantive terminal states.
 
-        This is not a fallback anymore: even a done run with a model-written
-        final reply gets a persisted delivery block (verified deploy URL,
-        manifest path, verification/unverified items). Repair-loop replies can
-        therefore never overwrite the delivery information.
+        Non-trivial runs get a persisted delivery block (verified deploy URL,
+        manifest path, verification/unverified items) that repair-loop replies
+        cannot overwrite. Read-only Q&A/explanations without deliverables are
+        skipped by ``task_summary_requested`` so they keep just the model reply.
         """
         try:
             fresh = await self.storage.get_session(session_id)

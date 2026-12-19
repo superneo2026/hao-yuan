@@ -133,8 +133,36 @@ def test_task_summary_requested_skips_simple_qa():
     }
     assert task_summary_requested(session, state) is False
     assert task_summary_requested({"first_question": "分析这个项目的架构并给出重构方案"}, {}) is True
-    assert task_summary_requested(session, {**state, "complexity": "complex"}) is True
+    # Read-only Q&A stays summary-free even when the prompt scores "complex".
+    assert task_summary_requested(session, {**state, "complexity": "complex"}) is False
     assert task_summary_requested(session, {**state, "output_targets": ["/tmp/out.html"]}) is True
+
+
+def test_task_summary_requested_skips_readonly_explanation_with_shell():
+    from core.runtime import task_summary_requested
+
+    text = (
+        "D:\\Env\\git-299\\haoyuan-statistics，\n\n"
+        "http://127.0.0.1:8190/admin/#/releases，\n"
+        "说一下左边的：一键构建并发版，右边的：上传产物发版，\n两者的区别"
+    )
+    session = {"first_question": text, "plan": "{}"}
+    state = {
+        "user_text": text,
+        "complexity": "complex",
+        "casual": False,
+        "qa": False,
+        "inspect": True,
+        "write_required": False,
+        "doc_mode": False,
+        "output_targets": [],
+        "written_paths": [],
+        "shell_calls": ["dir /b", "type README.md"],
+        "total_steps": 8,
+    }
+    assert task_summary_requested(session, state) is False
+    assert task_summary_requested(session, {**state, "written_paths": ["/tmp/a.py"]}) is True
+    assert task_summary_requested(session, {**state, "write_required": True}) is True
 
 
 def test_ensure_task_summary_skips_simple_qa(client):
