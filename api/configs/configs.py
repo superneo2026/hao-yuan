@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from configs.models import auto_default
+from configs.paths import configured_data_dir, default_user_data_dir
 
 
 def _resolve_app_version() -> str:
@@ -42,17 +43,11 @@ WEB_DIST_DIR = Path(
 ).expanduser().resolve()
 
 def _default_data_dir() -> Path:
-    """Packaged shells (desktop / VS Code) must not write into the install dir."""
-    mode = os.getenv("HAOYUAN_INSTALL_MODE", "").strip().lower()
-    if mode not in {"desktop", "vscode", "packaged", "app"}:
-        return API_DIR / "data"
-    if os.name == "nt":
-        base = Path(os.getenv("APPDATA") or Path.home() / "AppData" / "Roaming")
-        return base / "HaoYuan" / "data"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "HaoYuan" / "data"
-    base = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return base / "haoyuan"
+    """Unified user-level data directory for every install mode unless overridden."""
+    configured = configured_data_dir()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return default_user_data_dir()
 
 
 DATA_DIR = Path(os.getenv("HAOYUAN_DATA_DIR", str(_default_data_dir()))).expanduser().resolve()

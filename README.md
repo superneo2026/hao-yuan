@@ -60,7 +60,7 @@
 ### 1.5 方案文档
 
 - `make_plan`：生成独立 HTML 方案/计划书，含 KPI、章节、表格、风险、里程碑。
-- 产物登记到 `api/data/artifacts/`，工作台右侧可直接预览/下载。
+- 产物登记到数据目录的 `artifacts/`，工作台右侧可直接预览/下载。
 
 ### 1.6 插件化架构
 
@@ -166,7 +166,7 @@ haoyuan web
 | `haoyuan upgrade` | 检查并升级到 npm 最新版 |
 | `haoyuan help` | 显示帮助 |
 
-> 升级前如需手动保险，请先备份 `api/data`（会话、工作区、数据库）。新版 `haoyuan upgrade` 会在停服后自动备份该目录到 `~/.haoyuan/backups/`，升级成功后回填；旧版本自带的升级逻辑没有该备份，升级到本版前请先手动复制一份 `api/data`。
+> 数据默认位于统一用户目录（见「数据与边界」），npm 升级不会替换它。升级前如需保险，请手动备份该数据目录（会话、工作区、数据库）。
 
 终端交互（对齐 opencode / Hermes / Claude Code 体验）：默认进入全屏 TUI，支持真彩色（24-bit）与 256 色自动降级、渐变标题与提示框、流式 Markdown（标题/列表/引用/表格/代码块语法高亮与整宽代码底色）、可折叠思考过程（`Ctrl+O`）、带图标的彩色工具卡片、审批弹窗内 diff 变更预览与增删统计、方向键审批/提问弹窗（自定义回答与跳过）、右侧计划步骤栏（`plan.updated` 实时同步、进度条、当前步骤与完成/失败/跳过状态，`Ctrl+B` 显隐，窄屏自动隐藏并在标题栏显示进度）、`/` 命令补全、`Ctrl+P` 命令面板、`Ctrl+R` 历史消息搜索、可搜索模型选择器与会话切换、多行输入（`Ctrl+J` / `Shift+Enter`）、剪贴板粘贴（`Ctrl+V` / `Shift+Insert`，自动读取系统剪贴板或 OSC 52，网页终端同样支持 `Ctrl+V`）、上下文用量进度条与费用、完成耗时/工具次数统计、输入历史、`PgUp`/`PgDn` 与鼠标滚轮仅滚动对话区（底部输入框、右侧计划栏、顶部状态栏保持固定）、`Esc` 中断/清空输入、状态徽标、git 分支显示与终端缩放自适应。退出时自动恢复终端屏幕。
 
@@ -207,11 +207,11 @@ node bin/haoyuan-engine.js doctor
 deploy/start.bat
 ```
 
-脚本现在只调用统一引擎：准备 `api/env1` 与 Python 依赖 → 构建前端（缺少 `web/dist` 或前端源码比产物新时）→ 启动 API，并自动打开产品网页；若已有豪源在运行，则自动在下一个空闲端口启动新的独立实例。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，引擎会在构建时识别并重试，无需手动删除目录。
+脚本现在只调用统一引擎：准备 `api/env1` 与 Python 依赖 → 构建前端（缺少 `web/dist` 或前端源码比产物新时）→ 启动 API，并自动打开产品网页；若已有豪源在运行，直接复用已有实例与同一份统一数据库。npm 安装包已内置预构建前端，因此内网/离线环境也能在依赖装好后直接启动。若上次 `npm install` 因网络中断留下了不完整的 `web/node_modules`，引擎会在构建时识别并重试，无需手动删除目录。
 
-**端口自动顺延**：后端默认 `8030`、前端默认 `8130`；启动时若端口被占用会自动 +1（8031、8032…）直到绑定成功。实际端口写入 `api/data/runtime.json`，启动脚本会读取后直接打开正确地址。也可用环境变量 `HAOYUAN_PORT` / `HAOYUAN_WEB_PORT`（前端）、`HAOYUAN_API_PORT`（前端代理目标）显式指定基准端口。
+**端口自动顺延**：后端默认 `8030`、前端默认 `8130`；启动时若端口被占用会自动 +1（8031、8032…）直到绑定成功。实际端口写入数据目录的 `runtime.json`，启动脚本会读取后直接打开正确地址。也可用环境变量 `HAOYUAN_PORT` / `HAOYUAN_WEB_PORT`（前端）、`HAOYUAN_API_PORT`（前端代理目标）显式指定基准端口。
 
-**多实例部署**：`deploy/start.sh` / `deploy/start.bat` 默认启用多实例模式（等价于引擎 `serve --multi`）。当 `8030` 上已有豪源在运行时，再次执行 `deploy/start.sh` 会自动在下一个空闲端口（`8031`、`8032`…）启动一个**独立实例**：数据写入 `api/data-<端口>`（各自独立的数据库、会话与用户插件），但共享全局配置与模型密钥（`~/.config/haoyuan`）。停止某个附加实例：`python api/haoyuan_engine.py stop --data-dir api/data-8031`；重启主实例：`bash deploy/start.sh --restart`（或先 `bash deploy/stop.sh` 再 `bash deploy/start.sh`）。引擎会校验锁持有者是否为真实豪源进程：进程退出或 PID 被系统复用给无关进程时，残留的 `engine.lock` 会被自动回收，无需手动删除；若旧引擎卡住一直不健康，会在下一个端口启动独立实例保证可用，`bash deploy/stop.sh` 可清理卡住的旧引擎。
+**重复启动复用同一实例**：`deploy/start.sh` / `deploy/start.bat` 仍传 `--multi` 兼容参数，但所有安装方式共享同一个数据目录，已有健康实例时直接复用并打开其 URL，不再创建 `api/data-<端口>` 独立实例。重启：`bash deploy/start.sh --restart`（或先 `bash deploy/stop.sh` 再 `bash deploy/start.sh`）。引擎会校验锁持有者是否为真实豪源进程：进程退出或 PID 被系统复用给无关进程时，残留的 `engine.lock` 会被自动回收，无需手动删除。
 
 停止：
 
@@ -281,7 +281,7 @@ npm install
 npm run dev                     # http://localhost:8130，被占用时自动 +1；/api 与 /ws 代理到后端实际端口
 ```
 
-生产模式由后端直接托管 `web/dist`，只需要访问后端实际端口。端口可通过环境变量覆盖：`HAOYUAN_PORT`（后端，默认 8030）、`HAOYUAN_WEB_PORT`（前端，默认 8130）、`HAOYUAN_API_PORT`（前端代理目标，默认读取 `api/data/runtime.json`）。
+生产模式由后端直接托管 `web/dist`，只需要访问后端实际端口。端口可通过环境变量覆盖：`HAOYUAN_PORT`（后端，默认 8030）、`HAOYUAN_WEB_PORT`（前端，默认 8130）、`HAOYUAN_API_PORT`（前端代理目标，默认读取数据目录的 `runtime.json`）。
 
 ### 配置模型
 
@@ -434,10 +434,12 @@ hao-yuan/
 
 ### 数据与边界
 
-- 数据库：`api/data/haoyuan.db`（WAL）
-- 产物：`api/data/artifacts/<session_id>/`
-- 运行时端口：`api/data/runtime.json`（后端写 `api_port`、前端写 `web_port`）；统一引擎启动时通过 `HAOYUAN_RUNTIME_FILE` 指向当前数据目录，桌面端/VS Code 默认使用用户目录
-- 打包模式：设置 `HAOYUAN_INSTALL_MODE=desktop|vscode` 或传 `--data-dir`，数据、配置和用户插件写入用户可写目录；内置插件/技能保持只读
+- 统一数据目录（默认，所有安装方式共用）：Windows `%APPDATA%\HaoYuan\data`，macOS `~/Library/Application Support/HaoYuan/data`，Linux `${XDG_DATA_HOME:-~/.local/share}/haoyuan`。
+- 覆盖顺序：`--data-dir` > 环境变量 `HAOYUAN_DATA_DIR` > 全局配置 `~/.config/haoyuan/config.json` 的 `DATA_DIR` > 统一默认目录。`HAOYUAN_DB_PATH` 仍可单独覆盖数据库文件。
+- 数据库：`<数据目录>/haoyuan.db`（WAL）；`/#/data` 页面显示运行时实际打开的数据库绝对路径。
+- 产物：`<数据目录>/artifacts/<session_id>/`
+- 运行时端口：`<数据目录>/runtime.json`（后端写 `api_port`、前端写 `web_port`）；`HAOYUAN_RUNTIME_FILE` 可单独覆盖
+- 桌面端、npm、源码、VS Code 默认共享同一数据目录；内置插件/技能保持只读，用户插件写入数据目录
 - 所有文件工具都受会话工作区白名单约束，拒绝 `../` 与绝对路径越界。
 - 高风险工具（写文件、patch、删除、移动、shell、git、机器人运动）必须经审批。
 - `run_shell` 对灾难性命令做硬阻断（如 `rm -rf /`、磁盘格式化、关机）。
@@ -756,7 +758,7 @@ python make_report.py
 | 总管 | `GET /supervisor/overview`、`GET /supervisor/console`、`POST /supervisor/act`、`POST /supervisor/chat` |
 | 编排 | `POST /orchestrations`、`GET /orchestrations`、`GET /orchestrations/{id}` |
 
-交互式文档：<http://127.0.0.1:8030/docs>（端口顺延后以后端日志或 `api/data/runtime.json` 为准）
+交互式文档：<http://127.0.0.1:8030/docs>（端口顺延后以后端日志或数据目录的 `runtime.json` 为准）
 
 ---
 

@@ -856,7 +856,7 @@ class AgentRuntime:
                 "Your FINAL reply MUST contain ONE complete, self-contained HTML document inside a single ```html fenced code block. "
                 "CRITICAL: Do NOT create, write, edit, or move any .html/.md/other files in the workspace; do NOT run shell commands to write or screenshot files; "
                 "do NOT mention or output any workspace file path. The platform automatically extracts your ```html block and saves it into its own dedicated data directory "
-                "(api/data/ai-html-pages) and registers a knowledge base link record. "
+                "(the data directory's ai-html-pages) and registers a knowledge base link record. "
                 "Requirements: start with <!DOCTYPE html>, include <html lang=\"zh-CN\">, meta viewport, embedded <style> and optional vanilla <script>; "
                 "use a modern, beautiful, responsive visual design with thoughtful typography, spacing, colors, cards, and interactions; "
                 "include real content from the user's request rather than placeholder text; avoid external build steps and avoid depending on local files. "

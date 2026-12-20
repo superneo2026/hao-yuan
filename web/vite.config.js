@@ -1,11 +1,46 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
-const runtimeFile = path.resolve(here, '../api/data/runtime.json')
+
+function expandHome(value) {
+  const text = String(value || '').trim()
+  if (!text) return ''
+  if (text === '~') return os.homedir()
+  if (text.startsWith('~/') || text.startsWith('~\\')) return path.join(os.homedir(), text.slice(2))
+  return text
+}
+
+function resolveDataDir() {
+  if (process.env.HAOYUAN_DATA_DIR && process.env.HAOYUAN_DATA_DIR.trim()) {
+    return path.resolve(expandHome(process.env.HAOYUAN_DATA_DIR))
+  }
+  const configFile = process.env.HAOYUAN_CONFIG && process.env.HAOYUAN_CONFIG.trim()
+    ? path.resolve(expandHome(process.env.HAOYUAN_CONFIG))
+    : path.join(os.homedir(), '.config', 'haoyuan', 'config.json')
+  try {
+    const cfg = JSON.parse(fs.readFileSync(configFile, 'utf-8'))
+    const value = cfg && (cfg.DATA_DIR || cfg.data_dir)
+    if (typeof value === 'string' && value.trim()) return path.resolve(expandHome(value))
+  } catch {
+    /* ignore missing/invalid config */
+  }
+  if (process.platform === 'win32') {
+    return path.resolve(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'HaoYuan', 'data')
+  }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'HaoYuan', 'data')
+  }
+  return path.resolve(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'haoyuan')
+}
+
+const runtimeFile = process.env.HAOYUAN_RUNTIME_FILE && process.env.HAOYUAN_RUNTIME_FILE.trim()
+  ? path.resolve(expandHome(process.env.HAOYUAN_RUNTIME_FILE))
+  : path.join(resolveDataDir(), 'runtime.json')
 
 function readRuntime() {
   try {

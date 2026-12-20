@@ -391,7 +391,14 @@ onMounted(load)
         <span class="badge">{{ overview?.journal_mode || '—' }}</span>
       </div>
       <div class="info-grid">
-        <div><span>{{ t('data.path', {}, '文件路径') }}</span><b class="mono">{{ overview?.db_path || '—' }}</b></div>
+        <div class="path-item">
+          <span>{{ t('data.path', {}, '文件路径') }}</span>
+          <b class="mono path-value" tabindex="0" :aria-label="overview?.db_path || ''">{{ overview?.db_path || '—' }}</b>
+          <div v-if="overview?.db_path" class="path-tip" role="tooltip">
+            <span class="path-tip-label">{{ t('data.path', {}, '文件路径') }}</span>
+            <code>{{ overview.db_path }}</code>
+          </div>
+        </div>
         <div><span>{{ t('data.pageSize', {}, '页大小') }}</span><b>{{ fmtBytes(overview?.page_size) }}</b></div>
         <div><span>{{ t('data.pageCount', {}, '页数量') }}</span><b>{{ fmtNum(overview?.page_count) }}</b></div>
         <div><span>{{ t('data.freelist', {}, '空闲页') }}</span><b>{{ fmtNum(overview?.freelist_count) }}</b></div>
@@ -767,6 +774,15 @@ onMounted(load)
 .info-grid > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .info-grid span { color: var(--faint); font-size: 11px; }
 .info-grid b { font-size: 12.5px; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.path-item { position: relative; cursor: default; }
+.path-value { display: block; border-radius: 6px; outline: none; transition: color .15s ease, background .15s ease; }
+.path-item:hover .path-value, .path-item:focus-within .path-value { color: var(--brand); }
+.path-item:focus-within .path-value { box-shadow: 0 0 0 2px var(--brand-line); }
+.path-tip { position: absolute; left: 0; top: calc(100% + 8px); z-index: 40; display: flex; flex-direction: column; gap: 5px; min-width: 280px; max-width: min(640px, calc(100vw - 64px)); padding: 10px 12px; border: 1px solid var(--line-strong, var(--line)); border-radius: 11px; background: var(--surface); box-shadow: var(--shadow-card), 0 16px 36px rgba(15, 23, 42, .18); text-align: left; white-space: normal; opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity .15s ease, transform .15s ease, visibility .15s ease; pointer-events: none; }
+.path-tip::before { content: ''; position: absolute; left: 18px; top: -5px; width: 9px; height: 9px; transform: rotate(45deg); background: var(--surface); border-left: 1px solid var(--line-strong, var(--line)); border-top: 1px solid var(--line-strong, var(--line)); }
+.path-item:hover .path-tip, .path-item:focus-within .path-tip { opacity: 1; visibility: visible; transform: translateY(0); }
+.path-tip-label { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; color: var(--faint); }
+.path-tip code { font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; }
 
 .retention-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .custom-days { display: flex; align-items: center; gap: 6px; }
@@ -853,6 +869,7 @@ onMounted(load)
 @media (max-width: 640px) {
   .stat-grid { grid-template-columns: 1fr; }
   .info-grid { grid-template-columns: 1fr; }
+  .path-tip { min-width: 0; width: min(340px, calc(100vw - 56px)); }
   .tabbar { width: 100%; }
   .tab-btn { flex: 1; justify-content: center; }
 }

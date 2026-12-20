@@ -21,11 +21,55 @@ const NPM = IS_WIN ? "npm.cmd" : "npm";
 const WEB = path.join(ROOT, "web");
 const API = path.join(ROOT, "api");
 const ENGINE_PY = path.join(API, "haoyuan_engine.py");
-const RUNTIME_FILE = path.join(API, "data", "runtime.json");
 const DIST_INDEX = path.join(WEB, "dist", "index.html");
-const TOKEN_FILE = path.join(API, "data", "cli-token");
-const CLI_SECRET_FILE = path.join(API, "data", "cli-secret");
-const DATA_DIR = path.join(API, "data");
+
+function expandHomePath(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (text === "~") return os.homedir();
+  if (text.startsWith("~/") || text.startsWith("~\\")) return path.join(os.homedir(), text.slice(2));
+  return text;
+}
+
+function configFilePath() {
+  return process.env.HAOYUAN_CONFIG
+    ? path.resolve(expandHomePath(process.env.HAOYUAN_CONFIG))
+    : path.join(os.homedir(), ".config", "haoyuan", "config.json");
+}
+
+function configuredDataDir() {
+  try {
+    const data = JSON.parse(fs.readFileSync(configFilePath(), "utf8"));
+    const value = data && (data.DATA_DIR || data.data_dir);
+    if (typeof value === "string" && value.trim()) return value.trim();
+  } catch {
+    /* ignore missing/invalid config */
+  }
+  return "";
+}
+
+function resolveDataDir() {
+  const envDir = String(process.env.HAOYUAN_DATA_DIR || "").trim();
+  if (envDir) return path.resolve(expandHomePath(envDir));
+  const configured = configuredDataDir();
+  if (configured) return path.resolve(expandHomePath(configured));
+  if (IS_WIN) {
+    const base = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.resolve(base, "HaoYuan", "data");
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "HaoYuan", "data");
+  }
+  const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share");
+  return path.resolve(base, "haoyuan");
+}
+
+const DATA_DIR = resolveDataDir();
+const RUNTIME_FILE = String(process.env.HAOYUAN_RUNTIME_FILE || "").trim()
+  ? path.resolve(expandHomePath(process.env.HAOYUAN_RUNTIME_FILE))
+  : path.join(DATA_DIR, "runtime.json");
+const TOKEN_FILE = path.join(DATA_DIR, "cli-token");
+const CLI_SECRET_FILE = path.join(DATA_DIR, "cli-secret");
 const BACKUP_ROOT = path.join(os.homedir(), ".haoyuan", "backups");
 let TOKEN = (process.env.HAOYUAN_TOKEN || "").trim();
 if (!TOKEN) {
@@ -478,7 +522,9 @@ const CONFIG_TEMPLATE = JSON.stringify(
       "内置渠道用 DEEPSEEK_* / ZHIPU_* / MIMO_* 字段；任意 OpenAI 兼容渠道写到 providers 对象，" +
       "例如 providers: {\"my-provider\": {\"base_url\": \"https://...\", \"api_key\": \"...\", " +
       "\"models\": [\"model-a\", \"model-b\"], \"default_model\": \"model-a\"}}。" +
-      "网页设置页保存时会同步写入本文件。",
+      "网页设置页保存时会同步写入本文件。" +
+      "DATA_DIR 可自定义数据目录（留空使用统一默认目录；优先级：--data-dir > HAOYUAN_DATA_DIR > 本文件）。",
+    DATA_DIR: "",
     PROVIDER: "",
     MODEL: "",
     DEEPSEEK_API_KEY: "",
@@ -495,12 +541,6 @@ const CONFIG_TEMPLATE = JSON.stringify(
   null,
   2
 );
-
-function configFilePath() {
-  return process.env.HAOYUAN_CONFIG
-    ? path.resolve(process.env.HAOYUAN_CONFIG)
-    : path.join(os.homedir(), ".config", "haoyuan", "config.json");
-}
 
 function ensureConfigFile() {
   const file = configFilePath();
@@ -530,7 +570,7 @@ function configCommand({ open = false } = {}) {
   process.stdout.write(
     [
       "",
-      "填写示例（JSON，优先级：环境变量 > 本文件 > api/configs/secrets_local.py）：",
+      "填写示例（JSON，优先级：环境变量 > 本文件 > api/configs/secrets_local.py；DATA_DIR 留空即使用统一数据目录）：",
       CONFIG_TEMPLATE.replace(/: "",/g, ': "",'),
       "",
       "保存后无需重启：服务会自动热加载；网页「设置 → 模型配置」也会双向同步本文件。",
@@ -1291,8 +1331,17 @@ function backupStamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+function dataDirInsidePackage() {
+  const rel = path.relative(ROOT, DATA_DIR);
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
 function backupDataDir() {
   if (!fs.existsSync(DATA_DIR)) return "";
+  if (!dataDirInsidePackage()) {
+    log(`数据目录位于用户目录，不受 npm 升级影响: ${DATA_DIR}`);
+    return "";
+  }
   const dest = path.join(BACKUP_ROOT, `api-data-${VERSION}-${backupStamp()}`);
   try {
     fs.mkdirSync(BACKUP_ROOT, { recursive: true });
@@ -1300,7 +1349,7 @@ function backupDataDir() {
     log(`已备份数据目录: ${dest}`);
     return dest;
   } catch (err) {
-    warn(`备份 api/data 失败: ${err.message}`);
+    warn(`备份数据目录失败: ${err.message}`);
     return "";
   }
 }
@@ -1341,7 +1390,7 @@ async function upgradeCommand() {
     await new Promise((resolve) => setTimeout(resolve, 800));
   }
 
-  // 升级会替换整个包目录（含 api/data），先停服务再备份，成功后回填，避免会话/工作区数据丢失。
+  // 数据默认位于统一用户目录，不受 npm 替换包目录影响；仅当用户显式把 DATA_DIR 指到包内时才备份回填。
   const dataBackup = backupDataDir();
 
   log(`开始升级 v${VERSION} → v${latest} ...`);
@@ -1382,7 +1431,7 @@ function printHelp() {
       "  haoyuan status   查看统一引擎状态",
       "  haoyuan stop     停止统一引擎",
       "  haoyuan doctor   诊断 Python/依赖/前端/数据目录",
-      "  haoyuan config   全局配置文件（模型 Key 等），--open 直接打开编辑",
+      "  haoyuan config   全局配置文件（模型 Key / DATA_DIR 等），--open 直接打开编辑",
       "  haoyuan login    登录（账号保护开启时）",
       "  haoyuan logout   清除本地登录令牌",
       "  haoyuan setup    安装后端/前端依赖",
@@ -1401,6 +1450,7 @@ function printHelp() {
       "环境变量:",
       "  HAOYUAN_TOKEN    账号保护开启后的访问令牌",
       "  HAOYUAN_PORT     后端基准端口（默认 8030）",
+      "  HAOYUAN_DATA_DIR 自定义数据目录（默认统一用户目录）",
       "",
     ].join("\n")
   );

@@ -21,6 +21,15 @@ def test_data_overview_lists_tables(client):
     assert data["effective_bytes"] >= 0
 
 
+def test_data_overview_reports_accurate_db_path(client):
+    from configs.configs import DB_PATH
+
+    payload = client.get("/api/data/overview").json()
+    assert payload["code"] == 200
+    assert payload["data"]["db_path"] == str(DB_PATH)
+    assert DB_PATH.is_file()
+
+
 def test_data_rows_pagination(client):
     client.post("/api/sessions", json={"kind": "general", "title": "data management"})
     data = client.get("/api/data/rows", params={"table": "sessions", "page": 1, "page_size": 5}).json()["data"]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import socket
 from pathlib import Path
@@ -20,6 +21,15 @@ def _args(**overrides):
         "bundled": False,
         "plugins_dir": None,
         "skills_dir": None,
+        "open": False,
+        "detach": False,
+        "multi": False,
+        "restart": False,
+        "timeout": 5.0,
+        "parent_pid": 0,
+        "no_web": True,
+        "strict_port": False,
+        "json": False,
     }
     values.update(overrides)
     return argparse.Namespace(**values)
@@ -59,11 +69,32 @@ def test_data_dir_env_override(monkeypatch, tmp_path):
     assert resolved == (tmp_path / "custom").resolve()
 
 
-def test_data_dir_packaged_mode_uses_user_dir(monkeypatch):
+def test_data_dir_defaults_to_unified_user_dir(monkeypatch, tmp_path):
     monkeypatch.delenv("HAOYUAN_DATA_DIR", raising=False)
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(tmp_path / "missing-config.json"))
     monkeypatch.setenv("HAOYUAN_INSTALL_MODE", "desktop")
-    resolved = engine._resolve_data_dir(_args())
-    assert resolved == engine._user_data_dir()
+    assert engine._resolve_data_dir(_args()) == engine._user_data_dir()
+    monkeypatch.setenv("HAOYUAN_INSTALL_MODE", "")
+    assert engine._resolve_data_dir(_args()) == engine._user_data_dir()
+
+
+def test_data_dir_config_override(monkeypatch, tmp_path):
+    config = tmp_path / "config.json"
+    custom = tmp_path / "shared-data"
+    config.write_text(json.dumps({"DATA_DIR": str(custom)}), encoding="utf-8")
+    monkeypatch.delenv("HAOYUAN_DATA_DIR", raising=False)
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(config))
+    assert engine._resolve_data_dir(_args()) == custom.resolve()
+
+
+def test_data_dir_explicit_beats_env_and_config(monkeypatch, tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"DATA_DIR": str(tmp_path / "from-config")}), encoding="utf-8")
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(config))
+    monkeypatch.setenv("HAOYUAN_DATA_DIR", str(tmp_path / "from-env"))
+    explicit = tmp_path / "explicit"
+    assert engine._resolve_data_dir(_args(data_dir=str(explicit))) == explicit.resolve()
+    assert engine._resolve_data_dir(_args()) == (tmp_path / "from-env").resolve()
 
 
 def test_runtime_file_env_override(monkeypatch, tmp_path):
@@ -125,11 +156,91 @@ def test_lock_owner_status(tmp_path, monkeypatch):
     engine._release_lock(lock)
 
 
-def test_configs_packaged_data_dir_matches_engine(monkeypatch):
+def test_configs_default_data_dir_matches_engine(monkeypatch, tmp_path):
     from configs.configs import _default_data_dir
 
+    monkeypatch.delenv("HAOYUAN_DATA_DIR", raising=False)
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(tmp_path / "missing-config.json"))
     monkeypatch.setenv("HAOYUAN_INSTALL_MODE", "desktop")
     assert _default_data_dir() == engine._user_data_dir()
+    monkeypatch.setenv("HAOYUAN_INSTALL_MODE", "")
+    assert _default_data_dir() == engine._user_data_dir()
+
+
+def test_run_serve_reuses_existing_instance(tmp_path, monkeypatch, capsys):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    runtime_file = data_dir / "runtime.json"
+    runtime_file.write_text(
+        json.dumps(
+            {
+                "ready": True,
+                "host": "127.0.0.1",
+                "api_port": 18030,
+                "engine_pid": 111,
+                "server_pid": 222,
+                "data_dir": str(data_dir),
+                "url": "http://127.0.0.1:18030",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(engine, "_is_healthy", lambda host, port: True)
+    monkeypatch.setattr(
+        engine,
+        "_spawn_server",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must reuse, not spawn")),
+    )
+    code = engine._run_serve(
+        _args(),
+        data_dir=data_dir,
+        runtime_file=runtime_file,
+        lock_file=data_dir / "engine.lock",
+        host="127.0.0.1",
+        port_base=18030,
+        restart=False,
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out.split(engine.READY_PREFIX, 1)[1].strip())
+    assert payload["reused"] is True
+    assert payload["api_port"] == 18030
+    assert payload["server_pid"] == 222
+    assert payload["engine_pid"] == 111
+    assert not (tmp_path / "data-18030").exists()
+
+
+def test_serve_multi_reuses_existing_instance(tmp_path, monkeypatch, capsys):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    runtime_file = data_dir / "runtime.json"
+    runtime_file.write_text(
+        json.dumps(
+            {
+                "ready": True,
+                "host": "127.0.0.1",
+                "api_port": 18031,
+                "engine_pid": 111,
+                "server_pid": 222,
+                "data_dir": str(data_dir),
+                "url": "http://127.0.0.1:18031",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HAOYUAN_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(engine, "_is_healthy", lambda host, port: True)
+    monkeypatch.setattr(
+        engine,
+        "_spawn_server",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must reuse, not spawn")),
+    )
+    assert engine._serve_multi(_args(multi=True)) == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out.split(engine.READY_PREFIX, 1)[1].strip())
+    assert payload["reused"] is True
+    assert payload["api_port"] == 18031
+    assert not (tmp_path / "data-18031").exists()
 
 
 def test_readiness_payload_contains_shell_contract(tmp_path):
@@ -148,11 +259,6 @@ def test_readiness_payload_contains_shell_contract(tmp_path):
     assert payload["runtime_file"].endswith("runtime.json")
 
 
-def test_instance_data_dir_is_sibling_named_by_port(tmp_path):
-    base = tmp_path / "data"
-    assert engine._instance_data_dir(base, 8031) == tmp_path / "data-8031"
-
-
 def test_lock_is_held_tracks_live_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "_pid_is_engine", lambda pid: True)
     lock = tmp_path / "engine.lock"
@@ -163,43 +269,6 @@ def test_lock_is_held_tracks_live_owner(tmp_path, monkeypatch):
     finally:
         engine._release_lock(lock)
     assert not engine._lock_is_held(lock)
-
-
-def test_allocate_additional_instance_isolated_and_increments(tmp_path, monkeypatch):
-    monkeypatch.setattr(engine, "_port_in_use", lambda host, port: False)
-    base = 18030
-    base_data = tmp_path / "data"
-    port, data_dir, runtime_file, lock_file = engine._allocate_additional_instance(
-        "127.0.0.1", base, base_data
-    )
-    try:
-        assert port == base
-        assert data_dir == tmp_path / f"data-{base}"
-        assert runtime_file == (data_dir / "runtime.json").resolve()
-        assert lock_file.exists()
-    finally:
-        engine._release_lock(lock_file)
-
-
-def test_allocate_additional_instance_skips_occupied_and_reserved(tmp_path, monkeypatch):
-    occupied = {18030}
-    monkeypatch.setattr(engine, "_port_in_use", lambda host, port: port in occupied)
-    monkeypatch.setattr(engine, "_pid_is_engine", lambda pid: True)
-    base_data = tmp_path / "data"
-    first_port, _, _, first_lock = engine._allocate_additional_instance(
-        "127.0.0.1", 18030, base_data
-    )
-    try:
-        assert first_port == 18031
-        second_port, _, _, second_lock = engine._allocate_additional_instance(
-            "127.0.0.1", 18030, base_data
-        )
-        try:
-            assert second_port == 18032
-        finally:
-            engine._release_lock(second_lock)
-    finally:
-        engine._release_lock(first_lock)
 
 
 def test_terminate_instance_kills_and_clears_runtime(tmp_path, monkeypatch):

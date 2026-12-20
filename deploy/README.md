@@ -30,7 +30,7 @@ python api/haoyuan_engine.py serve --restart --detach # restart
 python api/haoyuan_engine.py deploy                    # update / deploy
 ```
 
-服务实际地址与端口见 `api/data/runtime.json`（默认 `http://127.0.0.1:8030`）。
+服务实际地址与端口见 `??????? runtime.json?Windows ?? %APPDATA%\HaoYuan\data\runtime.json?`（默认 `http://127.0.0.1:8030`）。
 启动/停止/重启/更新脚本只保留在本目录，仓库根目录不再放置同名脚本。
 
 ## 关闭超时
@@ -61,7 +61,7 @@ python api/haoyuan_engine.py deploy --no-pull --detach --no-open
 ```
 
 部署后验证 `http://127.0.0.1:8030/`、`/api/health`、`/api/models` 返回 200，
-核对 `api/data/runtime.json` 中 `api_port`/`server_pid`/`version` 与实际监听一致。
+核对 `??????? runtime.json?Windows ?? %APPDATA%\HaoYuan\data\runtime.json?` 中 `api_port`/`server_pid`/`version` 与实际监听一致。
 回滚：停止服务后 `git checkout <上一版本>`，恢复 `api/data` 备份，再重新构建前端并启动。
 
 ## 通用交付 Kit（默认启用）

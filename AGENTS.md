@@ -8,7 +8,7 @@
 - Cross-platform engine shim: `node bin/haoyuan-engine.js <command>`
 - Backend tests: `cd api && python -m pytest -q` (includes `tests/test_engine.py`; dev deps: `pip install -r api/requirements-dev.txt`)
 - Terminal CLI/TUI tests: `cd . && npm test` (version + TUI renderer/input/event reducer)
-- Backend run: `cd api && python main.py` (base port 8030, env `HAOYUAN_PORT`; auto +1 when busy, actual port written to `api/data/runtime.json`)
+- Backend run: `cd api && python main.py` (base port 8030, env `HAOYUAN_PORT`; auto +1 when busy, actual port written to `<data_dir>/runtime.json`; default data dir is the unified user dir `%APPDATA%\HaoYuan\data` / `~/Library/Application Support/HaoYuan/data` / `$XDG_DATA_HOME/haoyuan`)
 - Frontend dev: `cd web && npm run dev` (base port 8130, env `HAOYUAN_WEB_PORT`; auto +1 when busy, proxies `/api`, `/docs` and `/ws` to `HAOYUAN_API_PORT` or `runtime.json` `api_port`)
 - Frontend build: `cd web && npm run build` (i18n key check: `cd web && npm run check:i18n`)
 - Production: build the frontend, then run the API; the API serves `web/dist` at `/`.
@@ -21,7 +21,7 @@
 - Unified heartbeat: `api/core/telemetry.py` is the single heartbeat implementation for web, terminal, desktop and VS Code. It reports to `HAOYUAN_PLUGIN_CENTER_URL` (default `https://extension.hao-yuan.net`) and tags the source with `client=web|terminal|desktop|vscode`. Launchers set `HAOYUAN_CLIENT` (`bin/haoyuan.js` sets terminal/web; packaged shells set desktop/vscode). Do not add separate per-client heartbeat code. Set `HAOYUAN_TELEMETRY=0` to disable.
 - `core/` is the kernel. It must not import from `plugins/`.
 - `api/haoyuan_engine.py` is the only runtime/launcher implementation. npm CLI, `deploy/*` launch scripts, `dev.bat`, desktop and VS Code are thin shells; they must delegate venv/pip/npm/port/health/lifecycle to it instead of re-implementing. The stable shell contract is the `HAOYUAN_READY {json}` line plus `runtime.json`.
-- Packaged shells set `HAOYUAN_INSTALL_MODE=desktop|vscode` (or pass `--data-dir`) so data, config and user plugins live in user-writable directories; bundled plugins/skills stay read-only.
+- All shells (npm, source, desktop, VS Code) default to the same unified user data directory; only an explicit `--data-dir`, `HAOYUAN_DATA_DIR`, or `DATA_DIR` in the global config changes it. Packaged shells set `HAOYUAN_INSTALL_MODE=desktop|vscode` only for client tagging; bundled plugins/skills stay read-only.
 - `HAOYUAN_PORT_STRICT=1` means the API must bind exactly `HAOYUAN_PORT` (the engine has already allocated it). Do not silently fall back to another port in that mode.
 - Business capabilities belong in `plugins/<name>/` and register through `register(ctx)`.
 - Plugins may add routers, tools, agents, skills and middlewares through `PluginContext` (`add_router`, `add_middleware`, `on`). Toggle hooks receive `(name, enabled)`.
