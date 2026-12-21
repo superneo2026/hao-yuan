@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 import { api, clearAuthToken, setAuthToken } from '../api/client'
 import { createSessionStream } from '../api/sse'
+import { deactivateHtmlTab } from '../composables/useHtmlPreview'
 import { i18n, setLocale, t } from '../i18n'
 
 const LAST_SESSION = 'hy.lastSession'
@@ -941,6 +942,7 @@ export async function loadSessions() {
 
 export async function selectSession(id, navigate = true, options = {}) {
   if (!id) return
+  deactivateHtmlTab()
   stopSessionStream()
   state.currentId = id
   localStorage.setItem(LAST_SESSION, id)

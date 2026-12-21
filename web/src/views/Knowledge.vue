@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, knowledgeHtmlPageUrl } from '../api/client'
-import { toast } from '../stores/app'
+import { openHtmlPreview } from '../composables/useHtmlPreview'
+import { state, toast } from '../stores/app'
 import { countDescendants } from '../knowledge/utils.js'
 import Icon from '../components/Icon.vue'
 
@@ -832,7 +833,8 @@ function openHtmlPage(item) {
   }
   const url = knowledgeHtmlPageUrl(item, 'view')
   if (!url) return
-  window.open(url, '_blank', 'noopener,noreferrer')
+  openHtmlPreview(url, item.title || '')
+  router.push(state.currentId ? `/s/${encodeURIComponent(state.currentId)}` : '/')
 }
 function goTags() {
   nav.value = 'tags'

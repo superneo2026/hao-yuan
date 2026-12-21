@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { currentSession, state, toast } from '../stores/app'
+import { openHtmlPreview } from '../composables/useHtmlPreview'
 import { t } from '../i18n'
 import { agentClass } from '../utils/agent'
 import { resolveMessageLinks } from '../utils/links'
@@ -445,7 +446,7 @@ function outputResult(segment) {
 function openOutputResult(result) {
   if (!result) return
   if (result.mode === 'html' && result.view_url) {
-    window.open(result.view_url, '_blank', 'noopener,noreferrer')
+    openHtmlPreview(result.view_url, result.title || '')
     return
   }
   if (result.mode === 'kb' && result.doc_id) {
