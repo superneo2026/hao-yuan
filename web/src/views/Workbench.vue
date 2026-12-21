@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { closeSessionTab, closeSessionTabs, loadActivity, loadSessionTeams, prefetchSession, reorderSessionTabs, renameSession, selectSession, startNewTask, state } from '../stores/app'
+import { useHtmlPreview } from '../composables/useHtmlPreview'
 import { kindLabel, sessionTitle, t } from '../i18n'
 import { agentClass } from '../utils/agent'
 import AccountMenu from '../components/AccountMenu.vue'
@@ -9,6 +10,7 @@ import AiOrb from '../components/AiOrb.vue'
 import ApprovalCard from '../components/ApprovalCard.vue'
 import ChatTimeline from '../components/ChatTimeline.vue'
 import Composer from '../components/Composer.vue'
+import HtmlTabPane from '../components/HtmlTabPane.vue'
 import Icon from '../components/Icon.vue'
 import LanguageSelect from '../components/LanguageSelect.vue'
 import PwaInstallButton from '../components/PwaInstallButton.vue'
@@ -31,6 +33,7 @@ const termHeight = ref(Math.max(180, Math.min(storedTermHeight || 300, window.in
 let termHeightSaveTimer = 0
 let teamsTimer = 0
 
+const { preview: htmlPreview, activateHtmlTab, deactivateHtmlTab, closeHtmlTab } = useHtmlPreview()
 const session = computed(() => state.session)
 const currentTitle = computed(() => (session.value ? sessionTitle(session.value) : t('session.workbenchTitle')))
 const tabsRef = ref(null)
@@ -39,6 +42,9 @@ const tabs = computed(() =>
     .map((id) => state.sessions.find((item) => item.id === id))
     .filter(Boolean)
 )
+const htmlTabs = computed(() => htmlPreview.tabs)
+const activeHtmlTab = computed(() => htmlTabs.value.find((tab) => tab.id === htmlPreview.activeId) || null)
+const displayTitle = computed(() => (activeHtmlTab.value ? activeHtmlTab.value.title || 'HTML' : currentTitle.value))
 
 watch(
   () => state.currentId,
@@ -50,6 +56,23 @@ watch(
   }
 )
 
+watch(
+  () => [htmlPreview.activeId, htmlTabs.value.length],
+  async ([id]) => {
+    if (!id) return
+    await nextTick()
+    const el = Array.from(tabsRef.value?.children || []).find((node) => node.dataset.tabId === id)
+    if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+)
+
+watch(
+  () => state.homeRequested,
+  (value) => {
+    if (value) deactivateHtmlTab()
+  }
+)
+
 function refreshTeamsIfRunning() {
   if (!state.currentId) return
   const active = state.sessionTeams.some((team) => ['planning', 'running', 'merging'].includes(team.status))
@@ -57,6 +80,7 @@ function refreshTeamsIfRunning() {
 }
 
 function openTab(tab) {
+  deactivateHtmlTab()
   if (tab.id === state.currentId) {
     if (state.homeRequested) {
       state.homeRequested = false
@@ -284,9 +308,15 @@ function goConsole() {
       </button>
       <div class="topbar-left">
         <div class="topbar-title-row">
-          <AiOrb :status="session?.status || 'idle'" :size="28" :class="agentClass(session?.kind)" />
-          <div class="topbar-title" @click="editTitle" :title="t('session.clickToRename')">
-            {{ currentTitle }}
+          <span v-if="activeHtmlTab" class="html-tab-orb"><Icon name="code" :size="15" /></span>
+          <AiOrb v-else :status="session?.status || 'idle'" :size="28" :class="agentClass(session?.kind)" />
+          <div
+            class="topbar-title"
+            :class="{ static: !!activeHtmlTab }"
+            @click="activeHtmlTab ? null : editTitle()"
+            :title="activeHtmlTab ? displayTitle : t('session.clickToRename')"
+          >
+            {{ displayTitle }}
           </div>
           <button
             type="button"
@@ -299,9 +329,12 @@ function goConsole() {
           </button>
         </div>
         <div class="topbar-meta">
-          <StatusPill v-if="session" :status="session.status" />
-          <span v-if="session" class="badge">{{ kindLabel(session.kind) }}</span>
-          <span v-if="session?.workspace" class="tiny faint mono truncate topbar-workspace">{{ session.workspace }}</span>
+          <template v-if="!activeHtmlTab">
+            <StatusPill v-if="session" :status="session.status" />
+            <span v-if="session" class="badge">{{ kindLabel(session.kind) }}</span>
+            <span v-if="session?.workspace" class="tiny faint mono truncate topbar-workspace">{{ session.workspace }}</span>
+          </template>
+          <span v-else class="badge">HTML</span>
         </div>
       </div>
       <div class="spacer" />
@@ -309,28 +342,30 @@ function goConsole() {
         <PwaInstallButton />
         <LanguageSelect />
         <button class="btn sm" :title="t('nav.newTask')" @click="openNew"><Icon name="plus" :size="14" /><span class="hide-sm">{{ t('nav.newTask') }}</span></button>
-        <button class="icon-btn" :class="{ active: termOpen }" :title="`${t('terminal.title')} (Ctrl + \`)`" @click="toggleTerminal"><Icon name="terminal" :size="17" /></button>
-        <button class="icon-btn" :class="{ active: rightOpen }" :title="t('session.planTitle')" @click="toggleRight">
-          <Icon name="layers" :size="17" />
-        </button>
+        <template v-if="!activeHtmlTab">
+          <button class="icon-btn" :class="{ active: termOpen }" :title="`${t('terminal.title')} (Ctrl + \`)`" @click="toggleTerminal"><Icon name="terminal" :size="17" /></button>
+          <button class="icon-btn" :class="{ active: rightOpen }" :title="t('session.planTitle')" @click="toggleRight">
+            <Icon name="layers" :size="17" />
+          </button>
+        </template>
         <AccountMenu v-if="state.auth.authenticated" />
       </div>
     </header>
 
-    <div v-if="tabs.length" ref="tabsRef" class="session-tabs" role="tablist" @wheel="onTabsWheel">
+    <div v-if="tabs.length || htmlTabs.length" ref="tabsRef" class="session-tabs" role="tablist" @wheel="onTabsWheel">
       <div
         v-for="tab in tabs"
         :key="tab.id"
         class="session-tab"
         :class="[agentClass(tab.kind), {
-          active: tab.id === state.currentId,
+          active: !activeHtmlTab && tab.id === state.currentId,
           dragging: tabDrag.id === tab.id,
           'drop-before': tabDrag.overId === tab.id && tabDrag.edge === 'before',
           'drop-after': tabDrag.overId === tab.id && tabDrag.edge === 'after'
-        }]""
+        }]"
         role="tab"
         tabindex="0"
-        :aria-selected="tab.id === state.currentId"
+        :aria-selected="!activeHtmlTab && tab.id === state.currentId"
         :data-tab-id="tab.id"
         :title="sessionTitle(tab)"
         draggable="true"
@@ -360,6 +395,34 @@ function goConsole() {
           <Icon name="close" :size="11" />
         </button>
       </div>
+      <div
+        v-for="tab in htmlTabs"
+        :key="tab.id"
+        class="session-tab html-tab"
+        :class="{ active: activeHtmlTab?.id === tab.id }"
+        role="tab"
+        tabindex="0"
+        :aria-selected="activeHtmlTab?.id === tab.id"
+        :data-tab-id="tab.id"
+        :title="tab.title || 'HTML'"
+        @click="activateHtmlTab(tab.id)"
+        @keydown.enter.prevent="activateHtmlTab(tab.id)"
+        @keydown.space.prevent="activateHtmlTab(tab.id)"
+      >
+        <span class="tab-html-ico"><Icon name="code" :size="12" /></span>
+        <span class="tab-title truncate">{{ tab.title || 'HTML' }}</span>
+        <button
+          type="button"
+          class="tab-close"
+          :title="t('common.close')"
+          :aria-label="`${t('common.close')}: ${tab.title || 'HTML'}`"
+          @click.stop="closeHtmlTab(tab.id)"
+          @keydown.enter.stop
+          @keydown.space.stop
+        >
+          <Icon name="close" :size="11" />
+        </button>
+      </div>
       <button
         type="button"
         class="new-tab-btn"
@@ -371,7 +434,11 @@ function goConsole() {
       </button>
     </div>
 
-    <div v-if="!session || state.homeRequested" class="no-session">
+    <div v-if="activeHtmlTab" class="workbench-body html-body">
+      <HtmlTabPane :key="activeHtmlTab.id" :tab="activeHtmlTab" />
+    </div>
+
+    <div v-else-if="!session || state.homeRequested" class="no-session">
       <div class="empty-state">
         <div class="empty-inner">
           <div class="welcome-mark">
@@ -401,14 +468,14 @@ function goConsole() {
     </div>
 
     <TerminalPanel
-      v-if="termOpen"
+      v-if="termOpen && !activeHtmlTab"
       :height="termHeight"
       :workspace="session?.workspace || ''"
       @update:height="persistTerminalHeight"
       @close="setTerminalOpen(false)"
     />
 
-    <div v-if="rightOpen" class="right-backdrop" @click="toggleRight" />
+    <div v-if="rightOpen && !activeHtmlTab" class="right-backdrop" @click="toggleRight" />
 
     <Teleport to="body">
       <div
@@ -448,6 +515,18 @@ function goConsole() {
 .topbar-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .topbar-title { font-size: 13.5px; font-weight: 620; letter-spacing: -.01em; cursor: pointer; max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-title:hover { color: var(--agent, var(--brand)); }
+.topbar-title.static { cursor: default; }
+.topbar-title.static:hover { color: var(--ink); }
+.html-tab-orb {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+}
 .new-chat-btn {
   display: inline-grid;
   place-items: center;
@@ -498,6 +577,14 @@ function goConsole() {
 .session-tab .tab-title { max-width: 160px; }
 .session-tab.active .tab-title { color: var(--ink); font-weight: 600; }
 .session-tab .status-dot { flex: 0 0 5px; width: 5px; height: 5px; }
+.html-tab .tab-html-ico {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--brand);
+}
 .session-tab .tab-close { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 5px; color: var(--faint); opacity: .55; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
 .session-tab:hover .tab-close, .session-tab.active .tab-close { opacity: 1; }
 .session-tab .tab-close:hover { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
@@ -524,6 +611,7 @@ function goConsole() {
 .tab-context-menu .menu-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); }
 .tab-context-menu .menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
 .workbench-body { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+.workbench-body.html-body { grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .main-column { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .team-approval-wrap { flex: 0 0 auto; width: 100%; max-width: 948px; margin: 0 auto; padding: 0 24px; }
 .resizer { width: 5px; cursor: col-resize; background: transparent; position: relative; z-index: 4; }

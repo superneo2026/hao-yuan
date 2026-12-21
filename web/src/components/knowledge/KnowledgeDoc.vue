@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { absoluteUrl, api, knowledgeHtmlPageUrl } from '../../api/client'
+import { openHtmlPreview } from '../../composables/useHtmlPreview'
 import { state as appState, toast } from '../../stores/app'
 import { useKnowledge } from '../../knowledge/store.js'
 import { TEMPLATES } from '../../knowledge/templates.js'
@@ -99,7 +100,9 @@ const htmlPageUrl = computed(() => {
 })
 const htmlPageAbsoluteUrl = computed(() => absoluteUrl(htmlPageUrl.value))
 function openHtmlPage() {
-  if (htmlPageAbsoluteUrl.value) window.open(htmlPageAbsoluteUrl.value, '_blank', 'noopener,noreferrer')
+  if (!htmlPageAbsoluteUrl.value) return
+  openHtmlPreview(htmlPageAbsoluteUrl.value, doc.value?.title || '')
+  router.push(appState.currentId ? `/s/${encodeURIComponent(appState.currentId)}` : '/')
 }
 const base = computed(() => (doc.value ? baseOf(doc.value.base_id) : null))
 const tree = computed(() => (doc.value ? treeOf(doc.value.base_id) : { folders: [], docs: [] }))
