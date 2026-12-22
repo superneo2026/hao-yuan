@@ -1,6 +1,43 @@
 from __future__ import annotations
 
-from extensions.knowledge import _plain, format_explicit_docs
+from extensions.knowledge import (
+    _ensure_full_html_document,
+    _fallback_html,
+    _plain,
+    extract_html,
+    format_explicit_docs,
+    is_valid_html_document,
+)
+
+
+def test_fallback_html_renders_markdown_as_real_page():
+    content = (
+        "## 财务自由\n\n"
+        "- **提高主动收入**\n"
+        "- 控制支出\n\n"
+        "| 路径 | 风险 |\n"
+        "|---|---|\n"
+        "| 涨薪 | 低 |\n"
+    )
+    html_text = _fallback_html(content, "2027 规划")
+    assert html_text.startswith("<!DOCTYPE html>")
+    assert "<title>2027 规划</title>" in html_text
+    assert "<h1>2027 规划</h1>" in html_text
+    assert "<h2>财务自由</h2>" in html_text
+    assert "<strong>提高主动收入</strong>" in html_text
+    assert "<table>" in html_text and "<th>路径</th>" in html_text
+    assert "<pre>" not in html_text
+    assert is_valid_html_document(html_text)
+
+
+def test_html_fragment_and_fence_are_normalized_to_full_document():
+    fragment = "<section><h2>标题</h2><p>正文</p></section>"
+    full = _ensure_full_html_document(fragment, "测试页面")
+    assert full.startswith("<!DOCTYPE html>")
+    assert "<main class=\"page\">" in full
+    assert fragment in full
+    assert is_valid_html_document(full)
+    assert extract_html("说明\n```html\n" + full + "\n```\n").strip() == full.strip()
 
 
 def test_knowledge_plain_strips_markdown_but_keeps_identifiers():

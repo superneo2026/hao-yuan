@@ -812,7 +812,7 @@ class AgentRuntime:
             matched,
             skill_how,
             repo_map_text,
-            casual,
+            casual and not output_task,
             context_pack_text,
             reference_text,
             research=bool(_RESEARCH_HINTS.search(user_text)),
@@ -859,6 +859,8 @@ class AgentRuntime:
             system += (
                 "\n\n# Output target: standalone HTML page (platform-managed)\n"
                 "The user chose `#` output to generate a polished standalone HTML page. "
+                "Even when this is a follow-up question in an existing conversation, do NOT reply with an ordinary Markdown summary; "
+                "convert the requested content into a complete standalone HTML page. "
                 "Your FINAL reply MUST contain ONE complete, self-contained HTML document inside a single ```html fenced code block. "
                 "CRITICAL: Do NOT create, write, edit, or move any .html/.md/other files in the workspace; do NOT run shell commands to write or screenshot files; "
                 "do NOT mention or output any workspace file path. The platform automatically extracts your ```html block and saves it into its own dedicated data directory "
@@ -992,6 +994,7 @@ class AgentRuntime:
             "spec_audit": 0,
             "write_nudges": 0,
             "empty_nudges": 0,
+            "output_format_nudges": 0,
             "trunc_nudges": 0,
             "rollovers": 0,
             "escalated": False,
@@ -1336,6 +1339,42 @@ class AgentRuntime:
                         }
                     )
                     continue
+                if output_mode == "html":
+                    try:
+                        from extensions.knowledge import extract_html, is_valid_html_document
+
+                        html_ok = is_valid_html_document(extract_html(content or ""))
+                    except Exception:
+                        html_ok = False
+                    if not html_ok:
+                        if not state.get("output_fallback_text"):
+                            state["output_fallback_text"] = content or ""
+                        if state["output_format_nudges"] < 2:
+                            state["output_format_nudges"] += 1
+                            await self.emit(
+                                session_id,
+                                "output.format_nudge",
+                                {
+                                    "mode": "html",
+                                    "attempt": state["output_format_nudges"],
+                                    "step": state["total_steps"],
+                                },
+                                run_id,
+                            )
+                            messages.append(
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        "[system output format] Your previous reply was not a complete standalone HTML document. "
+                                        "Reply again with ONLY one ```html fenced code block containing a full document that starts with "
+                                        "<!DOCTYPE html>, includes <html>, <head>, <meta name=\"viewport\">, embedded <style>, and ends with </html>. "
+                                        "Include all requested content inside the page with a polished responsive layout. "
+                                        "Do not answer with a plain Markdown summary or explanation."
+                                    ),
+                                }
+                            )
+                            continue
+                        content = state.get("output_fallback_text") or content
                 if write_required and state["last_write_step"] == 0 and state["write_nudges"] < 1:
                     state["write_nudges"] += 1
                     await self.emit(session_id, "write.nudge", {"step": state["total_steps"]}, run_id)

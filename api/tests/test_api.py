@@ -162,6 +162,44 @@ def test_personal_planning_question_does_not_inspect_workspace(client, tmp_path)
     assert not any(message.get("kind") == "delivery_summary" for message in messages)
 
 
+def test_non_first_question_html_output_saves_real_html_page(client, tmp_path):
+    workspace = tmp_path / "htmlout"
+    workspace.mkdir()
+    session = client.post(
+        "/api/sessions",
+        json={"kind": "auto", "title": "html follow-up", "workspace": str(workspace)},
+    ).json()["data"]
+    client.post(f"/api/sessions/{session['id']}/messages", json={"content": "什么是依赖注入"})
+    first = wait_status(client, session["id"])
+    assert first["status"] == "done", first.get("error")
+    client.post(
+        f"/api/sessions/{session['id']}/messages",
+        json={"content": "总结一下上面的内容", "output": {"mode": "html"}},
+    )
+    deadline = time.time() + 8.0
+    saved = None
+    while time.time() < deadline:
+        events = client.get(f"/api/sessions/{session['id']}/events").json()["data"]
+        found = next((event for event in reversed(events) if event["type"] == "output.saved"), None)
+        if found:
+            saved = found["payload"]
+            break
+        time.sleep(0.08)
+    assert saved, "output.saved event was not emitted"
+    final = wait_status(client, session["id"])
+    assert final["status"] == "done", final.get("error")
+    assert saved["mode"] == "html"
+    assert saved["ok"] is True
+    assert saved["html_page_id"]
+    page = client.get(f"/api/knowledge/html-pages/{saved['html_page_id']}/view")
+    assert page.status_code == 200
+    html_text = page.text
+    assert html_text.startswith("<!DOCTYPE html>")
+    assert "<html" in html_text and "<body" in html_text and "</html>" in html_text
+    assert "<main class=\"page\">" in html_text
+    assert "AI 输出" not in html_text
+
+
 def test_vague_message_does_not_force_write(client, tmp_path):
     workspace = tmp_path / "vague"
     workspace.mkdir()

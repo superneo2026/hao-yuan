@@ -2900,6 +2900,17 @@ def extract_html(text: str) -> str:
     return ""
 
 
+def is_valid_html_document(html_text: str) -> bool:
+    raw = (html_text or "").strip()
+    if len(raw) < 80:
+        return False
+    if not re.search(r"(?i)<!doctype\s+html|<html[\s>]", raw):
+        return False
+    if not re.search(r"(?i)</html>", raw):
+        return False
+    return bool(re.search(r"(?i)<(?:body|main|section|article|div|h1|p)[\s>]", raw))
+
+
 def strip_html_code_blocks(text: str) -> str:
     """去掉回复中的 ```html 代码块，聊天里只保留简短说明，页面由结果卡片展示。"""
     value = _HTML_FENCE_RE.sub("", text or "")
@@ -2921,16 +2932,202 @@ def _derive_html_title(html_text: str, fallback: str = "") -> str:
     return value[:80]
 
 
-def _fallback_html(content: str) -> str:
-    body = html.escape((content or "").strip()[:180_000])
+_DEFAULT_PAGE_STYLE = (
+    ":root{color-scheme:light}*{box-sizing:border-box}"
+    "body{margin:0;background:#f6f8fa;color:#1f2328;font-family:system-ui,-apple-system,'Segoe UI',"
+    "'Microsoft YaHei',sans-serif;line-height:1.75}"
+    ".page{max-width:960px;margin:0 auto;padding:40px 24px 64px}"
+    "h1,h2,h3,h4,h5,h6{margin:1.4em 0 .55em;line-height:1.3;color:#0f172a}"
+    "h1{margin-top:0;font-size:2rem}h2{font-size:1.5rem;border-bottom:1px solid #d8dee4;padding-bottom:.25em}"
+    "p,li{font-size:1rem}ul,ol{padding-left:1.5em}blockquote{margin:1em 0;padding:.55em 1em;"
+    "border-left:4px solid #0969da;background:#fff;color:#57606a}"
+    "code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.92em;"
+    "background:#eff1f3;padding:.12em .35em;border-radius:5px}"
+    "pre{overflow:auto;padding:16px;border-radius:10px;background:#0d1117;color:#e6edf3}"
+    "pre code{background:transparent;padding:0;color:inherit}"
+    "a{color:#0969da;text-decoration:none}a:hover{text-decoration:underline}"
+    "hr{border:0;border-top:1px solid #d8dee4;margin:1.6em 0}"
+    "table{width:100%;border-collapse:collapse;margin:1em 0;background:#fff}"
+    "th,td{border:1px solid #d0d7de;padding:8px 10px;text-align:left}th{background:#f6f8fa}"
+)
+
+
+def _md_inline(text: str) -> str:
+    value = html.escape(text or "")
+    value = re.sub(r"`([^`]+)`", r"<code>\1</code>", value)
+    value = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", value)
+    value = re.sub(r"__([^_]+)__", r"<strong>\1</strong>", value)
+    value = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", value)
+    value = re.sub(
+        r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
+        r'<a href="\2" target="_blank" rel="noopener">\1</a>',
+        value,
+    )
+    return value
+
+
+def _markdown_to_html(markdown_text: str) -> str:
+    lines = (markdown_text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out: list[str] = []
+    paragraph: list[str] = []
+    list_type = ""
+    list_items: list[str] = []
+    table_lines: list[str] = []
+    in_code = False
+    code_lines: list[str] = []
+
+    def flush_paragraph() -> None:
+        nonlocal paragraph
+        if paragraph:
+            joined = [item.strip() for item in paragraph if item.strip()]
+            if joined:
+                out.append("<p>" + "<br>".join(_md_inline(item) for item in joined) + "</p>")
+            paragraph = []
+
+    def flush_list() -> None:
+        nonlocal list_type, list_items
+        if list_type and list_items:
+            out.append(
+                f"<{list_type}>"
+                + "".join(f"<li>{_md_inline(item)}</li>" for item in list_items)
+                + f"</{list_type}>"
+            )
+        list_type = ""
+        list_items = []
+
+    def flush_table() -> None:
+        nonlocal table_lines
+        if not table_lines:
+            return
+        rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in table_lines]
+        has_header = (
+            len(rows) >= 2
+            and rows[1]
+            and all(re.fullmatch(r":?-{2,}:?", cell or "") for cell in rows[1] if cell)
+        )
+        if has_header:
+            header = rows[0]
+            body_rows = [row for row in rows[2:] if any(cell.strip() for cell in row)]
+            parts = ["<table><thead><tr>"]
+            parts.extend(f"<th>{_md_inline(cell)}</th>" for cell in header)
+            parts.append("</tr></thead><tbody>")
+            for row in body_rows:
+                parts.append("<tr>" + "".join(f"<td>{_md_inline(cell)}</td>" for cell in row) + "</tr>")
+            parts.append("</tbody></table>")
+            out.append("".join(parts))
+        else:
+            out.append("<p>" + "<br>".join(_md_inline(line) for line in table_lines) + "</p>")
+        table_lines = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            if in_code:
+                out.append("<pre><code>" + html.escape("\n".join(code_lines)) + "</code></pre>")
+                code_lines = []
+                in_code = False
+            else:
+                flush_paragraph()
+                flush_list()
+                flush_table()
+                in_code = True
+            continue
+        if in_code:
+            code_lines.append(line)
+            continue
+        if stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2:
+            flush_paragraph()
+            flush_list()
+            table_lines.append(stripped)
+            continue
+        if table_lines:
+            flush_table()
+        heading = re.match(r"^(#{1,6})\s+(.+)$", stripped)
+        if heading:
+            flush_paragraph()
+            flush_list()
+            level = len(heading.group(1))
+            out.append(f"<h{level}>{_md_inline(heading.group(2))}</h{level}>")
+            continue
+        if re.fullmatch(r"(?:---|\*\*\*|___)\s*", stripped):
+            flush_paragraph()
+            flush_list()
+            out.append("<hr>")
+            continue
+        if stripped.startswith(">"):
+            flush_paragraph()
+            flush_list()
+            out.append("<blockquote>" + _md_inline(stripped.lstrip("> ").strip()) + "</blockquote>")
+            continue
+        unordered = re.match(r"^[-*+]\s+(.+)$", stripped)
+        ordered = re.match(r"^\d+[.)]\s+(.+)$", stripped)
+        if unordered or ordered:
+            flush_paragraph()
+            want = "ul" if unordered else "ol"
+            if list_type and list_type != want:
+                flush_list()
+            list_type = want
+            list_items.append((unordered or ordered).group(1).strip())
+            continue
+        if not stripped:
+            flush_paragraph()
+            flush_list()
+            continue
+        flush_list()
+        paragraph.append(line)
+
+    if in_code:
+        out.append("<pre><code>" + html.escape("\n".join(code_lines)) + "</code></pre>")
+    flush_paragraph()
+    flush_list()
+    flush_table()
+    return "\n".join(out)
+
+
+def _derive_markdown_title(content: str, fallback: str = "") -> str:
+    for line in (content or "").splitlines():
+        clean = line.strip()
+        if not clean:
+            continue
+        heading = re.match(r"^#{1,6}\s+(.+)$", clean)
+        if heading:
+            title = _plain(heading.group(1))
+            if title:
+                return title[:80]
+        if not clean.startswith(("```", "|", "---", "> ", "- ", "* ")):
+            title = _plain(clean)
+            if title:
+                return title[:80]
+    return _plain(fallback or "")[:80]
+
+
+def _ensure_full_html_document(html_text: str, title: str = "") -> str:
+    raw = (html_text or "").strip()
+    if re.search(r"(?i)<!doctype\s+html", raw) and re.search(r"(?i)</html>", raw):
+        return raw
+    if re.search(r"(?i)<html[\s>]", raw) and re.search(r"(?i)</html>", raw):
+        return raw
+    fallback_title = _plain(title or "")[:120] or _derive_html_title(raw, "") or "AI 输出"
+    body = raw or "<p></p>"
     return (
         "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-        "<title>AI 输出</title>\n"
-        "<style>body{margin:0;padding:32px;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;"
-        "line-height:1.7;color:#1f2328;background:#f6f8fa}pre{white-space:pre-wrap;word-break:break-word;"
-        "max-width:920px;margin:0 auto;padding:24px;background:#fff;border:1px solid #d0d7de;border-radius:12px}</style>\n"
-        "</head>\n<body>\n<h1>AI 输出</h1>\n<pre>" + body + "</pre>\n</body>\n</html>\n"
+        f"<title>{html.escape(fallback_title)}</title>\n<style>{_DEFAULT_PAGE_STYLE}</style>\n"
+        "</head>\n<body>\n<main class=\"page\">\n" + body + "\n</main>\n</body>\n</html>\n"
+    )
+
+
+def _fallback_html(content: str, title: str = "") -> str:
+    clean_title = _plain(title or "")[:120] or _derive_markdown_title(content) or "AI 输出"
+    body = _markdown_to_html(content)
+    heading = ""
+    if not re.match(r"\s*<h1[\s>]", body, re.I):
+        heading = f"<h1>{html.escape(clean_title)}</h1>\n"
+    return (
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        f"<title>{html.escape(clean_title)}</title>\n<style>{_DEFAULT_PAGE_STYLE}</style>\n"
+        "</head>\n<body>\n<main class=\"page\">\n" + heading + body + "\n</main>\n</body>\n</html>\n"
     )
 
 
@@ -3124,11 +3321,15 @@ async def apply_ai_output(
             "doc_id": doc.get("id") or "",
             "title": doc.get("title") or title,
         }
+    explicit_title = str(spec.get("title") or "").strip()
+    fallback_title = _plain(user_text or session_title or "")[:80]
     html_text = extract_html(text)
-    if not html_text:
-        html_text = _fallback_html(text)
-    fallback_title = user_text or session_title or ""
-    title = str(spec.get("title") or "").strip() or _derive_html_title(html_text, fallback_title)
+    if html_text:
+        html_text = _ensure_full_html_document(html_text, explicit_title or fallback_title)
+        title = explicit_title or _derive_html_title(html_text, fallback_title or "AI 输出")
+    else:
+        title = explicit_title or _derive_markdown_title(text, fallback_title) or fallback_title or "AI 输出"
+        html_text = _fallback_html(text, title)
     page, error = await create_html_page(
         title,
         html_text,
