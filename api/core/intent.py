@@ -394,6 +394,8 @@ def is_casual_chat(text: str) -> bool:
     # question, but it needs live host inspection. Never downgrade it to chat.
     if sysinfo.wants_host_probe(value):
         return False
+    if _is_non_technical_consultation(value):
+        return True
     if len(value) > 80:
         return False
     if _PATH_RE.search(value) or _CODE_RE.search(value):
@@ -444,6 +446,47 @@ _READ_ONLY_HINTS_EN = re.compile(
 # Path/URL-ish tokens are stripped before hint matching so words inside a path
 # never count as intent.
 _PATH_TOKEN_RE = re.compile(r"[^\s\"'<>|，。；、）】]*[\\/][^\s\"'<>|，。；、）】]*")
+
+# Personal/career/health/etc. consultations use change verbs such as "实现"
+# ("实现财务自由") without being coding work. Only let such verbs imply a
+# workspace task when the message also carries real technical context or an
+# explicit deliverable path. Otherwise keep the turn in conversation mode so
+# the coding agent never starts scanning the workspace or writing files.
+_TECH_CONTEXT_RE = re.compile(
+    r"项目|仓库|代码|源码|文件|目录|路径|工作区|日志|分支|配置|环境|依赖|函数|方法|模块|组件|接口|"
+    r"api|服务端|客户端|前端|后端|页面|网页|网站|站点|数据库|数据表|脚本|命令|终端|部署|上线|测试|"
+    r"构建|编译|调试|修复|报错|异常|bug|error|程序|软件|应用|系统|平台|工具|插件|爬虫|抓取|训练|模型|"
+    r"算法|数据|json|html|css|sql|python|java|golang|node|vue|react|docker|git|linux|windows|"
+    r"实现.{0,8}(?:功能|接口|页面|网页|网站|脚本|工具|系统|模块|服务|程序|应用|插件|方法|函数|组件|流程|"
+    r"算法|策略|逻辑|能力|支持)",
+    re.I,
+)
+_LIFE_ADVICE_HINTS = (
+    "财务自由", "财富自由", "自由", "人生", "职业", "生涯", "生活", "成长", "自律", "习惯",
+    "焦虑", "迷茫", "改变世界", "价值观", "幸福", "健康", "减肥", "健身", "学习计划", "读书",
+    "副业", "创业", "赚钱", "收入", "存钱", "理财", "未来", "规划人生", "个人发展", "职业规划", "程序员",
+)
+_ADVICE_QUESTION_RE = re.compile(
+    r"你觉得|你认为|是否合理|合理吗|可行吗|值得吗|该不该|要不要|建议|怎么看|看法|怎么办|如何选择|"
+    r"能不能实现|能实现吗|现实吗|靠谱吗",
+    re.I,
+)
+
+
+def _is_non_technical_consultation(text: str) -> bool:
+    value = (text or "").strip()
+    if not value or len(value) > 400:
+        return False
+    if is_data_query(value):
+        return False
+    if _PATH_RE.search(value) or _PATH_TOKEN_RE.search(value) or _CODE_RE.search(value):
+        return False
+    tech_value = re.sub(r"程序员|程序媛|开发者|工程师|码农", " ", value)
+    if _TECH_CONTEXT_RE.search(tech_value):
+        return False
+    if any(hint in value for hint in _LIFE_ADVICE_HINTS):
+        return True
+    return bool(_ADVICE_QUESTION_RE.search(value))
 
 # Strong, explicit change intent. If any of these appear, the user is asking for
 # a modification even when the sentence also mentions "看看/分析/服务器".
@@ -502,6 +545,8 @@ def is_information_request(text: str) -> bool:
     """
     value = _PATH_TOKEN_RE.sub(" ", text or "").strip()
     if not value or is_data_query(value):
+        return False
+    if _is_non_technical_consultation(text or ""):
         return False
     if is_smalltalk(value) or is_question(value):
         return True

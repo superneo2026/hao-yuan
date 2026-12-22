@@ -313,6 +313,8 @@ def task_summary_requested(session: dict[str, Any], state: dict[str, Any]) -> bo
     long as the run did not write anything or ask for a deliverable.
     """
     state = state or {}
+    if state.get("casual") and not state.get("output_targets") and not state.get("written_paths"):
+        return False
     if state.get("output_targets") or state.get("written_paths"):
         return True
     if state.get("doc_mode"):

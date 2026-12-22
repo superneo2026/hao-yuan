@@ -67,6 +67,32 @@ def test_casual_messages_are_not_tasks():
         assert not needs_write(text, False, "dev", True), text
 
 
+def test_non_technical_personal_consultations_are_casual():
+    for text in (
+        "我是一个程序员，我要在2027年，实现个人财务自由",
+        "我要在2027年实现个人财务自由",
+        "作为程序员如何实现财务自由",
+        "你觉得我2027年能实现财务自由吗",
+        "如何改变世界",
+        "帮我规划一下职业发展",
+        "你觉得这个方案合理吗",
+    ):
+        assert is_casual_chat(text), text
+        assert not is_information_request(text), text
+        assert not needs_write(text, False, "dev", True), text
+
+
+def test_technical_implementation_requests_stay_work():
+    for text in (
+        "帮我实现登录功能",
+        "在 D:\\work\\app 实现登录接口",
+        "修复登录 bug",
+        "帮我写一个财务自由规划文档保存到 D:\\note\\plan.md",
+    ):
+        assert not is_casual_chat(text), text
+        assert needs_write(text, False, "dev", True), text
+
+
 def test_work_requests_are_not_casual():
     for text in (
         "你好，帮我修复登录 bug",

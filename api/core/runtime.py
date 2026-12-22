@@ -217,6 +217,8 @@ OUTPUT_TARGET_BLOCKED_TOOLS = {
     "append_file",
 }
 
+CHAT_SAFE_TOOL_NAMES = frozenset({"system_info", "calculator", "now", "echo", "web_fetch"})
+
 
 class AgentRuntime:
     def __init__(self, harness: Any):
@@ -294,6 +296,10 @@ class AgentRuntime:
         elif casual:
             requested = "general"
         agent = self._choose_agent(session, requested, text, run_agent_override)
+        if casual and not run_agent_override and getattr(agent, "name", "") in ("coding", "dev"):
+            general_agent = self.agents.get("general")
+            if general_agent is not None:
+                agent = general_agent
         requested_provider = str(
             (session_meta or {}).get("requested_provider") or session.get("provider") or ""
         ).strip()
@@ -327,11 +333,11 @@ class AgentRuntime:
         # A data/compute question is answered by using tools, so it must not take
         # the "question mode" path that discourages a task loop.
         qa = False if builder_session else (is_question(text) and not is_data_query(text))
-        inspect = False if builder_session else (is_information_request(text) and not is_data_query(text))
+        inspect = False if (builder_session or casual) else (is_information_request(text) and not is_data_query(text))
         audit = False if builder_session else needs_spec_audit(text, level, bool(session.get("workspace")), requested, qa)
-        write_required = True if builder_session else (
+        write_required = False if casual else (True if builder_session else (
             level != "simple" and needs_write(text, qa, requested, bool(session.get("workspace")))
-        )
+        ))
         thinking = self._thinking(session, provider, lite, level, qa or casual or inspect, task_type, audit)
         output_mode = str(output_target.get("mode") or "").strip().lower()
         output_task = output_mode in {"kb", "html"}
@@ -940,6 +946,8 @@ class AgentRuntime:
             messages.append({"role": "user", "content": interrupt_notice()})
             await self.emit(session_id, "instruction.interrupted", {"status": "cancelled"}, run_id)
         tool_names = self._tools_for(agent, kind, lite, bool(workspace), user_text)
+        if casual:
+            tool_names = [name for name in tool_names if name in CHAT_SAFE_TOOL_NAMES]
         if output_task:
             tool_names = [name for name in tool_names if name not in OUTPUT_TARGET_BLOCKED_TOOLS]
         if session.get("gate_mode") == "allow_all" or AUTO_APPROVE_HIGH_RISK:

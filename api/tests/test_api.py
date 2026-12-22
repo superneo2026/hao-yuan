@@ -131,6 +131,37 @@ def test_casual_chat_uses_general_agent(client, tmp_path):
     assert route["payload"]["casual"] is True
 
 
+def test_personal_planning_question_does_not_inspect_workspace(client, tmp_path):
+    workspace = tmp_path / "advice"
+    workspace.mkdir()
+    (workspace / "private-note.txt").write_text("do not scan", encoding="utf-8")
+    session = client.post(
+        "/api/sessions",
+        json={"kind": "auto", "title": "advice", "workspace": str(workspace)},
+    ).json()["data"]
+    bound = client.post(
+        "/api/roles/session-agent",
+        json={"session_id": session["id"], "agent": "coding"},
+    )
+    assert bound.status_code == 200
+    client.post(
+        f"/api/sessions/{session['id']}/messages",
+        json={"content": "我是一个程序员，我要在2027年，实现个人财务自由"},
+    )
+    final = wait_status(client, session["id"])
+    assert final["status"] == "done", final.get("error")
+    events = client.get(f"/api/sessions/{session['id']}/events").json()["data"]
+    types = [event["type"] for event in events]
+    assert "tool.start" not in types
+    assert "write.nudge" not in types
+    route = next(event for event in events if event["type"] == "route")
+    assert route["payload"]["casual"] is True
+    assert route["payload"]["inspect"] is False
+    assert route["payload"]["agent"] == "general"
+    messages = client.get(f"/api/sessions/{session['id']}/messages").json()["data"]
+    assert not any(message.get("kind") == "delivery_summary" for message in messages)
+
+
 def test_vague_message_does_not_force_write(client, tmp_path):
     workspace = tmp_path / "vague"
     workspace.mkdir()
