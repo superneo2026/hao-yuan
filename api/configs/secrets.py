@@ -18,7 +18,7 @@ CONFIG_TEMPLATE: dict = {
         "例如 providers: {\"my-provider\": {\"base_url\": \"https://...\", \"api_key\": \"...\", "
         "\"models\": [\"model-a\", \"model-b\"], \"default_model\": \"model-a\"}}。"
         "网页设置页与保存会双向同步本文件。"
-        "DATA_DIR 可自定义数据目录（留空使用统一默认目录，优先级：--data-dir > HAOYUAN_DATA_DIR > 本文件）。"
+        "DATA_DIR 可自定义数据目录（留空使用统一默认目录，优先级：--data-dir > HAOYUAN_DATA_DIR > ~/.config/haoyuan/data.json > 本文件）。"
     ),
     "DATA_DIR": "",
     "PROVIDER": "",

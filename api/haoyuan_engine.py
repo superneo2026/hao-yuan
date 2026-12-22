@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from configs.paths import configured_data_dir, default_user_data_dir
+from configs.paths import configured_data_dir, default_user_data_dir, ensure_data_config
 
 API_DIR = Path(__file__).resolve().parent
 ROOT = API_DIR.parent
@@ -408,6 +408,12 @@ def _resolve_config(args: argparse.Namespace) -> Path:
     if env_file:
         return Path(env_file).expanduser().resolve()
     return (Path.home() / ".config" / "haoyuan" / "config.json").resolve()
+
+
+def _ensure_shared_data_config(args: argparse.Namespace, data_dir: Path) -> None:
+    if getattr(args, "data_dir", None) or os.getenv("HAOYUAN_DATA_DIR", "").strip():
+        return
+    ensure_data_config(data_dir, config_file=_resolve_config(args))
 
 
 def _port_in_use(host: str, port: int) -> bool:
@@ -895,6 +901,7 @@ def _run_serve(
 ) -> int:
     data_dir.mkdir(parents=True, exist_ok=True)
     runtime_file.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_shared_data_config(args, data_dir)
 
     existing = _read_json(runtime_file)
     belongs = _runtime_belongs_to(existing, data_dir)
@@ -1226,6 +1233,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     JSON_MODE = bool(args.json)
     data_dir = _resolve_data_dir(args)
     data_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_shared_data_config(args, data_dir)
     runtime_file = _resolve_runtime_file(args, data_dir)
     python, runtime_info = _ensure_runtime(args)
     if args.web:
@@ -1279,6 +1287,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     add("web-dist", (web_dist / "index.html").is_file(), str(web_dist), critical=True)
 
     data_dir = _resolve_data_dir(args)
+    _ensure_shared_data_config(args, data_dir)
     try:
         data_dir.mkdir(parents=True, exist_ok=True)
         probe = data_dir / ".doctor-write-test"

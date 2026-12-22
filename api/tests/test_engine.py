@@ -97,6 +97,84 @@ def test_data_dir_explicit_beats_env_and_config(monkeypatch, tmp_path):
     assert engine._resolve_data_dir(_args()) == (tmp_path / "from-env").resolve()
 
 
+def test_data_dir_dedicated_data_config_override(monkeypatch, tmp_path):
+    shared = tmp_path / "shared-data"
+    data_config = tmp_path / "data.json"
+    data_config.write_text(
+        json.dumps({"data_dir": str(shared), "db_path": str(shared / "haoyuan.db")}),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("HAOYUAN_DATA_DIR", raising=False)
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.setenv("HAOYUAN_DATA_CONFIG", str(data_config))
+    assert engine._resolve_data_dir(_args()) == shared.resolve()
+
+
+def test_data_dir_dedicated_data_config_beats_legacy_config(monkeypatch, tmp_path):
+    shared = tmp_path / "shared-data"
+    legacy = tmp_path / "config.json"
+    legacy.write_text(json.dumps({"DATA_DIR": str(tmp_path / "legacy-data")}), encoding="utf-8")
+    data_config = tmp_path / "data.json"
+    data_config.write_text(json.dumps({"data_dir": str(shared)}), encoding="utf-8")
+    monkeypatch.delenv("HAOYUAN_DATA_DIR", raising=False)
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(legacy))
+    monkeypatch.setenv("HAOYUAN_DATA_CONFIG", str(data_config))
+    assert engine._resolve_data_dir(_args()) == shared.resolve()
+
+
+def test_data_dir_from_dedicated_db_path(monkeypatch, tmp_path):
+    db_path = tmp_path / "shared-db" / "haoyuan.db"
+    data_config = tmp_path / "data.json"
+    data_config.write_text(json.dumps({"db_path": str(db_path)}), encoding="utf-8")
+    monkeypatch.delenv("HAOYUAN_DATA_DIR", raising=False)
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.setenv("HAOYUAN_DATA_CONFIG", str(data_config))
+    assert engine._resolve_data_dir(_args()) == db_path.parent.resolve()
+
+
+def test_data_dir_env_beats_dedicated_data_config(monkeypatch, tmp_path):
+    data_config = tmp_path / "data.json"
+    data_config.write_text(json.dumps({"data_dir": str(tmp_path / "shared")}), encoding="utf-8")
+    monkeypatch.setenv("HAOYUAN_DATA_DIR", str(tmp_path / "from-env"))
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.setenv("HAOYUAN_DATA_CONFIG", str(data_config))
+    assert engine._resolve_data_dir(_args()) == (tmp_path / "from-env").resolve()
+
+
+def test_ensure_data_config_creates_shared_file(monkeypatch, tmp_path):
+    from configs import paths
+
+    monkeypatch.delenv("HAOYUAN_DATA_CONFIG", raising=False)
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(tmp_path / "config.json"))
+    shared = tmp_path / "shared"
+    created = paths.ensure_data_config(shared)
+    assert created == (tmp_path / "data.json")
+    payload = json.loads(created.read_text(encoding="utf-8"))
+    assert Path(payload["data_dir"]) == shared.resolve()
+    assert Path(payload["db_path"]) == (shared / "haoyuan.db").resolve()
+    payload["data_dir"] = str(tmp_path / "custom")
+    created.write_text(json.dumps(payload), encoding="utf-8")
+    paths.ensure_data_config(tmp_path / "other")
+    assert json.loads(created.read_text(encoding="utf-8"))["data_dir"] == str(tmp_path / "custom")
+
+
+def test_engine_creates_data_config_only_without_explicit_override(monkeypatch, tmp_path):
+    from configs import paths
+
+    monkeypatch.delenv("HAOYUAN_DATA_DIR", raising=False)
+    monkeypatch.delenv("HAOYUAN_DATA_CONFIG", raising=False)
+    monkeypatch.setenv("HAOYUAN_CONFIG", str(tmp_path / "config.json"))
+    shared = tmp_path / "shared"
+    engine._ensure_shared_data_config(_args(), shared)
+    config_file = paths.data_config_path()
+    assert config_file == (tmp_path / "data.json")
+    assert config_file.is_file()
+    config_file.unlink()
+    isolated = tmp_path / "isolated"
+    engine._ensure_shared_data_config(_args(data_dir=str(isolated)), isolated)
+    assert not config_file.exists()
+
+
 def test_runtime_file_env_override(monkeypatch, tmp_path):
     target = tmp_path / "state" / "runtime.json"
     monkeypatch.setenv("HAOYUAN_RUNTIME_FILE", str(target))

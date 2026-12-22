@@ -37,15 +37,34 @@ function configFilePath() {
     : path.join(os.homedir(), ".config", "haoyuan", "config.json");
 }
 
-function configuredDataDir() {
+function dataConfigFilePath() {
+  const override = String(process.env.HAOYUAN_DATA_CONFIG || "").trim();
+  if (override) return path.resolve(expandHomePath(override));
+  const configOverride = String(process.env.HAOYUAN_CONFIG || "").trim();
+  if (configOverride) {
+    return path.join(path.dirname(path.resolve(expandHomePath(configOverride))), "data.json");
+  }
+  return path.join(os.homedir(), ".config", "haoyuan", "data.json");
+}
+
+function readConfiguredDataDir(file) {
   try {
-    const data = JSON.parse(fs.readFileSync(configFilePath(), "utf8"));
-    const value = data && (data.DATA_DIR || data.data_dir);
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!data || typeof data !== "object") return "";
+    const value = data.data_dir || data.DATA_DIR;
     if (typeof value === "string" && value.trim()) return value.trim();
+    const dbPath = data.db_path || data.DB_PATH;
+    if (typeof dbPath === "string" && dbPath.trim()) return path.dirname(dbPath.trim());
   } catch {
     /* ignore missing/invalid config */
   }
   return "";
+}
+
+function configuredDataDir() {
+  const dedicated = readConfiguredDataDir(dataConfigFilePath());
+  if (dedicated) return dedicated;
+  return readConfiguredDataDir(configFilePath());
 }
 
 function resolveDataDir() {
@@ -523,7 +542,7 @@ const CONFIG_TEMPLATE = JSON.stringify(
       "例如 providers: {\"my-provider\": {\"base_url\": \"https://...\", \"api_key\": \"...\", " +
       "\"models\": [\"model-a\", \"model-b\"], \"default_model\": \"model-a\"}}。" +
       "网页设置页保存时会同步写入本文件。" +
-      "DATA_DIR 可自定义数据目录（留空使用统一默认目录；优先级：--data-dir > HAOYUAN_DATA_DIR > 本文件）。",
+      "DATA_DIR 可自定义数据目录（留空使用统一默认目录；优先级：--data-dir > HAOYUAN_DATA_DIR > ~/.config/haoyuan/data.json > 本文件）。",
     DATA_DIR: "",
     PROVIDER: "",
     MODEL: "",
