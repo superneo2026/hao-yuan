@@ -20,6 +20,7 @@ export default {
   "nav.skills": "スキル",
   "nav.plugins": "プラグイン",
   "nav.capability": "機能",
+  "nav.webClient": "ウェブ版",
   "nav.ops": "運用監視",
   "nav.usage": "使用量",
   "nav.settings": "設定",

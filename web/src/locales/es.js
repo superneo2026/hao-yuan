@@ -20,6 +20,7 @@ export default {
   "nav.skills": "Habilidades",
   "nav.plugins": "Plugins",
   "nav.capability": "Capacidades",
+  "nav.webClient": "Versión web",
   "nav.ops": "Operaciones",
   "nav.usage": "Uso",
   "nav.settings": "Configuración",

@@ -108,6 +108,7 @@ export default {
   "nav.skills": "Skills",
   "nav.plugins": "Plugins",
   "nav.capability": "Capabilities",
+  "nav.webClient": "Web app",
   "nav.ops": "Operations",
   "nav.usage": "Usage",
   "nav.settings": "Settings",

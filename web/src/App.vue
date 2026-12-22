@@ -38,6 +38,30 @@ const router = useRouter()
 const route = useRoute()
 const isMobileRoute = computed(() => route.path === '/m' || route.path.startsWith('/m/'))
 
+const DESKTOP_CLIENT_KEY = 'hy.desktopClient'
+const WEB_CLIENT_URL = 'http://127.0.0.1:8030/'
+
+function detectDesktopClient() {
+  if (typeof window === 'undefined') return false
+  try {
+    const params = new URLSearchParams(window.location.search || '')
+    if (params.get('hy_client') === 'desktop') {
+      try {
+        sessionStorage.setItem(DESKTOP_CLIENT_KEY, '1')
+      } catch {
+        /* storage is best-effort */
+      }
+      return true
+    }
+    if (window.__TAURI_INTERNALS__ || window.__TAURI__ || window.isTauri) return true
+    return sessionStorage.getItem(DESKTOP_CLIENT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const isDesktopClient = detectDesktopClient()
+
 watch(
   () => state.currentId,
   (id) => {
@@ -97,18 +121,28 @@ const baseNavItems = [
 
 const navItems = computed(() => {
   const items = baseNavItems.map((item) => (item.children ? { ...item, children: [...item.children] } : item))
+  const capability = items.find((item) => item.key === 'capability')
+  if (capability && isDesktopClient) {
+    const ideIndex = capability.children.findIndex((child) => child.path === '/ide')
+    capability.children.splice(ideIndex >= 0 ? ideIndex + 1 : capability.children.length, 0, {
+      key: 'web-client',
+      path: 'web-client',
+      labelKey: 'nav.webClient',
+      label: '网页端',
+      icon: 'globe',
+      external: true,
+      href: WEB_CLIENT_URL
+    })
+  }
   const extras = (state.pluginNav || []).filter((item) => item.path)
-  if (extras.length) {
-    const capability = items.find((item) => item.key === 'capability')
-    if (capability) {
-      for (const extra of extras) {
-        if (capability.children.some((child) => child.path === extra.path)) continue
-        capability.children.push({
-          path: extra.path,
-          label: extra.label || extra.plugin,
-          icon: extra.icon || 'puzzle'
-        })
-      }
+  if (capability && extras.length) {
+    for (const extra of extras) {
+      if (capability.children.some((child) => child.path === extra.path)) continue
+      capability.children.push({
+        path: extra.path,
+        label: extra.label || extra.plugin,
+        icon: extra.icon || 'puzzle'
+      })
     }
   }
   return items
@@ -272,18 +306,31 @@ onBeforeUnmount(() => {
                 <Icon class="nav-caret" :class="{ open: isGroupOpen(item) }" name="chevron-down" :size="13" />
               </button>
               <div v-show="isGroupOpen(item)" class="nav-sub">
-                <router-link
-                  v-for="child in item.children"
-                  :key="child.path"
-                  :to="child.path"
-                  class="nav-link nav-sublink"
-                  active-class="nav-prefix"
-                  exact-active-class="router-link-active"
-                  @click="state.mobileNavOpen = false"
-                >
-                  <Icon :name="child.icon" :size="14" class="icon" />
-                  <span>{{ child.labelKey ? t(child.labelKey, {}, child.label || child.labelKey) : child.label }}</span>
-                </router-link>
+                <template v-for="child in item.children" :key="child.key || child.path">
+                  <a
+                    v-if="child.external"
+                    :href="child.href"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="nav-link nav-sublink"
+                    @click="state.mobileNavOpen = false"
+                  >
+                    <Icon :name="child.icon" :size="14" class="icon" />
+                    <span>{{ child.labelKey ? t(child.labelKey, {}, child.label || child.labelKey) : child.label }}</span>
+                    <Icon name="external" :size="12" class="nav-external-icon" />
+                  </a>
+                  <router-link
+                    v-else
+                    :to="child.path"
+                    class="nav-link nav-sublink"
+                    active-class="nav-prefix"
+                    exact-active-class="router-link-active"
+                    @click="state.mobileNavOpen = false"
+                  >
+                    <Icon :name="child.icon" :size="14" class="icon" />
+                    <span>{{ child.labelKey ? t(child.labelKey, {}, child.label || child.labelKey) : child.label }}</span>
+                  </router-link>
+                </template>
               </div>
             </div>
           </template>
@@ -499,6 +546,7 @@ onBeforeUnmount(() => {
 }
 .nav-sublink { min-height: 34px; padding: 7px 10px; font-size: 12.5px; border-radius: 9px; }
 .nav-sublink .icon { width: 15px; height: 15px; }
+.nav-external-icon { margin-left: auto; opacity: 0.55; }
 .nav-sublink:hover { background: color-mix(in srgb, var(--surface-2) 75%, transparent); }
 .nav-sublink.router-link-active {
   background: color-mix(in srgb, var(--brand) 11%, transparent);

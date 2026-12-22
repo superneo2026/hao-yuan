@@ -20,6 +20,7 @@ export default {
   "nav.skills": "스킬",
   "nav.plugins": "플러그인",
   "nav.capability": "기능",
+  "nav.webClient": "웹 버전",
   "nav.ops": "운영 관리",
   "nav.usage": "사용량",
   "nav.settings": "설정",

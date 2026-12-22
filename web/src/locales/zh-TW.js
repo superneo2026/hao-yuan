@@ -108,6 +108,7 @@ export default {
   "nav.skills": "技能庫",
   "nav.plugins": "外掛",
   "nav.capability": "能力中心",
+  "nav.webClient": "網頁端",
   "nav.ops": "營運監控",
   "nav.usage": "用量",
   "nav.settings": "設定",

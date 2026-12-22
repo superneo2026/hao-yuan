@@ -108,6 +108,7 @@ export default {
   "nav.skills": "技能库",
   "nav.plugins": "插件",
   "nav.capability": "能力中心",
+  "nav.webClient": "网页端",
   "nav.ops": "运维监控",
   "nav.usage": "用量",
   "nav.settings": "设置",
