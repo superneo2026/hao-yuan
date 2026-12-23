@@ -130,3 +130,22 @@ def test_short_single_line_is_untouched(monkeypatch):
     text = "one short line under the cap"
     compressed, _state = compress_tool_output(text, ok=True)
     assert compressed == text
+
+
+def test_sanitize_drops_empty_assistant_messages():
+    from core.context import sanitize
+
+    cleaned = sanitize(
+        [
+            {"role": "user", "content": "生成一个网页"},
+            {"role": "assistant", "content": None},
+            {"role": "assistant", "content": "", "reasoning_content": ""},
+            {"role": "assistant", "content": None, "reasoning_content": "先规划页面结构"},
+            {"role": "assistant", "content": "已完成"},
+            {"role": "user", "content": "继续"},
+        ]
+    )
+    roles = [item["role"] for item in cleaned]
+    assert roles == ["user", "assistant", "assistant", "user"]
+    assert cleaned[1]["reasoning_content"] == "先规划页面结构"
+    assert cleaned[2]["content"] == "已完成"

@@ -47,6 +47,18 @@ def test_describe_provider_error_names_missing_reasoning_content():
     assert "reasoning_content" in describe_provider_error(exc)
 
 
+def test_describe_provider_error_distinguishes_empty_assistant_message():
+    exc = ProviderHTTPError(
+        400,
+        '{"error":{"message":"Invalid assistant message: content, tool_calls or '
+        'reasoning_content must be set (request_id: abc)","type":"invalid_request_error",'
+        '"code":"invalid_request"}}',
+    )
+    desc = describe_provider_error(exc)
+    assert "空的助手消息" in desc
+    assert "思考模式下缺少" not in desc
+
+
 def test_gateway_reports_primary_error_not_fallback_quota(monkeypatch):
     from configs.models import ProviderConfig
     from core import gateway as gateway_mod

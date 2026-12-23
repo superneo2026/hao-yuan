@@ -277,6 +277,18 @@ def _row_to_message(row: dict[str, Any]) -> dict[str, Any]:
     return {"role": role, "content": content}
 
 
+def _is_empty_assistant(message: dict[str, Any]) -> bool:
+    if message.get("role") != "assistant":
+        return False
+    content = message.get("content")
+    has_content = bool(content.strip()) if isinstance(content, str) else bool(content)
+    if has_content or message.get("tool_calls"):
+        return False
+    reasoning = message.get("reasoning_content")
+    has_reasoning = bool(reasoning.strip()) if isinstance(reasoning, str) else bool(reasoning)
+    return not has_reasoning
+
+
 def sanitize(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     index = 0
     while index < len(messages) and messages[index].get("role") != "user":
@@ -286,6 +298,9 @@ def sanitize(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     i = 0
     while i < len(messages):
         message = messages[i]
+        if _is_empty_assistant(message):
+            i += 1
+            continue
         if message.get("role") == "assistant" and message.get("tool_calls"):
             ids = [call.get("id") for call in message["tool_calls"]]
             j = i + 1

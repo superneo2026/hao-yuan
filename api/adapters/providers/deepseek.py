@@ -273,20 +273,30 @@ class DeepSeekProvider:
             if use_reasoning_effort:
                 payload["reasoning_effort"] = "high"
 
-        if isinstance(payload.get("thinking"), dict) and payload["thinking"].get("type") == "enabled":
-            # DeepSeek thinking mode requires every assistant message (including
-            # steps whose reasoning came back empty) to pass reasoning_content
-            # back; omitting the field makes the next request fail with HTTP 400.
-            normalized: list[dict[str, Any]] = []
-            for item in messages:
-                if (
-                    isinstance(item, dict)
-                    and item.get("role") == "assistant"
-                    and "reasoning_content" not in item
-                ):
-                    item = {**item, "reasoning_content": ""}
-                normalized.append(item)
-            payload["messages"] = normalized
+        thinking_enabled = (
+            isinstance(payload.get("thinking"), dict)
+            and payload["thinking"].get("type") == "enabled"
+        )
+        # Providers reject assistant messages carrying no content, tool_calls or
+        # reasoning (e.g. an HTML answer whose code block was moved into an
+        # artifact and stripped from the chat bubble). Drop those from history.
+        normalized: list[dict[str, Any]] = []
+        for item in messages:
+            if isinstance(item, dict) and item.get("role") == "assistant":
+                content = item.get("content")
+                has_content = bool(content.strip()) if isinstance(content, str) else bool(content)
+                reasoning = item.get("reasoning_content")
+                has_reasoning = bool(reasoning.strip()) if isinstance(reasoning, str) else bool(reasoning)
+                if not (has_content or item.get("tool_calls") or has_reasoning):
+                    continue
+                if thinking_enabled:
+                    # DeepSeek thinking mode requires every assistant message
+                    # (including steps whose reasoning came back empty) to pass
+                    # reasoning_content back; omitting the field causes HTTP 400.
+                    if item.get("reasoning_content") is None:
+                        item = {**item, "reasoning_content": ""}
+            normalized.append(item)
+        payload["messages"] = normalized
 
         headers = {
             "Authorization": f"Bearer {profile.api_key}",

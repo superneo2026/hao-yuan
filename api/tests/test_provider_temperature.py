@@ -163,3 +163,40 @@ def test_thinking_mode_backfills_empty_reasoning_content_for_assistant():
     sent = _ThinkingHandler.requests[0]["messages"]
     assistant = next(item for item in sent if item["role"] == "assistant")
     assert assistant["reasoning_content"] == ""
+
+
+def test_thinking_mode_drops_empty_assistant_history():
+    _ThinkingHandler.requests = []
+    server = HTTPServer(("127.0.0.1", 0), _ThinkingHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    conf = ProviderConfig(
+        name="deepseek",
+        base_url=f"http://127.0.0.1:{server.server_address[1]}",
+        models=["deepseek-flash"],
+        default_model="deepseek-flash",
+        api_key="sk-test",
+        supports_thinking=True,
+    )
+    messages = [
+        {"role": "user", "content": "生成一个网页"},
+        {"role": "assistant", "content": None},
+        {"role": "user", "content": "继续"},
+    ]
+
+    async def run():
+        provider = DeepSeekProvider()
+        try:
+            events = []
+            async for event in provider.stream(messages, [], conf, "deepseek-flash", "low"):
+                events.append(event)
+            return events
+        finally:
+            await provider.aclose()
+
+    try:
+        events = asyncio.run(run())
+    finally:
+        server.shutdown()
+    assert any(event.get("type") == "message" for event in events)
+    sent = _ThinkingHandler.requests[0]["messages"]
+    assert not [item for item in sent if item.get("role") == "assistant"]

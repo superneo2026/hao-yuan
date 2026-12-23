@@ -267,8 +267,9 @@ async function healthyPort(port) {
   }
 }
 
-function stopLocalServer(port) {
+function stopLocalServer(port, dataDir = "") {
   const args = ["stop"];
+  if (dataDir) args.push("--data-dir", dataDir);
   if (port) args.push("--port", String(port));
   if (runEngine(args, { stdio: "ignore" })) return true;
 
@@ -1350,9 +1351,40 @@ function backupStamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-function dataDirInsidePackage() {
-  const rel = path.relative(ROOT, DATA_DIR);
+function pathInside(parent, target) {
+  const raw = String(target || "").replace(/^\\\\\?\\/, "");
+  if (!raw) return false;
+  const rel = path.relative(parent, raw);
   return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function dataDirInsidePackage() {
+  return pathInside(ROOT, DATA_DIR);
+}
+
+// 只有运行文件指向当前 npm 包目录时才需要停服；共享数据目录可能由桌面端等其它安装方式占用。
+function packageRuntimeEntries() {
+  const entries = [];
+  const seen = new Set();
+  for (const file of [RUNTIME_FILE, path.join(API, "data", "runtime.json")]) {
+    const key = path.resolve(file).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let data = null;
+    try {
+      data = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    if (!data || typeof data !== "object") continue;
+    const owned = pathInside(ROOT, file) || pathInside(ROOT, data.web_dist) || pathInside(ROOT, data.engine);
+    if (!owned) continue;
+    entries.push({
+      dataDir: path.resolve(file) === path.resolve(RUNTIME_FILE) ? DATA_DIR : path.dirname(file),
+      port: Number(data.api_port) || 0,
+    });
+  }
+  return entries;
 }
 
 function backupDataDir() {
@@ -1402,26 +1434,37 @@ async function upgradeCommand() {
     return;
   }
 
-  // Windows 下 npm 会重命名当前包目录；若服务正在运行或 cwd 在包内会 EBUSY，先停服务并在用户目录执行
-  const port = readApiPort();
-  if (port && (await healthyPort(port))) {
-    stopLocalServer(port);
-    await new Promise((resolve) => setTimeout(resolve, 800));
-  }
+  // Windows 下 npm 会重命名当前包目录；若服务正在运行或 cwd 在包内会 EBUSY，先停当前包启动的服务
+  const stopPackageServers = () => {
+    let stopped = false;
+    for (const entry of packageRuntimeEntries()) {
+      if (stopLocalServer(entry.port, entry.dataDir)) stopped = true;
+    }
+    return stopped;
+  };
+  if (stopPackageServers()) await new Promise((resolve) => setTimeout(resolve, 800));
 
   // 数据默认位于统一用户目录，不受 npm 替换包目录影响；仅当用户显式把 DATA_DIR 指到包内时才备份回填。
   const dataBackup = backupDataDir();
 
-  log(`开始升级 v${VERSION} → v${latest} ...`);
+  log(`开始升级 v${VERSION} → ${latest} ...`);
   const installArgs = ["install", "-g", `haoyuan@${latest}`, ...npmRegistryArgs()];
-  let ok = run(NPM, installArgs, { lenient: true, cwd: os.homedir() });
-  if (!ok && IS_WIN) {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+  const retryDelays = IS_WIN ? [1500, 3000, 5000, 8000] : [];
+  const maxAttempts = retryDelays.length + 1;
+  let ok = false;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (attempt > 1) {
+      const delay = retryDelays[attempt - 2];
+      warn(`安装目录可能仍被占用，${Math.round(delay / 1000)} 秒后重试（第 ${attempt}/${maxAttempts} 次）...`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      stopPackageServers();
+    }
     ok = run(NPM, installArgs, { lenient: true, cwd: os.homedir() });
+    if (ok) break;
   }
   if (!ok) {
     fail(
-      `升级失败：请完全退出正在运行的豪源（关闭所有 haoyuan 窗口/服务），在用户目录（如 C:\\Users\\你的用户名）下执行 npm install -g haoyuan@latest；权限不足请用管理员终端。${dataBackup ? ` 数据备份: ${dataBackup}` : ""}`
+      `升级失败：请完全退出正在运行的豪源（关闭所有 haoyuan 窗口/服务），并关闭当前目录位于 npm 全局安装目录内的终端/编辑器，在用户目录（如 C:\\Users\\你的用户名）下执行 npm install -g haoyuan@latest；权限不足请用管理员终端。${dataBackup ? ` 数据备份: ${dataBackup}` : ""}`
     );
   }
   restoreDataDir(dataBackup);

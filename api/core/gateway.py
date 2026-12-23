@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import random
 import time
@@ -44,11 +45,24 @@ def is_quota_error(body: str) -> bool:
     return any(hint in text for hint in _QUOTA_HINTS)
 
 
+def _provider_error_message(body: str) -> str:
+    try:
+        data = json.loads(body or "")
+    except (ValueError, TypeError):
+        return (body or "").strip().lower()
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict):
+        message = error.get("message") or error.get("code") or ""
+        return str(message).strip().lower()
+    return (body or "").strip().lower()
+
+
 def describe_provider_error(exc: Exception) -> str:
     """Turn raw provider failures into actionable messages for the UI."""
     if isinstance(exc, ProviderHTTPError):
         status = exc.status
         body = (exc.body or "").lower()
+        message = _provider_error_message(exc.body or "")
         if status in (401, 403):
             return f"API Key 无效或无权限（HTTP {status}）"
         if status == 404:
@@ -58,6 +72,11 @@ def describe_provider_error(exc: Exception) -> str:
         if status == 429:
             return "请求被限流（HTTP 429），请稍后重试"
         if status == 400:
+            if (
+                "content, tool_calls or reasoning_content must be set" in message
+                or ("invalid assistant message" in message and "content" in message)
+            ):
+                return "历史消息中存在空的助手消息（content、tool_calls、reasoning_content 均为空），模型网关拒绝请求（HTTP 400）"
             if "reasoning_content" in body:
                 return "思考模式下缺少 reasoning_content（HTTP 400）"
             if "thinking" in body or "reasoning" in body:
