@@ -976,7 +976,7 @@ function shortPath(value, cwd) {
   return `…${pathValue.slice(Math.max(0, pathValue.length - max + 1))}`;
 }
 
-function displayTitle(title) {
+function displayTitle(title, fallback = "新会话") {
   const value = String(title || "").trim();
   const defaults = new Set([
     "",
@@ -995,7 +995,7 @@ function displayTitle(title) {
     "新方案",
     "机器人任务",
   ]);
-  return defaults.has(value) ? "新会话" : value;
+  return defaults.has(value) ? fallback : value;
 }
 
 function inputVisualLines(text, maxWidth) {
@@ -1105,6 +1105,7 @@ class InputParser {
           c: "ctrl+c",
           d: "ctrl+d",
           e: "ctrl+e",
+          f: "ctrl+f",
           k: "ctrl+k",
           l: "ctrl+l",
           n: "ctrl+n",
@@ -1247,12 +1248,30 @@ class InputParser {
           const final = csi[3];
           this.buffer = source.slice(csi[0].length);
           if (paramsRaw.startsWith("<")) {
-            if (final === "M") {
-              const button = Number.parseInt(paramsRaw.slice(1).split(";")[0], 10) || 0;
+            if (final === "M" || final === "m") {
+              const parts = paramsRaw
+                .slice(1)
+                .split(";")
+                .map((item) => Number.parseInt(item, 10) || 0);
+              const button = parts[0] || 0;
+              const x = parts[1] || 0;
+              const y = parts[2] || 0;
               if ((button & 64) === 64) {
                 const wheel = button & 3;
-                if (wheel === 0) this.onKey({ name: "wheelup" });
-                else if (wheel === 1) this.onKey({ name: "wheeldown" });
+                if (wheel === 0) this.onKey({ name: "wheelup", x, y });
+                else if (wheel === 1) this.onKey({ name: "wheeldown", x, y });
+              } else {
+                this.onKey({
+                  name: "mouse",
+                  button: button & 3,
+                  x,
+                  y,
+                  pressed: final === "M",
+                  motion: (button & 32) === 32,
+                  ctrl: (button & 16) === 16,
+                  alt: (button & 8) === 8,
+                  shift: (button & 4) === 4,
+                });
               }
             }
             continue;
@@ -1338,6 +1357,7 @@ class InputParser {
           3: "ctrl+c",
           4: "ctrl+d",
           5: "ctrl+e",
+          6: "ctrl+f",
           11: "ctrl+k",
           12: "ctrl+l",
           14: "ctrl+n",

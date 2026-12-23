@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { openPalette, setTheme, state } from '../stores/app'
 import { t } from '../i18n'
 import AccountMenu from './AccountMenu.vue'
+import BrandLogo from './BrandLogo.vue'
 import Icon from './Icon.vue'
 import LanguageSelect from './LanguageSelect.vue'
 import PwaInstallButton from './PwaInstallButton.vue'
@@ -51,7 +52,7 @@ const connectionLabel = computed(() => {
     </button>
     <div v-if="route.name !== 'knowledge'" class="crumbs">
       <button type="button" class="crumb-root" :title="t('nav.workbench')" @click="goHome">
-        <span class="crumb-mark">H</span><span class="crumb-brand">{{ t('app.title') }}</span>
+        <BrandLogo :size="22" /><span class="crumb-brand">{{ t('app.title') }}</span>
       </button>
       <Icon name="chevron-right" :size="12" class="crumb-sep" />
       <span class="crumb-page">{{ pageTitle }}</span>
@@ -106,14 +107,7 @@ const connectionLabel = computed(() => {
 .crumb-root { display: inline-flex; align-items: center; gap: 7px; min-width: 0; border: none; background: transparent; color: inherit; font-family: inherit; padding: 2px 6px; margin-left: -6px; border-radius: 8px; cursor: pointer; transition: background .14s; }
 .crumb-root:hover { background: var(--surface-2); }
 .crumb-root:active { transform: translateY(1px); }
-.crumb-mark {
-  width: 22px; height: 22px; flex: 0 0 22px;
-  display: grid; place-items: center;
-  border-radius: 7px;
-  background: linear-gradient(140deg, var(--brand), var(--brand-2));
-  color: #fff; font-size: 10px; font-weight: 800;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 28%, transparent);
-}
+.crumb-root .brand-logo { flex: 0 0 22px; filter: drop-shadow(0 3px 8px color-mix(in srgb, var(--brand) 26%, transparent)); }
 .crumb-brand { font-size: 12px; font-weight: 650; color: var(--muted); letter-spacing: .01em; }
 .crumb-sep { color: var(--faint); }
 .crumb-page { font-size: 12.5px; font-weight: 620; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

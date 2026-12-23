@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { currentSession, loadActivity, state } from '../../stores/app'
 import { t } from '../../i18n'
 import AiOrb from '../../components/AiOrb.vue'
+import BrandLogo from '../../components/BrandLogo.vue'
 import ExecutionTrace from '../../components/ExecutionTrace.vue'
 import Icon from '../../components/Icon.vue'
 import Markdown from '../../components/Markdown.vue'
@@ -281,7 +282,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-else-if="showEmpty" class="m-empty">
-        <AiOrb :status="currentSession?.status || 'idle'" :size="78" />
+        <BrandLogo :size="78" />
         <h2>{{ t('chat.whatBuild') }}</h2>
         <p>{{ t('chat.welcomeDesc') }}</p>
         <span class="m-workspace mono">{{ currentSession?.workspace || t('chat.noWorkspace') }}</span>

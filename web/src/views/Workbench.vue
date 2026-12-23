@@ -8,6 +8,7 @@ import { agentClass } from '../utils/agent'
 import AccountMenu from '../components/AccountMenu.vue'
 import AiOrb from '../components/AiOrb.vue'
 import ApprovalCard from '../components/ApprovalCard.vue'
+import BrandLogo from '../components/BrandLogo.vue'
 import ChatTimeline from '../components/ChatTimeline.vue'
 import Composer from '../components/Composer.vue'
 import HtmlTabPane from '../components/HtmlTabPane.vue'
@@ -309,6 +310,7 @@ function goConsole() {
       <div class="topbar-left">
         <div class="topbar-title-row">
           <span v-if="activeHtmlTab" class="html-tab-orb"><Icon name="code" :size="15" /></span>
+          <BrandLogo v-else-if="!session" :size="28" />
           <AiOrb v-else :status="session?.status || 'idle'" :size="28" :class="agentClass(session?.kind)" />
           <div
             class="topbar-title"
@@ -442,7 +444,7 @@ function goConsole() {
       <div class="empty-state">
         <div class="empty-inner">
           <div class="welcome-mark">
-            <span class="brand-mark" style="width: 60px; height: 60px; border-radius: 18px; font-size: 26px">H</span>
+            <BrandLogo :size="60" />
           </div>
           <h2>{{ t('session.commandTeamTitle') }}</h2>
           <p>{{ t('session.commandTeamDesc') }}</p>
@@ -617,6 +619,9 @@ function goConsole() {
 .resizer { width: 5px; cursor: col-resize; background: transparent; position: relative; z-index: 4; }
 .resizer:hover { background: var(--brand-line); }
 .no-session { flex: 1; min-height: 0; display: grid; place-items: center; }
+.welcome-mark { display: flex; justify-content: center; margin-bottom: 18px; }
+.welcome-mark .brand-logo { filter: drop-shadow(0 12px 26px color-mix(in srgb, var(--brand) 32%, transparent)); }
+.topbar-left .brand-logo { filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--brand) 26%, transparent)); }
 .file-overlay { align-items: center; padding: 24px; }
 .file-modal { width: min(1280px, calc(100vw - 48px)); height: min(880px, calc(100vh - 64px)); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 18px; box-shadow: var(--shadow-soft); overflow: hidden; animation: slide-up .2s var(--ease); }
 .file-modal-head { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--line); }

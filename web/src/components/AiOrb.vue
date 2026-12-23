@@ -60,11 +60,12 @@ const style = computed(() => ({ '--orb-size': px.value }))
 }
 .orb-core {
   position: absolute;
-  inset: 12%;
-  border-radius: 38%;
+  inset: 19%;
+  border-radius: 26%;
   display: grid;
   place-items: center;
   overflow: hidden;
+  transform: rotate(45deg);
   background:
     radial-gradient(circle at 30% 22%, color-mix(in srgb, #fff 52%, var(--orb-tone-2)), transparent 38%),
     radial-gradient(circle at 70% 84%, color-mix(in srgb, var(--orb-tone-2) 58%, transparent), transparent 46%),
@@ -94,6 +95,7 @@ const style = computed(() => ({ '--orb-size': px.value }))
   letter-spacing: -.05em;
   text-shadow: 0 1px 6px color-mix(in srgb, #00201b 42%, transparent);
   line-height: 1;
+  transform: rotate(-45deg);
 }
 .orb-ring {
   position: absolute;

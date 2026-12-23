@@ -1,5 +1,5 @@
 const CACHE_NAME = 'haoyuan-pwa-__HY_BUILD__'
-const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg']
+const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon-diamond.svg']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

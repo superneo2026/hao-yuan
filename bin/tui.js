@@ -35,15 +35,7 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 
 const LOGO = ["▄▀█ █ ▄▀█ █▀█ █▄█ █░█ ▄▀█ █▄░█", "█▀█ █ █▀█ █▄█ ░█░ █▄█ █▀█ █░▀█"];
 
-const TIPS = [
-  "输入 / 查看命令，Ctrl+P 打开命令面板",
-  "Ctrl+X M 切换模型，Ctrl+X N 新建会话",
-  "Ctrl+J 或 Shift+Enter 插入多行消息",
-  "Ctrl+R 搜索历史，Ctrl+O 展开思考过程",
-  "规划步骤会自动显示在右侧栏，Ctrl+B 可切换显示",
-  "Esc 中断当前任务，PgUp/PgDn 滚动对话",
-  "输入 /sessions 打开最近的会话历史",
-];
+const TIP_KEYS = ["tip1", "tip2", "tip3", "tip4", "tip5", "tip6", "tip7"];
 
 const ACTIVITY_VERBS = ["思考中", "分析中", "规划中", "组织回答", "推理中", "整理思路"];
 
@@ -120,11 +112,52 @@ function normalizePlan(raw) {
   };
 }
 
+function sessionTimestamp(value) {
+  const text = String(value || "").trim();
+  if (!text) return null;
+  const date = new Date(text.includes("T") ? text : text.replace(" ", "T"));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function sessionGroupLabel(value, locale = "zh-CN") {
+  const date = sessionTimestamp(value);
+  if (!date) return tr(locale, "groupOlder");
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const stamp = date.getTime();
+  if (stamp >= startToday) return tr(locale, "groupToday");
+  if (stamp >= startToday - 86400000) return tr(locale, "groupYesterday");
+  if (stamp >= startToday - 6 * 86400000) return tr(locale, "groupWeek");
+  return tr(locale, "groupOlder");
+}
+
+function sessionTimeLabel(value, locale = "zh-CN") {
+  const date = sessionTimestamp(value);
+  if (!date) return "";
+  const diff = Math.max(0, Date.now() - date.getTime());
+  if (diff < 60000) return tr(locale, "timeJustNow");
+  if (diff < 3600000) return tr(locale, "timeMin", { n: Math.floor(diff / 60000) });
+  if (diff < 86400000) return tr(locale, "timeHour", { n: Math.floor(diff / 3600000) });
+  if (diff < 7 * 86400000) return tr(locale, "timeDay", { n: Math.floor(diff / 86400000) });
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${month}-${day}`;
+}
+
+function localTimestamp(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 const COMMANDS = [
   { id: "new", cmd: "/new", title: "新建会话", desc: "创建一个新的空白会话", shortcut: "Ctrl+X N" },
   { id: "models", cmd: "/models", title: "切换模型", desc: "搜索并选择当前会话使用的模型", shortcut: "Ctrl+X M" },
   { id: "model", cmd: "/model", title: "指定模型", desc: "直接切换模型，如 /model deepseek/deepseek-flash", shortcut: "" },
   { id: "sessions", cmd: "/sessions", title: "切换会话", desc: "打开最近的会话历史并继续对话", shortcut: "Ctrl+X L" },
+  { id: "history", cmd: "/history", title: "会话历史", desc: "聚焦左侧会话历史栏并搜索", shortcut: "Ctrl+F" },
+  { id: "language", cmd: "/language", title: "语言", desc: "切换终端界面语言", shortcut: "" },
   { id: "web", cmd: "/web", title: "在浏览器打开", desc: "在网页工作台打开当前会话", shortcut: "" },
   { id: "cancel", cmd: "/cancel", title: "取消当前任务", desc: "停止正在运行的 AI 任务", shortcut: "Esc" },
   { id: "help", cmd: "/help", title: "帮助", desc: "查看快捷键与终端命令", shortcut: "" },
@@ -156,22 +189,573 @@ function saveHistory(history) {
   }
 }
 
-function detectLocale() {
-  const explicit = (process.env.HAOYUAN_LOCALE || "").trim();
-  if (explicit) return explicit;
-  const raw = (process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "").toLowerCase();
-  if (raw.startsWith("zh_tw") || raw.startsWith("zh-hk") || raw.includes("zh_tw")) return "zh-TW";
+function matchLocaleCode(value) {
+  const raw = String(value || "").trim().replace(/_/g, "-").toLowerCase();
+  if (!raw || raw === "c" || raw === "posix") return "";
+  if (raw.startsWith("zh-tw") || raw.startsWith("zh-hk") || raw.startsWith("zh-mo") || raw.startsWith("zh-hant")) {
+    return "zh-TW";
+  }
   if (raw.startsWith("zh")) return "zh-CN";
-  if (raw.startsWith("en")) return "en";
-  if (raw.startsWith("ja")) return "ja";
-  if (raw.startsWith("ko")) return "ko";
-  if (raw.startsWith("de")) return "de";
-  if (raw.startsWith("fr")) return "fr";
-  if (raw.startsWith("es")) return "es";
-  if (raw.startsWith("pt")) return "pt-BR";
-  if (raw.startsWith("it")) return "it";
-  if (raw.startsWith("pl")) return "pl";
-  return "zh-CN";
+  if (raw === "pt" || raw.startsWith("pt-br") || raw.startsWith("pt-")) return "pt-BR";
+  for (const item of TUI_LANGUAGES) {
+    const code = item.code.toLowerCase();
+    if (raw === code || raw.startsWith(`${code}-`) || raw.startsWith(`${code}.`)) return item.code;
+  }
+  const base = raw.split(/[-.]/)[0];
+  const match = TUI_LANGUAGES.find((item) => item.code.toLowerCase().split("-")[0] === base);
+  return match ? match.code : "";
+}
+
+function detectRegionLocale() {
+  const candidates = [];
+  try {
+    const intl = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (intl) candidates.push(intl);
+  } catch {
+    /* ignore Intl failure */
+  }
+  if (process.platform === "win32" && !candidates.length) {
+    try {
+      const result = spawnSync(
+        "powershell.exe",
+        ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Culture).Name"],
+        { encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }
+      );
+      if (result && result.status === 0 && String(result.stdout || "").trim()) {
+        candidates.push(String(result.stdout || "").trim());
+      }
+    } catch {
+      /* ignore culture lookup failure */
+    }
+  }
+  for (const key of ["LC_ALL", "LC_MESSAGES", "LANG"]) {
+    const value = String(process.env[key] || "").trim();
+    if (value) candidates.push(value);
+  }
+  return candidates;
+}
+
+function detectLocale() {
+  const explicit = String(process.env.HAOYUAN_LOCALE || "").trim();
+  if (explicit) return normalizeLocaleCode(explicit);
+  const candidates = detectRegionLocale();
+  for (const candidate of candidates) {
+    const matched = matchLocaleCode(candidate);
+    if (matched) return matched;
+  }
+  return candidates.length ? "en" : "zh-CN";
+}
+
+function resolveInitialLocale(options = {}, prefs = loadTuiPrefs(), env = process.env, detector = detectLocale) {
+  const explicit = String((options && options.locale) || "").trim();
+  const envLocale = String((env && env.HAOYUAN_LOCALE) || "").trim();
+  const saved = String((prefs && prefs.locale) || "").trim();
+  const candidate = explicit || envLocale || saved || detector();
+  return normalizeLocaleCode(candidate);
+}
+
+const TUI_LANGUAGES = [
+  { code: "zh-CN", label: "简体中文", short: "中" },
+  { code: "zh-TW", label: "繁體中文", short: "繁" },
+  { code: "en", label: "English", short: "EN" },
+  { code: "ja", label: "日本語", short: "日" },
+  { code: "de", label: "Deutsch", short: "DE" },
+  { code: "ko", label: "한국어", short: "한" },
+  { code: "fr", label: "Français", short: "FR" },
+  { code: "es", label: "Español", short: "ES" },
+  { code: "pt-BR", label: "Português (Brasil)", short: "PT" },
+  { code: "it", label: "Italiano", short: "IT" },
+  { code: "pl", label: "Polski", short: "PL" },
+];
+
+const UI_STRINGS = {
+  "zh-CN": {
+    statusWaiting: "待确认",
+    statusRunning: "运行中",
+    statusReady: "就绪",
+    historyHide: "收起历史",
+    historyShow: "显示历史",
+    historyTitle: "会话历史",
+    historyCollapse: "收起",
+    historyFilterPlaceholder: "输入关键词筛选…",
+    historyLoading: "正在加载会话…",
+    historyLoadFailed: "加载失败: ",
+    historyNoMatch: "没有匹配的会话",
+    historyEmpty: "暂无历史会话",
+    historyEmptyHint: "输入 /new 创建新会话",
+    historyUntitled: "未命名会话",
+    historyAbove: "… 上方还有内容",
+    historyBelow: "… 下方还有 {n} 行",
+    historySelect: "选择",
+    historyOpen: "打开",
+    historyBack: "返回",
+    historySearch: "搜索",
+    historyFocus: "聚焦",
+    groupToday: "今天",
+    groupYesterday: "昨天",
+    groupWeek: "近 7 天",
+    groupOlder: "更早",
+    timeJustNow: "刚刚",
+    timeMin: "{n}分",
+    timeHour: "{n}时",
+    timeDay: "{n}天",
+    taskbarTitle: "任务栏",
+    taskbarHide: "隐藏",
+    taskbarWaiting: "等待确认",
+    taskbarConnecting: "连接中",
+    taskbarIdle: "空闲",
+    phaseDone: "已完成",
+    phaseDoing: "执行中",
+    phasePending: "待执行",
+    phaseFailed: "有失败项",
+    planTitle: "执行计划",
+    planCurrent: "当前焦点",
+    planNext: "下一步",
+    planProgress: "步骤进度",
+    planProgressRight: "{done}/{total} 完成",
+    planEmptyTitle: "暂无执行计划",
+    planEmptyDesc: "处理复杂任务时，豪源会自动拆解步骤，并在这里实时显示规划与执行进度。",
+    artifacts: "最近产物",
+    sessionSection: "当前会话",
+    model: "模型",
+    workspace: "目录",
+    branch: "分支",
+    stepDone: "完成",
+    stepDoing: "执行中",
+    stepFailed: "失败",
+    stepSkipped: "跳过",
+    stepPending: "待执行",
+    stepNumber: "步骤 {n}",
+    artifactFallback: "产物",
+    languageSection: "语言",
+    languageHint: "点击切换",
+    languageTitle: "语言",
+    languageSearchPlaceholder: "输入语言名称筛选…",
+    languageCurrent: "当前",
+    languageSearch: "搜索",
+    languageChanged: "语言已切换为 {language}",
+    inputPlaceholderBusy: "任务进行中，可继续输入以追加消息…",
+    inputPlaceholderIdle: "发送消息开始对话，或输入 / 查看命令…",
+    hintHistory: "▸ 会话历史",
+    hintHistoryDefault: "输入关键词筛选 · ↑↓ 选择 · Enter 打开 · Esc 返回",
+    hintHistoryFilter: "筛选：{query}",
+    hintSelect: "选择",
+    hintOpen: "打开",
+    hintBack: "返回",
+    hintSearch: "搜索",
+    hintFocus: "聚焦",
+    copyChars: "已复制 {n} 个字符",
+    actThinking: "思考中",
+    actAnalyzing: "分析中",
+    actPlanning: "规划中",
+    actOrganizing: "组织回答",
+    actReasoning: "推理中",
+    actTidying: "整理思路",
+    actCancelling: "正在取消",
+    actWaiting: "等待确认",
+    actExecuting: "执行 {tool}",
+    actGenerating: "生成回答",
+    actDeepThinking: "深度思考",
+    actProcessing: "处理中",
+    sessionNew: "新会话",
+    welcomeBrand: "豪源 HaoYuan",
+    welcomeConnecting: "正在连接豪源服务…",
+    welcomeTagline: "AI 编程助手 · 终端对话",
+    welcomeFeatures: "Markdown 渲染 · 工具卡片 · 思考折叠 · 审批弹窗",
+    welcomeTip: "提示",
+    tip1: "输入 / 查看命令，Ctrl+P 打开命令面板",
+    tip2: "Ctrl+X M 切换模型，Ctrl+X N 新建会话",
+    tip3: "Ctrl+J 或 Shift+Enter 插入多行消息，输入框支持鼠标拖选复制",
+    tip4: "Ctrl+R 搜索历史，Ctrl+O 展开思考过程",
+    tip5: "点击左上角「◀ 收起历史 / ▶ 显示历史」或左栏“◀ 收起”隐藏/展开历史栏",
+    tip6: "Esc 中断当前任务，PgUp/PgDn 滚动对话",
+    tip7: "输入 /sessions 打开最近的会话历史",
+    keySend: "发送",
+    keyNewline: "换行",
+    keyCommands: "命令",
+    keyModel: "模型",
+    keyAbort: "中断",
+    keyCancel: "取消",
+    keyViewing: "↑ 回看 {pct}%",
+    keyToBottom: "PgDn 回到底部",
+    slowNotice: "· 上游仍在处理，可按 Esc 取消",
+    assistantGenerating: "生成中",
+    reasoningStreaming: "思考中 · {n} 行",
+    reasoningDone: "思考过程 · {n} 行",
+    reasoningLast: "… 仅显示最近 {n} 行 · Ctrl+O 展开",
+    reasoningAll: "已展开全部 · Ctrl+O 折叠",
+    reasoningFolded: "已折叠 {n} 行 · Ctrl+O 展开",
+    thinkingNow: "思考中…",
+    doneDetails: "完成 · {details}",
+    toolCount: "{n} 次工具调用",
+    artifactLabel: "产物",
+    planDoc: "计划文档",
+    fileLabel: "文件",
+    errorLabel: "错误",
+    sendFailed: "发送失败",
+    cmdNewTitle: "新建会话",
+    cmdNewDesc: "创建一个新的空白会话",
+    cmdModelsTitle: "切换模型",
+    cmdModelsDesc: "搜索并选择当前会话使用的模型",
+    cmdModelTitle: "指定模型",
+    cmdModelDesc: "直接切换模型，如 /model deepseek/deepseek-flash",
+    cmdSessionsTitle: "切换会话",
+    cmdSessionsDesc: "打开最近的会话历史并继续对话",
+    cmdHistoryTitle: "会话历史",
+    cmdHistoryDesc: "聚焦左侧会话历史栏并搜索",
+    cmdLanguageTitle: "语言",
+    cmdLanguageDesc: "切换终端界面语言",
+    cmdWebTitle: "在浏览器打开",
+    cmdWebDesc: "在网页工作台打开当前会话",
+    cmdCancelTitle: "取消当前任务",
+    cmdCancelDesc: "停止正在运行的 AI 任务",
+    cmdHelpTitle: "帮助",
+    cmdHelpDesc: "查看快捷键与终端命令",
+    cmdUpdateTitle: "检查更新",
+    cmdUpdateDesc: "检查并应用豪源更新",
+    cmdExitTitle: "退出",
+    cmdExitDesc: "退出终端对话",
+  },
+  "zh-TW": {
+    statusWaiting: "待確認",
+    statusRunning: "執行中",
+    statusReady: "就緒",
+    historyHide: "收起歷史",
+    historyShow: "顯示歷史",
+    historyTitle: "會話歷史",
+    historyCollapse: "收起",
+    historyFilterPlaceholder: "輸入關鍵字篩選…",
+    historyLoading: "正在載入會話…",
+    historyLoadFailed: "載入失敗: ",
+    historyNoMatch: "沒有符合的會話",
+    historyEmpty: "暫無歷史會話",
+    historyEmptyHint: "輸入 /new 建立新會話",
+    historyUntitled: "未命名會話",
+    historyAbove: "… 上方還有內容",
+    historyBelow: "… 下方還有 {n} 行",
+    historySelect: "選擇",
+    historyOpen: "開啟",
+    historyBack: "返回",
+    historySearch: "搜尋",
+    historyFocus: "聚焦",
+    groupToday: "今天",
+    groupYesterday: "昨天",
+    groupWeek: "近 7 天",
+    groupOlder: "更早",
+    timeJustNow: "剛剛",
+    timeMin: "{n}分",
+    timeHour: "{n}時",
+    timeDay: "{n}天",
+    taskbarTitle: "任務欄",
+    taskbarHide: "隱藏",
+    taskbarWaiting: "等待確認",
+    taskbarConnecting: "連線中",
+    taskbarIdle: "閒置",
+    phaseDone: "已完成",
+    phaseDoing: "執行中",
+    phasePending: "待執行",
+    phaseFailed: "有失敗項目",
+    planTitle: "執行計畫",
+    planCurrent: "目前焦點",
+    planNext: "下一步",
+    planProgress: "步驟進度",
+    planProgressRight: "{done}/{total} 完成",
+    planEmptyTitle: "暫無執行計畫",
+    planEmptyDesc: "處理複雜任務時，豪源會自動拆解步驟，並在這裡即時顯示規劃與執行進度。",
+    artifacts: "最近產物",
+    sessionSection: "目前會話",
+    model: "模型",
+    workspace: "目錄",
+    branch: "分支",
+    stepDone: "完成",
+    stepDoing: "執行中",
+    stepFailed: "失敗",
+    stepSkipped: "跳過",
+    stepPending: "待執行",
+    stepNumber: "步驟 {n}",
+    artifactFallback: "產物",
+    languageSection: "語言",
+    languageHint: "點擊切換",
+    languageTitle: "語言",
+    languageSearchPlaceholder: "輸入語言名稱篩選…",
+    languageCurrent: "目前",
+    languageSearch: "搜尋",
+    languageChanged: "語言已切換為 {language}",
+    inputPlaceholderBusy: "任務進行中，可繼續輸入以附加訊息…",
+    inputPlaceholderIdle: "傳送訊息開始對話，或輸入 / 查看指令…",
+    hintHistory: "▸ 會話歷史",
+    hintHistoryDefault: "輸入關鍵字篩選 · ↑↓ 選擇 · Enter 開啟 · Esc 返回",
+    hintHistoryFilter: "篩選：{query}",
+    hintSelect: "選擇",
+    hintOpen: "開啟",
+    hintBack: "返回",
+    hintSearch: "搜尋",
+    hintFocus: "聚焦",
+    copyChars: "已複製 {n} 個字元",
+    actThinking: "思考中",
+    actAnalyzing: "分析中",
+    actPlanning: "規劃中",
+    actOrganizing: "組織回答",
+    actReasoning: "推理中",
+    actTidying: "整理思路",
+    actCancelling: "正在取消",
+    actWaiting: "等待確認",
+    actExecuting: "執行 {tool}",
+    actGenerating: "產生回答",
+    actDeepThinking: "深度思考",
+    actProcessing: "處理中",
+    sessionNew: "新會話",
+    welcomeBrand: "豪源 HaoYuan",
+    welcomeConnecting: "正在連線豪源服務…",
+    welcomeTagline: "AI 程式設計助手 · 終端對話",
+    welcomeFeatures: "Markdown 渲染 · 工具卡片 · 思考摺疊 · 審批視窗",
+    welcomeTip: "提示",
+    tip1: "輸入 / 查看指令，Ctrl+P 開啟指令面板",
+    tip2: "Ctrl+X M 切換模型，Ctrl+X N 建立新會話",
+    tip3: "Ctrl+J 或 Shift+Enter 插入多行訊息，輸入框支援滑鼠拖曳選取複製",
+    tip4: "Ctrl+R 搜尋歷史，Ctrl+O 展開思考過程",
+    tip5: "點擊左上角「◀ 收起歷史 / ▶ 顯示歷史」或左欄「◀ 收起」隱藏/展開歷史欄",
+    tip6: "Esc 中斷目前任務，PgUp/PgDn 捲動對話",
+    tip7: "輸入 /sessions 開啟最近的會話歷史",
+    keySend: "傳送",
+    keyNewline: "換行",
+    keyCommands: "指令",
+    keyModel: "模型",
+    keyAbort: "中斷",
+    keyCancel: "取消",
+    keyViewing: "↑ 回看 {pct}%",
+    keyToBottom: "PgDn 回到底部",
+    slowNotice: "· 上游仍在處理，可按 Esc 取消",
+    assistantGenerating: "產生中",
+    reasoningStreaming: "思考中 · {n} 行",
+    reasoningDone: "思考過程 · {n} 行",
+    reasoningLast: "… 僅顯示最近 {n} 行 · Ctrl+O 展開",
+    reasoningAll: "已展開全部 · Ctrl+O 摺疊",
+    reasoningFolded: "已摺疊 {n} 行 · Ctrl+O 展開",
+    thinkingNow: "思考中…",
+    doneDetails: "完成 · {details}",
+    toolCount: "{n} 次工具呼叫",
+    artifactLabel: "產物",
+    planDoc: "計畫文件",
+    fileLabel: "檔案",
+    errorLabel: "錯誤",
+    sendFailed: "傳送失敗",
+    cmdNewTitle: "新建會話",
+    cmdNewDesc: "建立一個新的空白會話",
+    cmdModelsTitle: "切換模型",
+    cmdModelsDesc: "搜尋並選擇目前會話使用的模型",
+    cmdModelTitle: "指定模型",
+    cmdModelDesc: "直接切換模型，如 /model deepseek/deepseek-flash",
+    cmdSessionsTitle: "切換會話",
+    cmdSessionsDesc: "開啟最近的會話歷史並繼續對話",
+    cmdHistoryTitle: "會話歷史",
+    cmdHistoryDesc: "聚焦左側會話歷史欄並搜尋",
+    cmdLanguageTitle: "語言",
+    cmdLanguageDesc: "切換終端介面語言",
+    cmdWebTitle: "在瀏覽器開啟",
+    cmdWebDesc: "在網頁工作台開啟目前會話",
+    cmdCancelTitle: "取消目前任務",
+    cmdCancelDesc: "停止正在執行的 AI 任務",
+    cmdHelpTitle: "說明",
+    cmdHelpDesc: "查看快捷鍵與終端指令",
+    cmdUpdateTitle: "檢查更新",
+    cmdUpdateDesc: "檢查並套用豪源更新",
+    cmdExitTitle: "結束",
+    cmdExitDesc: "結束終端對話",
+  },
+  en: {
+    statusWaiting: "Waiting",
+    statusRunning: "Running",
+    statusReady: "Ready",
+    historyHide: "Hide history",
+    historyShow: "Show history",
+    historyTitle: "Sessions",
+    historyCollapse: "Hide",
+    historyFilterPlaceholder: "Filter sessions…",
+    historyLoading: "Loading sessions…",
+    historyLoadFailed: "Load failed: ",
+    historyNoMatch: "No matching sessions",
+    historyEmpty: "No sessions yet",
+    historyEmptyHint: "Type /new to create a session",
+    historyUntitled: "Untitled session",
+    historyAbove: "… more above",
+    historyBelow: "… {n} lines below",
+    historySelect: "Select",
+    historyOpen: "Open",
+    historyBack: "Back",
+    historySearch: "Search",
+    historyFocus: "Focus",
+    groupToday: "Today",
+    groupYesterday: "Yesterday",
+    groupWeek: "Last 7 days",
+    groupOlder: "Older",
+    timeJustNow: "just now",
+    timeMin: "{n}m",
+    timeHour: "{n}h",
+    timeDay: "{n}d",
+    taskbarTitle: "Taskbar",
+    taskbarHide: "Hide",
+    taskbarWaiting: "Waiting",
+    taskbarConnecting: "Connecting",
+    taskbarIdle: "Idle",
+    phaseDone: "Done",
+    phaseDoing: "Running",
+    phasePending: "Pending",
+    phaseFailed: "Has failures",
+    planTitle: "Plan",
+    planCurrent: "Current focus",
+    planNext: "Next",
+    planProgress: "Steps",
+    planProgressRight: "{done}/{total} done",
+    planEmptyTitle: "No active plan",
+    planEmptyDesc: "For complex tasks, HaoYuan breaks work into steps and tracks progress here.",
+    artifacts: "Recent artifacts",
+    sessionSection: "Session",
+    model: "Model",
+    workspace: "Workspace",
+    branch: "Branch",
+    stepDone: "Done",
+    stepDoing: "Running",
+    stepFailed: "Failed",
+    stepSkipped: "Skipped",
+    stepPending: "Pending",
+    stepNumber: "Step {n}",
+    artifactFallback: "Artifact",
+    languageSection: "Language",
+    languageHint: "Click to switch",
+    languageTitle: "Language",
+    languageSearchPlaceholder: "Filter languages…",
+    languageCurrent: "Current",
+    languageSearch: "Search",
+    languageChanged: "Language switched to {language}",
+    inputPlaceholderBusy: "Task running — type to append a message…",
+    inputPlaceholderIdle: "Send a message, or type / for commands…",
+    hintHistory: "▸ Session history",
+    hintHistoryDefault: "Type to filter · ↑↓ select · Enter open · Esc back",
+    hintHistoryFilter: "Filter: {query}",
+    hintSelect: "Select",
+    hintOpen: "Open",
+    hintBack: "Back",
+    hintSearch: "Search",
+    hintFocus: "Focus",
+    copyChars: "Copied {n} characters",
+    actThinking: "Thinking",
+    actAnalyzing: "Analyzing",
+    actPlanning: "Planning",
+    actOrganizing: "Composing",
+    actReasoning: "Reasoning",
+    actTidying: "Refining",
+    actCancelling: "Cancelling",
+    actWaiting: "Waiting",
+    actExecuting: "Running {tool}",
+    actGenerating: "Writing answer",
+    actDeepThinking: "Thinking deeply",
+    actProcessing: "Working",
+    sessionNew: "New session",
+    welcomeBrand: "HaoYuan",
+    welcomeConnecting: "Connecting to HaoYuan…",
+    welcomeTagline: "AI coding assistant · Terminal chat",
+    welcomeFeatures: "Markdown rendering · Tool cards · Reasoning fold · Approval dialogs",
+    welcomeTip: "Tip",
+    tip1: "Type / for commands · Ctrl+P opens the command palette",
+    tip2: "Ctrl+X M switches model · Ctrl+X N creates a session",
+    tip3: "Ctrl+J / Shift+Enter inserts a new line · drag in the input box to copy",
+    tip4: "Ctrl+R searches history · Ctrl+O expands reasoning",
+    tip5: "Click “◀ Hide history / ▶ Show history” or the sidebar “◀ Hide” to toggle history",
+    tip6: "Esc cancels the current task · PgUp/PgDn scrolls the conversation",
+    tip7: "Type /sessions to open recent session history",
+    keySend: "Send",
+    keyNewline: "New line",
+    keyCommands: "Commands",
+    keyModel: "Model",
+    keyAbort: "Abort",
+    keyCancel: "Cancel",
+    keyViewing: "↑ Viewing {pct}%",
+    keyToBottom: "PgDn to bottom",
+    slowNotice: "· Upstream still working — press Esc to cancel",
+    assistantGenerating: "Generating",
+    reasoningStreaming: "Thinking · {n} lines",
+    reasoningDone: "Reasoning · {n} lines",
+    reasoningLast: "… showing last {n} lines · Ctrl+O to expand",
+    reasoningAll: "Fully expanded · Ctrl+O to collapse",
+    reasoningFolded: "{n} lines folded · Ctrl+O to expand",
+    thinkingNow: "Thinking…",
+    doneDetails: "Done · {details}",
+    toolCount: "{n} tool calls",
+    artifactLabel: "Artifact",
+    planDoc: "Plan document",
+    fileLabel: "File",
+    errorLabel: "Error",
+    sendFailed: "Send failed",
+    cmdNewTitle: "New session",
+    cmdNewDesc: "Create a new empty session",
+    cmdModelsTitle: "Switch model",
+    cmdModelsDesc: "Search and choose the model for this session",
+    cmdModelTitle: "Set model",
+    cmdModelDesc: "Switch directly, e.g. /model deepseek/deepseek-flash",
+    cmdSessionsTitle: "Switch session",
+    cmdSessionsDesc: "Open recent session history and continue",
+    cmdHistoryTitle: "Session history",
+    cmdHistoryDesc: "Focus the session history sidebar and search",
+    cmdLanguageTitle: "Language",
+    cmdLanguageDesc: "Switch terminal UI language",
+    cmdWebTitle: "Open in browser",
+    cmdWebDesc: "Open this session in the web workbench",
+    cmdCancelTitle: "Cancel task",
+    cmdCancelDesc: "Stop the running AI task",
+    cmdHelpTitle: "Help",
+    cmdHelpDesc: "View shortcuts and terminal commands",
+    cmdUpdateTitle: "Check updates",
+    cmdUpdateDesc: "Check for and apply HaoYuan updates",
+    cmdExitTitle: "Exit",
+    cmdExitDesc: "Exit terminal chat",
+  },
+};
+
+function normalizeLocaleCode(value) {
+  return matchLocaleCode(value) || "zh-CN";
+}
+
+function uiLocale(value) {
+  const code = normalizeLocaleCode(value);
+  if (code === "zh-CN" || code === "zh-TW") return code;
+  return "en";
+}
+
+function tr(locale, key, vars = {}) {
+  const table = UI_STRINGS[uiLocale(locale)] || UI_STRINGS["zh-CN"];
+  let value = table[key];
+  if (value == null) value = UI_STRINGS["zh-CN"][key];
+  if (value == null) value = key;
+  return String(value).replace(/\{(\w+)\}/g, (_, name) =>
+    vars[name] != null ? String(vars[name]) : ""
+  );
+}
+
+function tuiPrefsFile() {
+  const override = String(process.env.HAOYUAN_TUI_PREFS || "").trim();
+  return override
+    ? path.resolve(override)
+    : path.join(os.homedir(), ".haoyuan", "tui-prefs.json");
+}
+
+function loadTuiPrefs() {
+  try {
+    const data = JSON.parse(fs.readFileSync(tuiPrefsFile(), "utf8"));
+    return data && typeof data === "object" ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveTuiPrefs(prefs) {
+  try {
+    const file = tuiPrefsFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(prefs || {}, null, 2)}\n`, { mode: 0o600 });
+  } catch {
+    /* ignore */
+  }
 }
 
 function hashText(value) {
@@ -286,7 +870,7 @@ class TuiApp {
     this.version = this.opts.version || "0.0.0";
     this.port = this.opts.port || 0;
     this.cwd = this.opts.cwd || process.cwd();
-    this.locale = this.opts.locale || detectLocale();
+    this.locale = resolveInitialLocale(this.opts);
     this.rows = process.stdout.rows || 24;
     this.cols = process.stdout.columns || 80;
     this.history = loadHistory();
@@ -309,7 +893,7 @@ class TuiApp {
     this.closing = false;
     this.restored = false;
     this.lastMaxScroll = 0;
-    this.welcomeTip = TIPS[Math.floor(Math.random() * TIPS.length)];
+    this.welcomeTipKey = TIP_KEYS[Math.floor(Math.random() * TIP_KEYS.length)];
 
     this.state = {
       ready: false,
@@ -335,9 +919,19 @@ class TuiApp {
       plan: null,
       planVisible: true,
       turnArtifacts: [],
+      sessions: [],
+      sessionsLoading: false,
+      sessionsError: "",
+      historyVisible: true,
+      historyFocused: false,
+      historyQuery: "",
+      historyCursor: 0,
+      inputSelection: null,
     };
 
     this.branchCache = new Map();
+    this.inputDragging = false;
+    this.promptLayout = null;
 
     if (this.opts.modelOption) this.state.model = this.opts.modelOption;
 
@@ -361,7 +955,74 @@ class TuiApp {
 
   currentModelLabel() {
     if (this.state.provider && this.state.modelName) return `${this.state.provider}/${this.state.modelName}`;
-    return this.state.model || "…";
+    return this.state.model || "—";
+  }
+
+  t(key, vars = {}) {
+    return tr(this.locale, key, vars);
+  }
+
+  commandsForLocale() {
+    const map = {
+      new: ["cmdNewTitle", "cmdNewDesc"],
+      models: ["cmdModelsTitle", "cmdModelsDesc"],
+      model: ["cmdModelTitle", "cmdModelDesc"],
+      sessions: ["cmdSessionsTitle", "cmdSessionsDesc"],
+      history: ["cmdHistoryTitle", "cmdHistoryDesc"],
+      language: ["cmdLanguageTitle", "cmdLanguageDesc"],
+      web: ["cmdWebTitle", "cmdWebDesc"],
+      cancel: ["cmdCancelTitle", "cmdCancelDesc"],
+      help: ["cmdHelpTitle", "cmdHelpDesc"],
+      update: ["cmdUpdateTitle", "cmdUpdateDesc"],
+      exit: ["cmdExitTitle", "cmdExitDesc"],
+    };
+    return COMMANDS.map((item) => {
+      const pair = map[item.id];
+      return pair
+        ? { ...item, title: this.t(pair[0]), desc: this.t(pair[1]) }
+        : item;
+    });
+  }
+
+  currentLanguage() {
+    const code = normalizeLocaleCode(this.locale);
+    return TUI_LANGUAGES.find((item) => item.code === code) || TUI_LANGUAGES[0];
+  }
+
+  persistLocale(locale) {
+    saveTuiPrefs({ ...loadTuiPrefs(), locale });
+  }
+
+  setLocale(code) {
+    const next = normalizeLocaleCode(code);
+    this.locale = next;
+    this.persistLocale(next);
+    const language = this.currentLanguage();
+    this.toast(this.t("languageChanged", { language: language.label }));
+    this.render();
+  }
+
+  openLanguagesModal() {
+    const current = this.currentLanguage();
+    const modal = {
+      type: "languages",
+      title: this.t("languageTitle"),
+      field: { text: "", cursor: 0 },
+      items: TUI_LANGUAGES.map((item) => ({
+        ...item,
+        label: `${item.label}  (${item.code})`,
+        searchText: `${item.label} ${item.code} ${item.short}`,
+      })),
+      filtered: [],
+      selected: 0,
+      scrollTop: 0,
+      onSelect: (item) => this.setLocale(item.code),
+    };
+    this.updateListModal(modal);
+    const index = modal.items.findIndex((item) => item.code === current.code);
+    modal.selected = index >= 0 ? index : 0;
+    this.state.modal = modal;
+    this.render();
   }
 
   keycap(label) {
@@ -424,23 +1085,24 @@ class TuiApp {
   }
 
   activityLabel() {
-    if (this.state.cancelRequested) return "正在取消";
-    if (this.state.approval) return "等待确认";
+    if (this.state.cancelRequested) return this.t("actCancelling");
+    if (this.state.approval) return this.t("actWaiting");
     const running = [...this.state.items]
       .reverse()
       .find((item) => item.type === "tool" && item.status === "running");
-    if (running) return `执行 ${running.tool}`;
+    if (running) return this.t("actExecuting", { tool: running.tool });
     const last = this.state.items[this.state.items.length - 1];
     if (this.state.busy) {
       if (last && last.type === "assistant") {
-        if (last.content && last.content.trim()) return "生成回答";
-        if (last.reasoning && last.reasoning.trim()) return "深度思考";
+        if (last.content && last.content.trim()) return this.t("actGenerating");
+        if (last.reasoning && last.reasoning.trim()) return this.t("actDeepThinking");
       }
       if (last && last.type === "user") {
-        return ACTIVITY_VERBS[Math.floor(this.spinnerIndex / 8) % ACTIVITY_VERBS.length];
+        const keys = ["actThinking", "actAnalyzing", "actPlanning", "actOrganizing", "actReasoning", "actTidying"];
+        return this.t(keys[Math.floor(this.spinnerIndex / 8) % keys.length]);
       }
     }
-    return "处理中";
+    return this.t("actProcessing");
   }
 
   planStats() {
@@ -450,30 +1112,406 @@ class TuiApp {
     const failed = steps.some((step) => step.s === "failed");
     const doing = steps.some((step) => step.s === "doing");
     const pending = steps.some((step) => step.s === "pending");
-    let phase = "已完成";
+    let phase = this.t("phaseDone");
     let color = P.green;
     if (doing) {
-      phase = "执行中";
+      phase = this.t("phaseDoing");
       color = P.accent2;
     } else if (pending) {
-      phase = "待执行";
+      phase = this.t("phasePending");
       color = P.yellow;
     } else if (failed) {
-      phase = "有失败项";
+      phase = this.t("phaseFailed");
       color = P.red;
     }
     return { total, done, failed, doing, pending, phase, color, percent: total ? Math.round((done / total) * 100) : 0 };
   }
 
   sidebarWidthFor(width) {
-    const steps = (this.state.plan && this.state.plan.steps) || [];
-    if (!steps.length || this.state.planVisible === false || width < 108) return 0;
-    return Math.max(28, Math.min(38, Math.floor(width * 0.28)));
+    if (this.state.planVisible === false || width < 92) return 0;
+    return Math.max(28, Math.min(38, Math.floor(width * 0.29)));
+  }
+
+  computeLayout(width) {
+    const W = Math.max(20, Number(width) || 80);
+    const rightWidth = this.sidebarWidthFor(W);
+    let historyWidth = 0;
+    if (this.state.historyVisible !== false) {
+      if (W >= 142) historyWidth = 30;
+      else if (W >= 128) historyWidth = 26;
+      else if (W >= 116) historyWidth = 22;
+    }
+    let mainWidth = W - historyWidth - rightWidth - (historyWidth ? 3 : 0) - (rightWidth ? 3 : 0);
+    if (historyWidth && mainWidth < 54) {
+      historyWidth = 0;
+      mainWidth = W - rightWidth - (rightWidth ? 3 : 0);
+    }
+    return { width: W, historyWidth, rightWidth, mainWidth: Math.max(20, mainWidth) };
+  }
+
+  filteredSessions() {
+    const query = String(this.state.historyQuery || "").trim().toLowerCase();
+    const list = (Array.isArray(this.state.sessions) ? this.state.sessions : [])
+      .filter((item) => item && item.id && !item.hidden)
+      .slice()
+      .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+    if (!query) return list;
+    return list.filter((session) =>
+      `${session.title || ""} ${session.first_question || ""} ${session.id || ""} ${session.workspace || ""}`
+        .toLowerCase()
+        .includes(query)
+    );
+  }
+
+  historySelection() {
+    const list = this.filteredSessions();
+    if (!list.length) return { list, index: -1, session: null };
+    const index = Math.max(0, Math.min(Number(this.state.historyCursor) || 0, list.length - 1));
+    this.state.historyCursor = index;
+    return { list, index, session: list[index] };
+  }
+
+  async refreshSessions() {
+    if (!this.opts || typeof this.opts.apiJson !== "function") return [];
+    if (this._sessionsRefreshing) return this._sessionsRefreshing;
+    this.state.sessionsLoading = true;
+    const task = (async () => {
+      try {
+        const data = await this.opts.apiJson("GET", "/api/sessions?include_hidden=false");
+        const sessions = (Array.isArray(data) ? data : [])
+          .filter((item) => item && item.id && !item.hidden)
+          .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+        this.state.sessions = sessions;
+        this.state.sessionsError = "";
+        const total = this.filteredSessions().length;
+        this.state.historyCursor = Math.max(
+          0,
+          Math.min(Number(this.state.historyCursor) || 0, Math.max(0, total - 1))
+        );
+        return sessions;
+      } catch (err) {
+        this.state.sessionsError = err && err.message ? err.message : String(err);
+        return [];
+      } finally {
+        this.state.sessionsLoading = false;
+        this._sessionsRefreshing = null;
+        this.scheduleRender();
+      }
+    })();
+    this._sessionsRefreshing = task;
+    return task;
+  }
+
+  upsertSessionSummary(session) {
+    if (!session || !session.id) return;
+    const list = Array.isArray(this.state.sessions) ? this.state.sessions.slice() : [];
+    const index = list.findIndex((item) => item && item.id === session.id);
+    const merged = index >= 0 ? { ...list[index], ...session } : { ...session };
+    if (index >= 0) list.splice(index, 1);
+    list.unshift(merged);
+    list.sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+    this.state.sessions = list;
+    const total = this.filteredSessions().length;
+    if ((Number(this.state.historyCursor) || 0) >= total) {
+      this.state.historyCursor = Math.max(0, total - 1);
+    }
+  }
+
+  focusHistory() {
+    if (this.state.historyVisible === false) this.state.historyVisible = true;
+    const layout = this.computeLayout(this.cols || 80);
+    if (!layout.historyWidth) {
+      this.toast("终端宽度不足，建议 ≥ 116 列显示左侧历史栏，已打开会话搜索", 3200);
+      this.openSessionsModal();
+      return;
+    }
+    const list = this.filteredSessions();
+    const index = list.findIndex((item) => item.id === this.state.sessionId);
+    this.state.historyFocused = true;
+    this.state.historyCursor = index >= 0 ? index : 0;
+    this.refreshSessions();
+    this.render();
+  }
+
+  toggleHistory() {
+    this.state.historyVisible = this.state.historyVisible === false;
+    if (!this.state.historyVisible) this.state.historyFocused = false;
+    const layout = this.computeLayout(this.cols || 80);
+    if (this.state.historyVisible && !layout.historyWidth) {
+      this.toast("已开启左侧历史栏，建议终端宽度 ≥ 116 列", 3200);
+    } else {
+      this.toast(this.state.historyVisible ? "已显示左侧历史栏" : "已隐藏左侧历史栏");
+    }
+    this.render();
+  }
+
+  handleHistoryKey(key) {
+    if (!this.state.historyFocused) return false;
+    const { list, index } = this.historySelection();
+    if (key.name === "escape") {
+      if (String(this.state.historyQuery || "").trim()) {
+        this.state.historyQuery = "";
+        this.state.historyCursor = 0;
+      } else {
+        this.state.historyFocused = false;
+      }
+      this.render();
+      return true;
+    }
+    if (key.name === "tab") {
+      this.state.historyFocused = false;
+      this.render();
+      return true;
+    }
+    if (key.name === "up" || key.name === "wheelup" || key.name === "down" || key.name === "wheeldown") {
+      if (list.length) {
+        const step = key.name === "up" || key.name === "wheelup" ? -1 : 1;
+        this.state.historyCursor = (index + step + list.length) % list.length;
+        this.render();
+      }
+      return true;
+    }
+    if (key.name === "pageup" || key.name === "pagedown") {
+      if (list.length) {
+        const delta = key.name === "pageup" ? -5 : 5;
+        this.state.historyCursor = Math.max(0, Math.min(list.length - 1, index + delta));
+        this.render();
+      }
+      return true;
+    }
+    if (key.name === "enter") {
+      const selected = list[index];
+      if (selected) {
+        this.state.historyFocused = false;
+        this.runAction(() => this.switchSession(selected.id));
+      }
+      return true;
+    }
+    if (key.name === "backspace") {
+      const chars = Array.from(String(this.state.historyQuery || ""));
+      if (chars.length) {
+        chars.pop();
+        this.state.historyQuery = chars.join("");
+        this.state.historyCursor = 0;
+        this.render();
+      }
+      return true;
+    }
+    if (key.name === "text" || key.name === "char" || key.name === "paste") {
+      const text = String(key.text || "");
+      if (text) {
+        this.state.historyQuery = String(this.state.historyQuery || "") + text;
+        this.state.historyCursor = 0;
+        this.render();
+      }
+      return true;
+    }
+    if (["left", "right", "home", "end", "delete"].includes(key.name)) return true;
+    return false;
+  }
+
+  hitRect(rect, x, y) {
+    return Boolean(rect && x >= rect.x1 && x <= rect.x2 && y === rect.y);
+  }
+
+  historyHitAt(x, y) {
+    const layout = this.computeLayout(this.cols || 80);
+    if (!layout.historyWidth) return null;
+    const H = Math.max(8, this.rows || 24);
+    if (y < 2 || y > H - 2) return null;
+    if (x < 1 || x > layout.historyWidth) return null;
+    const lineIndex = y - 2;
+    const map = this.historyRowMap;
+    return {
+      lineIndex,
+      sessionIndex: map && map.has(lineIndex) ? map.get(lineIndex) : -1,
+    };
+  }
+
+  inputHitAt(x, y, clamp = false) {
+    const layout = this.promptLayout;
+    if (!layout) return null;
+    const firstRow = layout.row0 + 1;
+    const lastRow = firstRow + layout.contentRows - 1;
+    if (!clamp && (y < firstRow || y > lastRow)) return null;
+    const inBox = x >= layout.boxLeft && x < layout.boxLeft + layout.boxWidth;
+    if (!clamp && !inBox) return null;
+    const row = Math.max(0, Math.min(layout.contentRows - 1, y - firstRow));
+    const col = Math.max(0, Math.min(layout.textWidth, x - layout.contentX));
+    const text = this.input.text || "";
+    const segments = inputVisualLines(text, layout.textWidth);
+    const segIndex = layout.scrollTop + row;
+    const seg = segments[segIndex];
+    if (!seg) return { index: text.length, row, col };
+    const slice = text.slice(seg.start, seg.end);
+    const index = seg.start + Math.max(0, Math.min(slice.length, indexAtDisplayWidth(slice, col)));
+    return { index, row, col };
+  }
+
+  inputDragIndex(key) {
+    const layout = this.promptLayout;
+    if (!layout) return (this.input.text || "").length;
+    const firstRow = layout.row0 + 1;
+    const lastRow = firstRow + layout.contentRows - 1;
+    if (key.y < firstRow) return 0;
+    if (key.y > lastRow) return (this.input.text || "").length;
+    const hit = this.inputHitAt(key.x, key.y, true);
+    return hit ? hit.index : (this.input.text || "").length;
+  }
+
+  finishInputSelection() {
+    if (!this.inputDragging) return;
+    this.inputDragging = false;
+    const selection = this.state.inputSelection;
+    if (!selection) return;
+    const start = Math.min(Number(selection.anchor), Number(selection.focus));
+    const end = Math.max(Number(selection.anchor), Number(selection.focus));
+    if (end > start) {
+      const text = (this.input.text || "").slice(start, end);
+      if (text) {
+        this.copyTextToClipboard(text);
+        this.toast(this.t("copyChars", { n: Array.from(text).length }), 1800);
+      }
+    } else {
+      this.input.cursor = start;
+      this.state.inputSelection = null;
+    }
+    this.scheduleRender();
+  }
+
+  handleMouse(key) {
+    if (!key || key.x == null || key.y == null) return;
+    if (this.inputDragging) {
+      const selection = this.state.inputSelection;
+      if (selection) {
+        if (key.motion) {
+          selection.focus = this.inputDragIndex(key);
+          this.scheduleRender();
+          return;
+        }
+        if (!key.pressed) {
+          const hit = this.inputHitAt(key.x, key.y, false);
+          if (hit) selection.focus = hit.index;
+          this.finishInputSelection();
+          return;
+        }
+      }
+      this.inputDragging = false;
+    }
+    const inputHit = this.inputHitAt(key.x, key.y, false);
+    if (inputHit) {
+      if (key.motion) {
+        if (this.state.historyFocused) {
+          this.state.historyFocused = false;
+          this.scheduleRender();
+        }
+        return;
+      }
+      if (key.pressed && key.button === 0) {
+        this.state.historyFocused = false;
+        this.inputDragging = true;
+        this.state.inputSelection = { anchor: inputHit.index, focus: inputHit.index };
+        this.scheduleRender();
+      }
+      return;
+    }
+    if (this.hitRect(this.languageSelectorHit, key.x, key.y)) {
+      if (!key.motion && key.pressed && key.button === 0) {
+        this.state.inputSelection = null;
+        this.inputDragging = false;
+        this.openLanguagesModal();
+      }
+      return;
+    }
+    const onToggle =
+      this.hitRect(this.historyHeaderToggle, key.x, key.y) ||
+      this.hitRect(this.historySidebarToggle, key.x, key.y);
+    if (onToggle) {
+      if (!key.motion && key.pressed && key.button === 0) {
+        this.state.inputSelection = null;
+        this.inputDragging = false;
+        this.toggleHistory();
+      }
+      return;
+    }
+    const hit = this.historyHitAt(key.x, key.y);
+    if (!hit) {
+      if (this.state.historyFocused && (key.motion || (key.pressed && key.button === 0))) {
+        this.state.historyFocused = false;
+        this.scheduleRender();
+      }
+      return;
+    }
+    if (key.motion) {
+      let changed = false;
+      if (!this.state.historyFocused) {
+        this.state.historyFocused = true;
+        changed = true;
+      }
+      if (hit.sessionIndex >= 0 && (Number(this.state.historyCursor) || 0) !== hit.sessionIndex) {
+        this.state.historyCursor = hit.sessionIndex;
+        changed = true;
+      }
+      if (changed) this.scheduleRender();
+      return;
+    }
+    if (key.pressed && key.button === 0) {
+      this.state.historyFocused = true;
+      if (hit.sessionIndex >= 0) {
+        this.state.historyCursor = hit.sessionIndex;
+        const target = this.filteredSessions()[hit.sessionIndex];
+        if (target) this.runAction(() => this.switchSession(target.id));
+      }
+      this.scheduleRender();
+    }
+  }
+
+  sidebarArtifacts(limit = 4) {
+    const found = [];
+    const seen = new Set();
+    const add = (item) => {
+      if (!item) return;
+      const value = String(item.path || "").trim();
+      if (!value || seen.has(value)) return;
+      seen.add(value);
+      found.push({
+        path: value,
+        title: String(item.title || "").trim(),
+        kind: String(item.kind || "").trim(),
+      });
+    };
+    for (const item of this.state.items || []) {
+      if (item.type === "artifact") add(item);
+      else if (item.type === "tool" && item.artifactPath) {
+        add({ path: item.artifactPath, title: item.artifactTitle, kind: "plan" });
+      }
+    }
+    for (const item of this.state.turnArtifacts || []) add(item);
+    return found.slice(-limit).reverse();
+  }
+
+  sidebarSessionStatus() {
+    if (
+      this.state.approval ||
+      (this.state.modal && (this.state.modal.type === "approval" || this.state.modal.type === "question"))
+    ) {
+      return { label: this.t("taskbarWaiting"), color: P.yellow, spinning: false };
+    }
+    if (this.state.busy) {
+      return {
+        label: this.activityLabel(),
+        color: this.state.cancelRequested ? P.yellow : P.cyan,
+        spinning: true,
+      };
+    }
+    if (!this.state.ready) return { label: this.t("taskbarConnecting"), color: P.muted, spinning: true };
+    return { label: this.t("taskbarIdle"), color: P.green, spinning: false };
   }
 
   gitBranch(dir) {
     const target = String(dir || this.cwd || "");
     if (!target) return "";
+    if (!this.branchCache) this.branchCache = new Map();
     if (this.branchCache.has(target)) return this.branchCache.get(target);
     let branch = "";
     try {
@@ -494,8 +1532,8 @@ class TuiApp {
   enterTerminal() {
     process.stdout.write(
       "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l" +
-        "\x1b[>1u" +
-        "\x1b[?1000h\x1b[?1006h" +
+        "\x1b[>1u\x1b[>4;2m" +
+        "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h" +
         "\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[2J\x1b[H"
     );
     process.stdout.on("resize", this.onResize);
@@ -528,7 +1566,7 @@ class TuiApp {
       /* ignore */
     }
     process.stdout.write(
-      "\x1b[<u" +
+      "\x1b[<u\x1b[>4;0m" +
         "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l" +
         "\x1b[?2004l\x1b[?25h\x1b[0m\x1b[?1049l"
     );
@@ -548,6 +1586,7 @@ class TuiApp {
     try {
       await this.newSession(this.opts.modelOption || "", true);
       this.state.ready = true;
+      await this.refreshSessions();
     } catch (err) {
       this.state.ready = true;
       this.addError(`无法创建会话: ${err.message || err}`);
@@ -722,6 +1761,56 @@ class TuiApp {
     return "";
   }
 
+  copyTextToClipboard(text) {
+    const value = String(text || "");
+    if (!value) return false;
+    let copied = false;
+    try {
+      process.stdout.write(`\x1b]52;c;${Buffer.from(value, "utf8").toString("base64")}\x07`);
+    } catch {
+      /* ignore osc52 failure */
+    }
+    const b64 = Buffer.from(value, "utf8").toString("base64");
+    const candidates =
+      process.platform === "win32"
+        ? [
+            [
+              "powershell.exe",
+              [
+                "-NoProfile",
+                "-Command",
+                `Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))`,
+              ],
+            ],
+          ]
+        : process.platform === "darwin"
+          ? [["pbcopy", []]]
+          : [
+              ["wl-copy", []],
+              ["xclip", ["-selection", "clipboard"]],
+              ["xsel", ["--clipboard", "--input"]],
+              ["termux-clipboard-set", []],
+            ];
+    for (const [cmd, args] of candidates) {
+      try {
+        const result = spawnSync(cmd, args, {
+          input: process.platform === "win32" ? undefined : value,
+          encoding: "utf8",
+          timeout: 1500,
+          stdio: ["pipe", "ignore", "ignore"],
+          windowsHide: true,
+        });
+        if (result && result.status === 0 && !result.error) {
+          copied = true;
+          break;
+        }
+      } catch {
+        /* try next provider */
+      }
+    }
+    return copied;
+  }
+
   pasteIntoField(field, allowNewlines, after) {
     if (!field) return false;
     const changed = this.applyEdit(field, { name: "paste", text: this._clipboardText || "" }, allowNewlines);
@@ -818,6 +1907,8 @@ class TuiApp {
 
   afterInputChange() {
     this.popupIndex = 0;
+    this.inputDragging = false;
+    this.state.inputSelection = null;
     this.render();
   }
 
@@ -977,6 +2068,17 @@ class TuiApp {
     this.state.plan = null;
     this.state.turnArtifacts = [];
     this.state.scrollOffset = 0;
+    this.state.historyFocused = false;
+    this.state.historyQuery = "";
+    this.upsertSessionSummary({
+      id: this.state.sessionId,
+      title: this.state.sessionTitle,
+      workspace: this.state.workspace,
+      provider: this.state.provider,
+      model: this.state.modelName,
+      status: data.status || "idle",
+      updated_at: data.updated_at || localTimestamp(),
+    });
     return data;
   }
 
@@ -1072,6 +2174,21 @@ class TuiApp {
     this.state.turnStartedAt = 0;
     this.state.turnToolCount = 0;
     this.state.turnArtifacts = [];
+    this.state.historyFocused = false;
+    this.state.historyQuery = "";
+    this.upsertSessionSummary({
+      ...session,
+      id: this.state.sessionId,
+      title: this.state.sessionTitle,
+      workspace: this.state.workspace,
+      provider: this.state.provider,
+      model: this.state.modelName,
+      status: session.status || (this.state.busy ? "running" : "done"),
+      updated_at: session.updated_at || localTimestamp(),
+    });
+    const activeHistory = this.filteredSessions();
+    const historyIndex = activeHistory.findIndex((item) => item.id === this.state.sessionId);
+    if (historyIndex >= 0) this.state.historyCursor = historyIndex;
     if (session.pending && session.pending.approval_id) {
       if (session.pending.tool === "ask_user") this.showQuestionModal(session.pending);
       else this.showApprovalModal(session.pending);
@@ -1133,6 +2250,15 @@ class TuiApp {
       });
       if (data && data.msg_id) item.msgId = data.msg_id;
       item.pending = false;
+      this.upsertSessionSummary({
+        id: sessionId,
+        title: this.state.sessionTitle,
+        workspace: this.state.workspace,
+        provider: this.state.provider,
+        model: this.state.modelName,
+        status: "running",
+        updated_at: localTimestamp(),
+      });
       if (this.state.sessionId === sessionId) this.openStream();
     } catch (err) {
       item.pending = false;
@@ -1223,7 +2349,9 @@ class TuiApp {
     const text = this.input.text;
     if (!text.startsWith("/") || /[\s\n]/.test(text)) return null;
     const query = text.toLowerCase();
-    const items = COMMANDS.filter((item) => item.cmd.startsWith(query) || item.id.startsWith(query.slice(1)));
+    const items = this.commandsForLocale().filter(
+      (item) => item.cmd.startsWith(query) || item.id.startsWith(query.slice(1))
+    );
     if (!items.length) return null;
     const index = Math.min(this.popupIndex, items.length - 1);
     this.popupIndex = index;
@@ -1312,6 +2440,14 @@ class TuiApp {
       this.openSessionsModal();
       return;
     }
+    if (cmd === "/history") {
+      this.focusHistory();
+      return;
+    }
+    if (cmd === "/language" || cmd === "/lang") {
+      this.openLanguagesModal();
+      return;
+    }
     if (cmd === "/web") {
       const url = `http://127.0.0.1:${this.port}/#/s/${this.state.sessionId}`;
       if (this.opts.openBrowser) this.opts.openBrowser(url);
@@ -1356,9 +2492,9 @@ class TuiApp {
   openCommandPalette() {
     const modal = {
       type: "commands",
-      title: "命令",
+      title: this.t("keyCommands"),
       field: { text: "", cursor: 0 },
-      items: COMMANDS.map((item) => ({
+      items: this.commandsForLocale().map((item) => ({
         ...item,
         label: `${item.cmd} ${item.title}`,
         searchText: `${item.cmd} ${item.title} ${item.desc} ${item.id}`,
@@ -1458,7 +2594,7 @@ class TuiApp {
         .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
       const items = sessions.map((session) => ({
         ...session,
-        label: `${displayTitle(session.title) || session.first_question || session.id}`,
+        label: `${displayTitle(session.title, this.t("sessionNew")) || session.first_question || session.id}`,
         searchText: `${session.title || ""} ${session.first_question || ""} ${session.id}`,
       }));
       modal.items = items;
@@ -1956,6 +3092,11 @@ class TuiApp {
     }
 
     if (type === "done") {
+      this.upsertSessionSummary({
+        id: this.state.sessionId,
+        status: "done",
+        updated_at: localTimestamp(),
+      });
       const turnMs = this.state.turnStartedAt ? Date.now() - this.state.turnStartedAt : 0;
       const turnTools = this.state.turnToolCount || 0;
       const turnArtifacts = Array.isArray(this.state.turnArtifacts) ? this.state.turnArtifacts.slice() : [];
@@ -2032,6 +3173,15 @@ class TuiApp {
       if (payload.provider) this.state.provider = payload.provider;
       if (payload.model) this.state.modelName = payload.model;
       if (this.state.provider && this.state.modelName) this.state.model = `${this.state.provider}/${this.state.modelName}`;
+      const patch = {
+        id: this.state.sessionId,
+        title: this.state.sessionTitle,
+        provider: this.state.provider,
+        model: this.state.modelName,
+        updated_at: localTimestamp(),
+      };
+      if (payload.status) patch.status = String(payload.status).toLowerCase();
+      this.upsertSessionSummary(patch);
       this.scheduleRender();
       return;
     }
@@ -2045,6 +3195,14 @@ class TuiApp {
         this.state.busy = false;
         this.state.busyStartedAt = 0;
         this.state.cancelRequested = false;
+      }
+      if (status) {
+        this.upsertSessionSummary({
+          id: this.state.sessionId,
+          title: this.state.sessionTitle,
+          status,
+          updated_at: localTimestamp(),
+        });
       }
       if (status === "error" && payload.error) this.addError(payload.error);
       this.scheduleRender();
@@ -2109,6 +3267,12 @@ class TuiApp {
   onKey(key) {
     if (!key || this.closing) return;
 
+    if (key.name !== "mouse" && this.state.inputSelection) {
+      this.state.inputSelection = null;
+      this.inputDragging = false;
+      this.scheduleRender();
+    }
+
     if (key.name === "clipboard") {
       this.handleClipboardResponse(key.text);
       return;
@@ -2151,6 +3315,10 @@ class TuiApp {
         this.runCommand("/sessions");
         return;
       }
+      if (shortcut === "h") {
+        this.toggleHistory();
+        return;
+      }
       if (shortcut === "c" || shortcut === "p") {
         this.openCommandPalette();
         return;
@@ -2163,9 +3331,45 @@ class TuiApp {
     }
 
     if (this.state.modal) {
-      this.handleModalKey(key);
+      if (key.name === "mouse") this.handleModalMouse(key);
+      else this.handleModalKey(key);
       return;
     }
+
+    if (key.name === "mouse") {
+      this.handleMouse(key);
+      return;
+    }
+
+    if ((key.name === "wheelup" || key.name === "wheeldown") && key.x != null && key.y != null) {
+      const hit = this.historyHitAt(key.x, key.y);
+      if (hit) {
+        this.state.historyFocused = true;
+        const list = this.filteredSessions();
+        if (list.length) {
+          const base = Math.max(0, Number(this.state.historyCursor) || 0);
+          const delta = key.name === "wheelup" ? -1 : 1;
+          this.state.historyCursor = (base + delta + list.length) % list.length;
+        }
+        this.render();
+        return;
+      }
+      if (this.state.historyFocused) this.state.historyFocused = false;
+      this.scrollBy(key.name === "wheelup" ? 1 : -1, 3);
+      return;
+    }
+
+    if (key.name === "ctrl+f") {
+      if (this.state.historyFocused) {
+        this.state.historyFocused = false;
+        this.render();
+      } else {
+        this.focusHistory();
+      }
+      return;
+    }
+
+    if (this.state.historyFocused && this.handleHistoryKey(key)) return;
 
     if (key.name === "ctrl+p") {
       this.openCommandPalette();
@@ -2185,12 +3389,12 @@ class TuiApp {
     }
 
     if (key.name === "ctrl+b") {
-      if (!this.state.plan || !this.state.plan.steps || !this.state.plan.steps.length) {
-        this.toast("当前会话暂无计划步骤");
-        return;
-      }
       this.state.planVisible = this.state.planVisible === false;
-      this.toast(this.state.planVisible ? "已显示右侧计划栏" : "已隐藏右侧计划栏");
+      if (this.state.planVisible && this.cols < 92) {
+        this.toast("已开启右侧任务栏，建议终端宽度 ≥ 92 列", 3200);
+      } else {
+        this.toast(this.state.planVisible ? "已显示右侧任务栏" : "已隐藏右侧任务栏");
+      }
       this.render();
       return;
     }
@@ -2259,7 +3463,12 @@ class TuiApp {
       return;
     }
 
-    if (key.name === "tab") return;
+    if (key.name === "tab") {
+      if (this.state.historyVisible !== false && this.computeLayout(this.cols || 80).historyWidth) {
+        this.focusHistory();
+      }
+      return;
+    }
 
     if (key.name === "ctrl+d") {
       if (!this.input.text) {
@@ -2273,6 +3482,28 @@ class TuiApp {
     if (this.applyEdit(this.input, key, true)) {
       this.afterInputChange();
     } else if (["left", "right", "home", "end"].includes(key.name) || (key.ctrl && ["left", "right"].includes(key.name))) {
+      this.render();
+    }
+  }
+
+  handleModalMouse(key) {
+    if (!key || key.motion || !key.pressed || key.button !== 0) return;
+    const modal = this.state.modal;
+    const hit = this.modalHit;
+    if (!modal || !hit || !hit.rows) return;
+    if (key.x < hit.x1 || key.x > hit.x2 || key.y < hit.y1 || key.y > hit.y2) return;
+    const itemIndex = hit.rows.get(key.y);
+    if (itemIndex == null) return;
+    const list = modal.filtered || [];
+    const item = list[itemIndex];
+    if (!item) return;
+    modal.selected = itemIndex;
+    if (typeof modal.onSelect === "function") {
+      this.state.modal = null;
+      this.modalHit = null;
+      this.render();
+      this.runAction(() => modal.onSelect(item));
+    } else {
       this.render();
     }
   }
@@ -2570,17 +3801,17 @@ class TuiApp {
   }
 
   buildHeader(width) {
-    const title = displayTitle(this.state.sessionTitle);
+    const title = displayTitle(this.state.sessionTitle, this.t("sessionNew"));
     let status = "";
     if (
       this.state.approval ||
       (this.state.modal && (this.state.modal.type === "approval" || this.state.modal.type === "question"))
     ) {
-      status = ` ${ansi({ fg: P.yellow, bold: true }, "● 待确认")}`;
+      status = ` ${ansi({ fg: P.yellow, bold: true }, `● ${this.t("statusWaiting")}`)}`;
     } else if (this.state.busy) {
-      status = ` ${ansi({ fg: P.cyan, bold: true }, "● 运行中")}`;
+      status = ` ${ansi({ fg: P.cyan, bold: true }, `● ${this.t("statusRunning")}`)}`;
     } else if (this.state.ready) {
-      status = ` ${ansi({ fg: P.green }, "● 就绪")}`;
+      status = ` ${ansi({ fg: P.green }, `● ${this.t("statusReady")}`)}`;
     }
     if (this.state.plan && !this.sidebarWidthFor(width)) {
       const stats = this.planStats();
@@ -2591,8 +3822,19 @@ class TuiApp {
       this.currentModelLabel()
     )}`;
     const rightWidth = wcwidth(stripAnsi(right));
-    const maxTitle = Math.max(4, width - 32 - rightWidth);
+    const historyOn = this.state.historyVisible !== false;
+    const historyLabel = historyOn
+      ? ` ◀ ${this.t("historyHide")} `
+      : ` ▶ ${this.t("historyShow")} `;
+    const historyToggle = ansi(
+      { fg: P.cursorFg, bg: historyOn ? P.accent : P.yellow, bold: true },
+      historyLabel
+    );
+    const toggleWidth = wcwidth(stripAnsi(historyToggle));
+    this.historyHeaderToggle = { x1: 2, x2: toggleWidth + 1, y: 1 };
+    const maxTitle = Math.max(4, width - 32 - rightWidth - toggleWidth - 1);
     const left =
+      `${historyToggle} ` +
       `${gradientText("▌", P.accent, P.accent3, { bold: true })} ` +
       `${gradientText("豪源", P.accent, P.accent2, { bold: true })} ` +
       `${ansi({ fg: P.faint }, "/")} ` +
@@ -2619,16 +3861,24 @@ class TuiApp {
       left =
         ansi({ fg: P.yellow, bg: P.toastBg, bold: true }, " ● ") +
         ansi({ fg: P.bright, bg: P.toastBg }, ` ${this.state.toast} `);
+    } else if (this.state.historyFocused) {
+      const query = String(this.state.historyQuery || "").trim();
+      left = `${ansi({ fg: P.accent2, bold: true }, this.t("hintHistory"))} ${ansi(
+        { fg: P.muted },
+        query
+          ? this.t("hintHistoryFilter", { query: truncateAnsi(query, 28) })
+          : this.t("hintHistoryDefault")
+      )}`;
     } else if (this.state.scrollOffset > 0) {
       const pct = this.lastMaxScroll
         ? Math.round((1 - this.state.scrollOffset / this.lastMaxScroll) * 100)
         : 0;
-      left = `${ansi({ fg: P.yellow, bold: true }, `↑ 回看 ${pct}%`)}  ${ansi(
+      left = `${ansi({ fg: P.yellow, bold: true }, this.t("keyViewing", { pct }))}  ${ansi(
         { fg: P.muted },
-        "PgDn 回到底部"
+        this.t("keyToBottom")
       )}`;
     } else if (!this.state.ready) {
-      left = `${ansi({ fg: P.accent }, this.spinner())} ${ansi({ fg: P.muted }, "正在连接豪源服务…")}`;
+      left = `${ansi({ fg: P.accent }, this.spinner())} ${ansi({ fg: P.muted }, this.t("welcomeConnecting"))}`;
     } else if (this.state.busy) {
       const elapsedValue = this.state.busyStartedAt
         ? (Date.now() - this.state.busyStartedAt) / 1000
@@ -2636,7 +3886,7 @@ class TuiApp {
       const elapsed = elapsedValue.toFixed(1);
       const slowNotice =
         elapsedValue >= 15 && !this.state.approval && width >= 84
-          ? ` ${ansi({ fg: P.yellow }, "· 上游仍在处理，可按 Esc 取消")}`
+          ? ` ${ansi({ fg: P.yellow }, this.t("slowNotice"))}`
           : "";
       left =
         `${ansi({ fg: this.state.approval ? P.yellow : P.cyan }, this.spinner())} ` +
@@ -2645,38 +3895,43 @@ class TuiApp {
     }
     let right = "";
     if (!this.state.modal) {
-      if (this.state.busy) {
+      if (this.state.historyFocused) {
+        right = this.keyHints([
+          ["↑↓", this.t("hintSelect")],
+          ["Enter", this.t("hintOpen")],
+          ["Esc", this.t("hintBack")],
+        ]);
+      } else if (this.state.busy) {
         right =
           width >= 72
             ? this.keyHints([
-                ["Esc", "中断"],
-                ["Ctrl+C", "取消"],
+                ["Esc", this.t("keyAbort")],
+                ["Ctrl+C", this.t("keyCancel")],
               ])
-            : `${this.keycap("Esc")} ${ansi({ fg: P.muted }, "中断")}`;
+            : `${this.keycap("Esc")} ${ansi({ fg: P.muted }, this.t("keyAbort"))}`;
       } else if (width >= 100) {
         right = this.keyHints([
-          ["Enter", "发送"],
-          ["Ctrl+J", "换行"],
-          ["Ctrl+P", "命令"],
-          ["Ctrl+X M", "模型"],
+          ["Enter", this.t("keySend")],
+          ["Ctrl+J", this.t("keyNewline")],
+          ["Ctrl+P", this.t("keyCommands")],
+          ["Ctrl+X M", this.t("keyModel")],
         ]);
       } else if (width >= 68) {
         right = this.keyHints([
-          ["Enter", "发送"],
-          ["Ctrl+P", "命令"],
+          ["Enter", this.t("keySend")],
+          ["Ctrl+P", this.t("keyCommands")],
         ]);
       } else if (width >= 44) {
-        right = `${this.keycap("Enter")} ${ansi({ fg: P.muted }, "发送")}`;
+        right = `${this.keycap("Enter")} ${ansi({ fg: P.muted }, this.t("keySend"))}`;
       } else {
-        right = ansi({ fg: P.muted }, "Enter 发送");
+        right = ansi({ fg: P.muted }, `Enter ${this.t("keySend")}`);
       }
     }
     return this.leftRightLine(left, right, width, 1);
   }
 
   buildPrompt(width) {
-    let boxW = Math.min(Math.max(20, width - 4), 78);
-    if (width < 24) boxW = Math.max(8, width - 2);
+    const boxW = Math.max(8, width - 2);
     const boxLeft = Math.max(0, Math.floor((width - boxW) / 2));
     const innerW = boxW - 1;
     const textWidth = Math.max(4, innerW - 4);
@@ -2696,9 +3951,17 @@ class TuiApp {
           ? P.cyan
           : P.borderFocus;
     const cursorStyle = { fg: P.cursorFg, bg: P.cursorBg, bold: true };
-    const placeholder = this.state.busy
-      ? "任务进行中，可继续输入以追加消息…"
-      : "发送消息开始对话，或输入 / 查看命令…";
+      const placeholder = this.state.busy
+        ? this.t("inputPlaceholderBusy")
+        : this.t("inputPlaceholderIdle");
+    const selection = this.state.inputSelection;
+    const hasSelection =
+      selection &&
+      Number.isFinite(Number(selection.anchor)) &&
+      Number.isFinite(Number(selection.focus));
+    const selStart = hasSelection ? Math.min(Number(selection.anchor), Number(selection.focus)) : -1;
+    const selEnd = hasSelection ? Math.max(Number(selection.anchor), Number(selection.focus)) : -1;
+    const selectedStyle = { fg: P.cursorFg, bg: P.accent, bold: true };
     const lines = [];
     let cursorRow = 0;
     let cursorCol = 3;
@@ -2715,23 +3978,22 @@ class TuiApp {
       } else if (seg && text) {
         if (segIndex === cursorSeg) {
           cursorRow = row;
-          if (cursor < seg.end) {
-            const before = text.slice(seg.start, cursor);
-            const cp = text.codePointAt(cursor);
-            const ch = cp != null ? String.fromCodePoint(cp) : " ";
-            const after = text.slice(cursor + ch.length, seg.end);
-            cursorCol = 3 + wcwidth(before);
-            content =
-              ansi({ fg: P.bright }, before) +
-              ansi(cursorStyle, ch) +
-              ansi({ fg: P.bright }, after);
-          } else {
-            const before = text.slice(seg.start, Math.min(cursor, seg.end));
-            cursorCol = 3 + wcwidth(before);
-            content = ansi({ fg: P.bright }, before) + ansi(cursorStyle, " ");
-          }
-        } else {
-          content = ansi({ fg: P.bright }, text.slice(seg.start, seg.end));
+          const before = text.slice(seg.start, Math.min(cursor, seg.end));
+          cursorCol = 3 + wcwidth(before);
+        }
+        let pos = seg.start;
+        while (pos < seg.end) {
+          const cp = text.codePointAt(pos);
+          const ch = String.fromCodePoint(cp);
+          const next = pos + ch.length;
+          const isCursor = segIndex === cursorSeg && cursor >= pos && cursor < next;
+          const isSelected = selEnd > selStart && pos >= selStart && pos < selEnd;
+          const style = isCursor ? cursorStyle : isSelected ? selectedStyle : { fg: P.bright };
+          content += ansi(style, ch);
+          pos = next;
+        }
+        if (segIndex === cursorSeg && cursor >= seg.end) {
+          content += ansi(cursorStyle, " ");
         }
       }
       lines.push(
@@ -2780,7 +4042,7 @@ class TuiApp {
     const lines = [];
     if (!this.state.ready) {
       const spinner = ansi({ fg: P.accent }, this.spinner());
-      const text = ansi({ fg: P.muted }, "正在连接豪源服务…");
+      const text = ansi({ fg: P.muted }, this.t("welcomeConnecting"));
       const raw = `${spinner} ${text}`;
       const left = Math.max(0, Math.floor((contentWidth - wcwidth(stripAnsi(raw))) / 2));
       const top = Math.max(0, Math.floor((height - 3) / 2));
@@ -2792,9 +4054,9 @@ class TuiApp {
     lines.push(gradientText(LOGO[1], P.accent, P.accent3, { bold: true }));
     lines.push("");
     lines.push(
-      `${gradientText("豪源 HaoYuan", P.accent, P.accent3, { bold: true })}  ${this.keycap(`v${this.version}`)}`
+      `${gradientText(this.t("welcomeBrand"), P.accent, P.accent3, { bold: true })}  ${this.keycap(`v${this.version}`)}`
     );
-    lines.push(ansi({ fg: P.muted }, "AI 编程助手 · 终端对话"));
+    lines.push(ansi({ fg: P.muted }, this.t("welcomeTagline")));
     lines.push(
       `  ${gradientText(
         "─".repeat(Math.min(44, Math.max(18, contentWidth - 12))),
@@ -2806,26 +4068,29 @@ class TuiApp {
     if (contentWidth >= 68) {
       lines.push(
         this.keyHints([
-          ["Enter", "发送"],
-          ["Ctrl+J", "换行"],
-          ["Ctrl+P", "命令"],
-          ["Ctrl+X M", "模型"],
+          ["Enter", this.t("keySend")],
+          ["Ctrl+J", this.t("keyNewline")],
+          ["Ctrl+P", this.t("keyCommands")],
+          ["Ctrl+X M", this.t("keyModel")],
         ])
       );
     } else if (contentWidth >= 44) {
       lines.push(
         this.keyHints([
-          ["/", "命令"],
-          ["Ctrl+P", "面板"],
+          ["/", this.t("keyCommands")],
+          ["Ctrl+P", this.t("keyCommands")],
         ])
       );
     }
     if (contentWidth >= 58) {
-      lines.push(ansi({ fg: P.faint }, "Markdown 渲染 · 工具卡片 · 思考折叠 · 审批弹窗"));
+      lines.push(ansi({ fg: P.faint }, this.t("welcomeFeatures")));
     }
     lines.push("");
     lines.push(
-      `${ansi({ fg: P.yellow }, "●")} ${ansi({ fg: P.muted }, `提示  ${this.welcomeTip}`)}`
+      `${ansi({ fg: P.yellow }, "●")} ${ansi(
+        { fg: P.muted },
+        `${this.t("welcomeTip")}  ${this.t(this.welcomeTipKey || "tip1")}`
+      )}`
     );
     const centered = lines.map((line) => {
       const clipped = truncateAnsi(line, contentWidth);
@@ -2843,6 +4108,7 @@ class TuiApp {
   renderItem(item, contentWidth) {
     const key = [
       contentWidth,
+      this.locale,
       item.type,
       hashText(item.content),
       hashText(item.reasoning),
@@ -2872,7 +4138,7 @@ class TuiApp {
       }
       if (item.error) {
         lines.push(
-          `  ${ansi({ fg: P.red, bold: true }, "✗ 发送失败")} ${ansi({ fg: P.red }, item.error)}`
+          `  ${ansi({ fg: P.red, bold: true }, `✗ ${this.t("sendFailed")}`)} ${ansi({ fg: P.red }, item.error)}`
         );
       }
     } else if (item.type === "assistant") {
@@ -2881,7 +4147,7 @@ class TuiApp {
           bold: true,
         })}` +
         (item.streaming
-          ? ` ${ansi({ fg: P.yellow }, this.spinner())} ${ansi({ fg: P.yellow }, "生成中")}`
+          ? ` ${ansi({ fg: P.yellow }, this.spinner())} ${ansi({ fg: P.yellow }, this.t("assistantGenerating"))}`
           : "");
       lines.push(header);
       if (item.reasoning && item.reasoning.trim()) {
@@ -2899,24 +4165,26 @@ class TuiApp {
         lines.push(
           `${ansi({ fg: P.accent2, bold: true }, "  ∴")} ${ansi(
             { fg: P.muted },
-            item.streaming ? `思考中 · ${allReasoning.length} 行` : `思考过程 · ${allReasoning.length} 行`
+            item.streaming
+              ? this.t("reasoningStreaming", { n: allReasoning.length })
+              : this.t("reasoningDone", { n: allReasoning.length })
           )}`
         );
         for (const line of shown) {
           lines.push(`${ansi({ fg: P.border }, "  │ ")}${line}`);
         }
         if (item.streaming && !this.state.showReasoning && allReasoning.length > shown.length) {
-          lines.push(ansi({ fg: P.faint }, `  └ … 仅显示最近 ${shown.length} 行 · Ctrl+O 展开`));
+          lines.push(ansi({ fg: P.faint }, `  └ ${this.t("reasoningLast", { n: shown.length })}`));
         } else if (!item.streaming) {
           if (allReasoning.length <= 2) {
             // short thoughts need no fold control
           } else if (this.state.showReasoning) {
-            lines.push(ansi({ fg: P.faint }, "  └ 已展开全部 · Ctrl+O 折叠"));
+            lines.push(ansi({ fg: P.faint }, `  └ ${this.t("reasoningAll")}`));
           } else if (allReasoning.length > shown.length) {
             lines.push(
               ansi(
                 { fg: P.faint },
-                `  └ … 已折叠 ${allReasoning.length - shown.length} 行 · Ctrl+O 展开`
+                `  └ … ${this.t("reasoningFolded", { n: allReasoning.length - shown.length })}`
               )
             );
           }
@@ -2925,13 +4193,18 @@ class TuiApp {
       if (item.content && item.content.trim()) {
         lines.push(...renderMarkdown(item.content, Math.max(10, contentWidth), P));
       } else if (item.streaming && !item.reasoning) {
-        lines.push(`  ${ansi({ fg: P.muted }, `${this.spinner()} 思考中…`)}`);
+        lines.push(`  ${ansi({ fg: P.muted }, `${this.spinner()} ${this.t("thinkingNow")}`)}`);
       }
       if (item.stats && !item.streaming && (item.stats.ms || item.stats.tools)) {
         const bits = [];
         if (item.stats.ms) bits.push(formatDuration(item.stats.ms));
-        if (item.stats.tools) bits.push(`${item.stats.tools} 次工具调用`);
-        lines.push(`  ${ansi({ fg: P.green }, "✦")} ${ansi({ fg: P.faint }, `完成 · ${bits.join(" · ")}`)}`);
+        if (item.stats.tools) bits.push(this.t("toolCount", { n: item.stats.tools }));
+        lines.push(
+          `  ${ansi({ fg: P.green }, "✦")} ${ansi(
+            { fg: P.faint },
+            this.t("doneDetails", { details: bits.join(" · ") })
+          )}`
+        );
       }
     } else if (item.type === "tool") {
       const meta = toolMeta(item.tool);
@@ -2965,7 +4238,7 @@ class TuiApp {
         }
       }
       if (item.artifactPath) {
-        const pathPrefix = `${ansi({ fg: P.border }, "     ↳ ")}${ansi({ fg: P.accent2 }, "产物 ")}`;
+        const pathPrefix = `${ansi({ fg: P.border }, "     ↳ ")}${ansi({ fg: P.accent2 }, `${this.t("artifactLabel")} `)}`;
         const pathWidth = Math.max(8, contentWidth - 9);
         const pathLines = wrapTokens(
           [{ text: item.artifactPath, style: { fg: P.cyan, underline: true } }],
@@ -2981,9 +4254,9 @@ class TuiApp {
       }
     } else if (item.type === "artifact") {
       lines.push(
-        `${ansi({ fg: P.accent2, bold: true }, "◆")} ${ansi({ fg: P.bright, bold: true }, "产物")}  ${ansi(
+        `${ansi({ fg: P.accent2, bold: true }, "◆")} ${ansi({ fg: P.bright, bold: true }, this.t("artifactLabel"))}  ${ansi(
           { fg: P.muted },
-          item.kind === "plan" ? "计划文档" : item.kind || "文件"
+          item.kind === "plan" ? this.t("planDoc") : item.kind || this.t("fileLabel")
         )}${item.title ? `  ${ansi({ fg: P.bright }, item.title)}` : ""}`
       );
       const pathLines = wrapTokens(
@@ -3000,7 +4273,7 @@ class TuiApp {
       const wrapped = renderStyledLines(item.content, { fg: P.red }, Math.max(4, contentWidth - 8));
       wrapped.forEach((line, index) => {
         lines.push(
-          `${index === 0 ? `  ${ansi({ fg: P.red, bold: true }, "✗ 错误")} ` : "          "}${line}`
+          `${index === 0 ? `  ${ansi({ fg: P.red, bold: true }, `✗ ${this.t("errorLabel")}`)} ` : "          "}${line}`
         );
       });
     }
@@ -3077,9 +4350,11 @@ class TuiApp {
       keyRow("Ctrl+P", "打开命令面板"),
       keyRow("Ctrl+R", "搜索历史消息并填入输入框"),
       keyRow("Ctrl+O", "展开 / 折叠思考过程"),
-      keyRow("Ctrl+B", "显示 / 隐藏右侧计划步骤栏"),
-      keyRow("Ctrl+X N / M / L", "新建会话 / 切换模型 / 切换会话"),
-      keyRow("PgUp / PgDn / 滚轮", "仅滚动对话区（输入框/侧栏固定）"),
+      keyRow("Ctrl+F", "聚焦左侧会话历史栏 / 搜索历史"),
+      keyRow("Ctrl+B", "显示 / 隐藏右侧任务栏（计划、产物、会话状态）"),
+      keyRow("Ctrl+X H / N / M / L", "历史栏开关 / 新建 / 切换模型 / 会话弹窗"),
+      keyRow("Tab", "在输入框与左侧历史栏之间切换焦点"),
+      keyRow("PgUp / PgDn / 滚轮", "滚动对话区 / 历史栏（取决于当前焦点）"),
       keyRow("↑ / ↓", "浏览输入历史 / 选择项目"),
       keyRow("Ctrl+U / Ctrl+K", "删除光标前 / 后内容"),
       keyRow("Ctrl+W", "删除前一个词"),
@@ -3088,7 +4363,9 @@ class TuiApp {
       ansi({ fg: P.accent, bold: true }, "终端命令"),
       `  ${ansi({ fg: P.bright, bold: true }, "/models")}          搜索并选择模型（/model x/y 直选）`,
       `  ${ansi({ fg: P.bright, bold: true }, "/new")}             新建会话`,
-      `  ${ansi({ fg: P.bright, bold: true }, "/sessions")}        切换最近的会话`,
+      `  ${ansi({ fg: P.bright, bold: true }, "/sessions")}        打开会话搜索弹窗`,
+      `  ${ansi({ fg: P.bright, bold: true }, "/history")}         聚焦左侧会话历史栏`,
+      `  ${ansi({ fg: P.bright, bold: true }, "/language")}        切换终端语言`,
       `  ${ansi({ fg: P.bright, bold: true }, "/web")}             在浏览器打开当前会话`,
       `  ${ansi({ fg: P.bright, bold: true }, "/cancel")}          取消当前任务`,
       `  ${ansi({ fg: P.bright, bold: true }, "/update")}          检查并更新豪源`,
@@ -3115,117 +4392,398 @@ class TuiApp {
     return rows;
   }
 
+  buildHistorySidebar(width, height) {
+    if (height < 1) return [];
+    const contentWidth = Math.max(8, width - 2);
+    const query = String(this.state.historyQuery || "");
+    const { list, index: selectedIndex } = this.historySelection();
+    const raw = [];
+
+    this.historySidebarToggle = { x1: 1, x2: width, y: 2 };
+    raw.push(
+      this.fitInline(
+        `${ansi({ fg: P.accent, bold: true }, "◎")} ${gradientText(
+          this.t("historyTitle"),
+          P.accent,
+          P.accent2,
+          { bold: true }
+        )}`,
+        ansi({ fg: P.cursorFg, bg: P.accent2, bold: true }, ` ◀ ${this.t("historyCollapse")} `),
+        contentWidth
+      )
+    );
+    if (this.state.historyFocused || query) {
+      const label = query || (this.state.historyFocused ? this.t("historyFilterPlaceholder") : "");
+      const cursor = this.state.historyFocused ? ansi({ fg: P.cursorFg, bg: P.cursorBg }, " ") : "";
+      raw.push(
+        applyBg(
+          `${ansi({ fg: P.accent2, bold: true }, "⌕ ")}${ansi(
+            { fg: query ? P.bright : P.faint },
+            truncateAnsi(label, Math.max(4, contentWidth - 3))
+          )}${cursor}`,
+          P.inputBg,
+          contentWidth
+        )
+      );
+    }
+    raw.push(ansi({ fg: P.border }, "─".repeat(contentWidth)));
+    let selectedLine = raw.length;
+    const rawSessionLines = new Map();
+
+    if (this.state.sessionsLoading && !list.length) {
+      raw.push(
+        `${ansi({ fg: P.accent }, this.spinner())} ${ansi({ fg: P.muted }, this.t("historyLoading"))}`
+      );
+    } else if (this.state.sessionsError) {
+      raw.push(
+        ansi(
+          { fg: P.red },
+          truncateAnsi(
+            `${this.t("historyLoadFailed")}${oneLine(this.state.sessionsError)}`,
+            Math.max(4, contentWidth)
+          )
+        )
+      );
+    } else if (!list.length) {
+      raw.push(ansi({ fg: P.muted }, query ? this.t("historyNoMatch") : this.t("historyEmpty")));
+      raw.push(ansi({ fg: P.faint }, this.t("historyEmptyHint")));
+    } else {
+      let currentGroup = "";
+      for (let itemIndex = 0; itemIndex < list.length; itemIndex += 1) {
+        const session = list[itemIndex];
+        const group = sessionGroupLabel(session.updated_at, this.locale);
+        if (group !== currentGroup) {
+          currentGroup = group;
+          raw.push(ansi({ fg: P.faint, bold: true }, group));
+        }
+        if (itemIndex === selectedIndex) selectedLine = raw.length;
+        const isCurrent = session.id === this.state.sessionId;
+        const isCursor = this.state.historyFocused && itemIndex === selectedIndex;
+        const marker = isCursor ? "▸" : isCurrent ? "▌" : " ";
+        const status = String(session.status || "").toLowerCase();
+        let statusGlyph = "○";
+        let statusColor = P.faint;
+        if (status === "running" || status === "queued") {
+          statusGlyph = this.spinner();
+          statusColor = P.cyan;
+        } else if (status === "waiting_input") {
+          statusGlyph = "●";
+          statusColor = P.yellow;
+        } else if (status === "error") {
+          statusGlyph = "●";
+          statusColor = P.red;
+        } else if (status === "done") {
+          statusGlyph = "●";
+          statusColor = P.green;
+        }
+        const titleText =
+          displayTitle(session.title, this.t("sessionNew")) ||
+          session.first_question ||
+          session.id ||
+          this.t("historyUntitled");
+        const timeLabel = sessionTimeLabel(session.updated_at, this.locale);
+        const titleWidth = Math.max(4, contentWidth - 4 - wcwidth(timeLabel));
+        const titleStyle = isCurrent || isCursor ? { fg: P.bright, bold: true } : { fg: P.text };
+        const prefix =
+          ansi(
+            { fg: isCursor ? P.accent : isCurrent ? P.accent2 : P.faint, bold: isCursor },
+            marker
+          ) +
+          ansi({ fg: statusColor }, statusGlyph) +
+          " ";
+        const line = this.fitInline(
+          `${prefix}${ansi(titleStyle, truncateAnsi(titleText, titleWidth))}`,
+          ansi({ fg: P.faint }, timeLabel),
+          contentWidth
+        );
+        rawSessionLines.set(raw.length, itemIndex);
+        if (isCurrent || isCursor) raw.push(applyBg(line, P.selectedBg, contentWidth));
+        else raw.push(line);
+      }
+    }
+
+    const available = Math.max(1, height - 1);
+    let visible = raw;
+    let top = 0;
+    if (raw.length > available) {
+      const target = Math.min(Math.max(0, selectedLine), Math.max(0, raw.length - 1));
+      top = Math.max(0, Math.min(raw.length - available, target - Math.floor(available / 2)));
+      visible = raw.slice(top, top + available);
+      if (top > 0) visible[0] = ansi({ fg: P.faint }, this.t("historyAbove"));
+      if (top + available < raw.length) {
+        visible[visible.length - 1] = ansi(
+          { fg: P.faint },
+          this.t("historyBelow", { n: raw.length - (top + available) })
+        );
+      }
+    }
+    const visibleMap = new Map();
+    for (const [rawIndex, itemIndex] of rawSessionLines.entries()) {
+      const lineIndex = rawIndex - top;
+      if (lineIndex >= 0 && lineIndex < visible.length) visibleMap.set(lineIndex, itemIndex);
+    }
+    this.historyRowMap = visibleMap;
+    const lines = [];
+    for (let lineIndex = 0; lineIndex < height - 1; lineIndex += 1) {
+      const content = visible[lineIndex] !== undefined ? visible[lineIndex] : "";
+      lines.push(applyBg(` ${truncateAnsi(content, contentWidth)}`, P.panelBg, width));
+    }
+    const footer = this.state.historyFocused
+      ? this.keyHints([
+          ["↑↓", this.t("historySelect")],
+          ["Enter", this.t("historyOpen")],
+          ["Esc", this.t("historyBack")],
+        ])
+      : this.keyHints([
+          ["Ctrl+F", this.t("historySearch")],
+          ["Tab", this.t("historyFocus")],
+        ]);
+    lines.push(applyBg(` ${truncateAnsi(footer, contentWidth)}`, P.panelBg, width));
+    return lines;
+  }
+
   buildPlanSidebar(width, height) {
+    if (height < 1) return [];
+    const contentWidth = Math.max(8, width - 2);
     const plan = this.state.plan;
     const steps = (plan && plan.steps) || [];
-    if (!steps.length || height < 1) return [];
-    const contentWidth = Math.max(8, width - 2);
     const stats = this.planStats();
+    const status = this.sidebarSessionStatus();
     const raw = [];
-    raw.push(
-      `${ansi({ fg: P.accent2, bold: true }, "◎")} ${gradientText("执行计划", P.accent2, P.accent3, {
-        bold: true,
-      })}  ${ansi({ fg: P.faint }, `${stats.done}/${stats.total}`)}`
-    );
-    const titleLines = renderStyledLines(
-      plan.title || "执行计划",
-      { fg: P.bright, bold: true },
-      contentWidth
-    );
-    raw.push(...titleLines.slice(0, 2));
-    if (titleLines.length > 2) raw.push(ansi({ fg: P.faint }, "…"));
-    const cellCount = Math.max(8, Math.min(14, contentWidth - 12));
-    const filled = Math.max(0, Math.min(cellCount, Math.round((stats.percent / 100) * cellCount)));
-    const bar =
-      ansi({ fg: stats.color, bold: true }, "▰".repeat(filled)) +
-      ansi({ fg: P.faint }, "▱".repeat(Math.max(0, cellCount - filled)));
-    raw.push(
-      `${bar} ${ansi({ fg: P.muted }, `${stats.percent}%`)}  ${ansi(
-        { fg: stats.color, bold: true },
-        `● ${stats.phase}`
-      )}`
-    );
-    raw.push(applyBg("", P.panelBg, contentWidth));
-    const currentIndex = steps.findIndex((step) => step.s === "doing");
-    const fallbackIndex = currentIndex >= 0 ? currentIndex : steps.findIndex((step) => step.s === "pending");
-    if (fallbackIndex >= 0) {
-      const current = steps[fallbackIndex];
-      raw.push(ansi({ fg: P.muted }, current.s === "doing" ? "当前步骤" : "下一步"));
+    const rule = () => raw.push(ansi({ fg: P.border }, "─".repeat(contentWidth)));
+    const section = (icon, title, right = "") =>
       raw.push(
-        ...wrapTokens([{ text: current.t, style: { fg: P.bright, bold: true } }], contentWidth, {
+        this.fitInline(
+          `${ansi({ fg: P.accent2, bold: true }, icon)} ${ansi({ fg: P.text, bold: true }, title)}`,
+          right ? ansi({ fg: P.faint }, right) : "",
+          contentWidth
+        )
+      );
+
+    const statusBadge = `${status.spinning ? ansi({ fg: status.color }, this.spinner()) : ansi({ fg: status.color }, "●")} ${ansi(
+      { fg: status.color, bold: true },
+      status.label
+    )}`;
+    raw.push(
+      this.fitInline(
+        `${ansi({ fg: P.accent2, bold: true }, "◎")} ${gradientText(this.t("taskbarTitle"), P.accent2, P.accent3, {
+          bold: true,
+        })}`,
+        statusBadge,
+        contentWidth
+      )
+    );
+    rule();
+
+    let focusLine = raw.length;
+    if (steps.length) {
+      const titleLines = renderStyledLines(
+        plan.title || this.t("planTitle"),
+        { fg: P.bright, bold: true },
+        contentWidth
+      );
+      raw.push(...titleLines.slice(0, 2));
+      if (titleLines.length > 2) raw.push(ansi({ fg: P.faint }, "…"));
+      const cellCount = Math.max(8, Math.min(14, contentWidth - 14));
+      const filled = Math.max(0, Math.min(cellCount, Math.round((stats.percent / 100) * cellCount)));
+      const bar =
+        ansi({ fg: stats.color, bold: true }, "▰".repeat(filled)) +
+        ansi({ fg: P.faint }, "▱".repeat(Math.max(0, cellCount - filled)));
+      raw.push(
+        this.fitInline(
+          bar,
+          `${ansi({ fg: P.muted }, `${stats.percent}%`)} ${ansi({ fg: stats.color, bold: true }, `· ${stats.phase}`)}`,
+          contentWidth
+        )
+      );
+      raw.push(
+        this.fitInline(
+          ansi({ fg: P.faint }, this.t("planProgress")),
+          ansi({ fg: P.muted }, this.t("planProgressRight", { done: stats.done, total: stats.total })),
+          contentWidth
+        )
+      );
+      const currentIndex = steps.findIndex((step) => step.s === "doing");
+      const fallbackIndex = currentIndex >= 0 ? currentIndex : steps.findIndex((step) => step.s === "pending");
+      if (fallbackIndex >= 0) {
+        const current = steps[fallbackIndex];
+        raw.push(
+          ansi(
+            { fg: current.s === "doing" ? P.accent2 : P.faint, bold: true },
+            current.s === "doing" ? this.t("planCurrent") : this.t("planNext")
+          )
+        );
+        const focusLines = wrapTokens([{ text: current.t, style: { fg: P.bright, bold: true } }], contentWidth, {
           prefixFirst: ansi({ fg: stats.color, bold: true }, "▸ "),
           prefixRest: "  ",
-        })
+        });
+        for (const line of focusLines) raw.push(applyBg(line, P.selectedBg, contentWidth));
+        if (current.note) {
+          raw.push(
+            ...wrapTokens(
+              [{ text: current.note, style: { fg: P.faint } }],
+              contentWidth,
+              { prefixFirst: "  · ", prefixRest: "    " }
+            )
+          );
+        }
+      }
+      rule();
+      section("☰", this.t("planTitle"), `${stats.done}/${stats.total}`);
+      focusLine = raw.length;
+      const stateMap = {
+        done: { label: this.t("stepDone"), color: P.green },
+        doing: { label: this.t("stepDoing"), color: P.accent2 },
+        failed: { label: this.t("stepFailed"), color: P.red },
+        skipped: { label: this.t("stepSkipped"), color: P.faint },
+        pending: { label: this.t("stepPending"), color: P.faint },
+      };
+      for (let index = 0; index < steps.length; index += 1) {
+        const step = steps[index];
+        const stepStatus = step.s || "pending";
+        const meta = stateMap[stepStatus] || stateMap.pending;
+        let marker = "○";
+        let markerStyle = { fg: P.faint };
+        let titleStyle = { fg: P.text };
+        if (stepStatus === "done") {
+          marker = "✓";
+          markerStyle = { fg: P.green, bold: true };
+          titleStyle = { fg: P.muted };
+        } else if (stepStatus === "doing") {
+          marker = this.spinner();
+          markerStyle = { fg: P.accent2, bold: true };
+          titleStyle = { fg: P.bright, bold: true };
+        } else if (stepStatus === "failed") {
+          marker = "✗";
+          markerStyle = { fg: P.red, bold: true };
+          titleStyle = { fg: P.red };
+        } else if (stepStatus === "skipped") {
+          marker = "–";
+          markerStyle = { fg: P.faint };
+          titleStyle = { fg: P.faint, strike: true };
+        }
+        if (index === fallbackIndex && stepStatus !== "doing") focusLine = raw.length;
+        if (stepStatus === "doing") focusLine = raw.length;
+        const stateLabel = meta.label;
+        const titleWidth = Math.max(4, contentWidth - wcwidth(stateLabel) - 4);
+        const wrapped = wrapTokens(
+          [{ text: step.t || this.t("stepNumber", { n: index + 1 }), style: titleStyle }],
+          titleWidth,
+          {
+            prefixFirst: ansi(markerStyle, `${marker} `),
+            prefixRest: "  ",
+          }
+        );
+        const rowLines = [];
+        if (wrapped.length) {
+          rowLines.push(this.fitInline(wrapped[0], ansi({ fg: meta.color, bold: stepStatus === "doing" }, stateLabel), contentWidth));
+          rowLines.push(...wrapped.slice(1));
+        }
+        if (step.note && stepStatus !== "done" && stepStatus !== "skipped") {
+          rowLines.push(
+            ...wrapTokens(
+              [{ text: step.note, style: { fg: stepStatus === "failed" ? P.red : P.faint } }],
+              contentWidth,
+              { prefixFirst: "  · ", prefixRest: "    " }
+            )
+          );
+        }
+        if (stepStatus === "doing") {
+          for (const line of rowLines) raw.push(applyBg(line, P.selectedBg, contentWidth));
+        } else {
+          raw.push(...rowLines);
+        }
+      }
+    } else {
+      raw.push("");
+      raw.push(`${ansi({ fg: P.accent2, bold: true }, "◇")} ${ansi({ fg: P.bright, bold: true }, this.t("planEmptyTitle"))}`);
+      raw.push(
+        ...wrapTokens(
+          [
+            {
+              text: this.t("planEmptyDesc"),
+              style: { fg: P.muted },
+            },
+          ],
+          contentWidth
+        )
       );
-      if (current.note) {
-        raw.push(...renderStyledLines(current.note, { fg: P.faint }, contentWidth));
-      }
-      raw.push(ansi({ fg: P.border }, "─".repeat(contentWidth)));
+      focusLine = raw.length;
     }
-    let currentLine = raw.length;
-    for (let index = 0; index < steps.length; index += 1) {
-      const step = steps[index];
-      const status = step.s || "pending";
-      let marker = "○";
-      let markerStyle = { fg: P.faint };
-      let titleStyle = { fg: P.text };
-      if (status === "done") {
-        marker = "✓";
-        markerStyle = { fg: P.green, bold: true };
-        titleStyle = { fg: P.muted };
-      } else if (status === "doing") {
-        marker = this.spinner();
-        markerStyle = { fg: P.accent2, bold: true };
-        titleStyle = { fg: P.bright, bold: true };
-      } else if (status === "failed") {
-        marker = "✗";
-        markerStyle = { fg: P.red, bold: true };
-        titleStyle = { fg: P.red };
-      } else if (status === "skipped") {
-        marker = "–";
-        markerStyle = { fg: P.faint };
-        titleStyle = { fg: P.faint, strike: true };
-      }
-      const prefix = ansi(markerStyle, `${marker} `);
-      const wrapped = wrapTokens([{ text: step.t || `步骤 ${index + 1}`, style: titleStyle }], contentWidth, {
-        prefixFirst: prefix,
-        prefixRest: "  ",
-      });
-      if (index === fallbackIndex) currentLine = raw.length;
-      if (index === currentIndex || status === "doing") {
-        for (const line of wrapped) raw.push(applyBg(line, P.selectedBg, contentWidth));
-      } else {
-        raw.push(...wrapped);
-      }
-      if (step.note && status !== "done" && status !== "skipped") {
+
+    const artifacts = this.sidebarArtifacts(3);
+    if (artifacts.length) {
+      rule();
+      section("▸", this.t("artifacts"), `${artifacts.length}`);
+      for (const artifact of artifacts) {
+        const label = artifact.title || path.basename(artifact.path || "") || this.t("artifactFallback");
         raw.push(
           ...wrapTokens(
-            [{ text: step.note, style: { fg: status === "failed" ? P.red : P.faint } }],
+            [{ text: label, style: { fg: P.text, bold: true } }],
             contentWidth,
-            { prefixFirst: "  · ", prefixRest: "    " }
+            { prefixFirst: ansi({ fg: P.accent2 }, "· "), prefixRest: "  " }
+          )
+        );
+        raw.push(
+          ...wrapTokens(
+            [{ text: shortPath(artifact.path), style: { fg: P.cyan } }],
+            contentWidth,
+            { prefixFirst: ansi({ fg: P.border }, "  "), prefixRest: "  " }
           )
         );
       }
     }
-    const available = Math.max(1, height - 1);
+
+    rule();
+    section("◈", this.t("sessionSection"), "");
+    const modelText = truncateAnsi(this.currentModelLabel(), Math.max(4, contentWidth - 5));
+    raw.push(`${ansi({ fg: P.faint }, `${this.t("model")} `)}${ansi({ fg: P.bright }, modelText)}`);
+    const workspaceText = truncateAnsi(shortPath(this.state.workspace || this.cwd), Math.max(4, contentWidth - 5));
+    raw.push(`${ansi({ fg: P.faint }, `${this.t("workspace")} `)}${ansi({ fg: P.muted }, workspaceText)}`);
+    const branch = this.gitBranch(this.state.workspace || this.cwd);
+    if (branch) {
+      raw.push(
+        `${ansi({ fg: P.faint }, `${this.t("branch")} `)}${ansi({ fg: P.accent2 }, truncateAnsi(branch, Math.max(4, contentWidth - 5)))}`
+      );
+    }
+    const usage = this.usageIndicator();
+    if (usage) raw.push(truncateAnsi(usage, contentWidth));
+
+    const languageLineCount = 2;
+    const available = Math.max(1, height - languageLineCount);
     let visible = raw;
     if (raw.length > available) {
-      const target = Math.min(Math.max(0, currentLine), Math.max(0, raw.length - 1));
+      const target = Math.min(Math.max(0, focusLine), Math.max(0, raw.length - 1));
       const top = Math.max(0, Math.min(raw.length - available, target - Math.floor(available / 2)));
       visible = raw.slice(top, top + available);
-      if (top > 0) visible[0] = ansi({ fg: P.faint }, "… 上方还有内容");
+      if (top > 0) visible[0] = ansi({ fg: P.faint }, this.t("historyAbove"));
       if (top + available < raw.length) {
-        visible[visible.length - 1] = ansi({ fg: P.faint }, `… 下方还有 ${raw.length - (top + available)} 行`);
+        visible[visible.length - 1] = ansi(
+          { fg: P.faint },
+          this.t("historyBelow", { n: raw.length - (top + available) })
+        );
       }
     }
     const lines = [];
-    for (let index = 0; index < height - 1; index += 1) {
+    for (let index = 0; index < Math.max(0, height - languageLineCount); index += 1) {
       const content = visible[index] !== undefined ? visible[index] : "";
       lines.push(applyBg(` ${truncateAnsi(content, contentWidth)}`, P.panelBg, width));
     }
+    const language = this.currentLanguage();
+    const languageButton = ansi(
+      { fg: P.cursorFg, bg: P.accent, bold: true },
+      ` ${language.label} ▾ `
+    );
+    const languageRow = this.fitInline(
+      ansi({ fg: P.faint }, `${this.t("languageSection")} `),
+      languageButton,
+      contentWidth
+    );
+    this.languageSelectorHit = { x1: 1, x2: width, y: Math.max(1, height) };
+    lines.push(applyBg(` ${truncateAnsi(languageRow, contentWidth)}`, P.panelBg, width));
     lines.push(
       applyBg(
-        ` ${truncateAnsi(this.keyHints([["Ctrl+B", "隐藏"]]), contentWidth)}`,
+        ` ${truncateAnsi(this.keyHints([["Ctrl+B", this.t("taskbarHide")]]), contentWidth)}`,
         P.panelBg,
         width
       )
@@ -3479,7 +5037,8 @@ class TuiApp {
             modal,
             listRows,
             (session, index, selected, cw) => {
-              const sessionTitle = displayTitle(session.title) || session.first_question || session.id;
+              const sessionTitle =
+                displayTitle(session.title, this.t("sessionNew")) || session.first_question || session.id;
               const tags = [];
               if (session.id === this.state.sessionId) tags.push(ansi({ fg: P.accent, bold: true }, "当前"));
               if (session.kind) tags.push(ansi({ fg: P.muted }, kindText[session.kind] || session.kind));
@@ -3543,6 +5102,45 @@ class TuiApp {
           ["↑↓", "选择"],
           ["Enter", "执行"],
           ["Esc", "关闭"],
+        ])}`
+      );
+    } else if (modal.type === "languages") {
+      borderColor = P.accent;
+      title = `◈ ${this.t("languageTitle")}`;
+      const clickRows = new Map();
+      modal._clickMap = clickRows;
+      body.push(searchLine(this.t("languageSearch"), this.t("languageSearchPlaceholder")));
+      body.push("");
+      if (!modal.filtered.length) {
+        body.push(ansi({ fg: P.muted }, this.t("historyNoMatch")));
+      } else {
+        const current = this.currentLanguage().code;
+        const listRows = Math.max(1, maxBody - 4);
+        const rows = this.windowList(
+          modal,
+          listRows,
+          (item, index, selected, cw) => {
+            const label = `${item.label}  (${item.code})`;
+            const currentTag =
+              item.code === current
+                ? `  ${ansi({ fg: P.green, bold: true }, this.t("languageCurrent"))}`
+                : "";
+            return this.optionRow(`${label}${currentTag}`, selected, cw);
+          },
+          contentWidth
+        );
+        const listStart = body.length;
+        rows.forEach((line, offset) => clickRows.set(listStart + offset, modal.scrollTop + offset));
+        body.push(...rows);
+      }
+      body.push("");
+      const total = (modal.filtered || []).length;
+      const position = total ? `${(modal.selected || 0) + 1}/${total}` : "0/0";
+      body.push(
+        `${ansi({ fg: P.faint }, position)}  ${this.keyHints([
+          ["↑↓", this.t("historySelect")],
+          ["Enter", this.t("historyOpen")],
+          ["Esc", this.t("historyBack")],
         ])}`
       );
     } else if (modal.type === "history") {
@@ -3641,11 +5239,15 @@ class TuiApp {
     if (this.closing) return;
     const W = Math.max(20, this.cols || 80);
     const H = Math.max(8, this.rows || 24);
-    const sidebarWidth = this.sidebarWidthFor(W);
+    const layout = this.computeLayout(W);
+    const historyWidth = layout.historyWidth;
+    const sidebarWidth = layout.rightWidth;
+    const hasHistory = historyWidth > 0;
     const hasSidebar = sidebarWidth > 0;
-    const mainWidth = hasSidebar ? Math.max(20, W - sidebarWidth - 3) : W;
-    const contentWidth = Math.max(16, Math.min(mainWidth - 4, 92));
-    const contentLeft = Math.max(1, Math.floor((mainWidth - contentWidth) / 2));
+    const mainOffset = hasHistory ? historyWidth + 3 : 0;
+    const mainWidth = layout.mainWidth;
+    const contentWidth = Math.max(16, mainWidth - 2);
+    const contentLeft = Math.max(0, Math.floor((mainWidth - contentWidth) / 2));
     const rows = new Array(H).fill("");
     rows[0] = this.buildHeader(W);
     rows[H - 1] = this.buildFooter(W);
@@ -3655,6 +5257,15 @@ class TuiApp {
     const promptHeight = prompt.lines.length;
     const promptEnd = H - 3;
     const promptStart = promptEnd - promptHeight + 1;
+    this.promptLayout = {
+      row0: promptStart,
+      contentRows: Math.max(1, prompt.lines.length - 2),
+      boxLeft: mainOffset + prompt.left + 1,
+      boxWidth: prompt.width,
+      contentX: mainOffset + prompt.left + 4,
+      textWidth: Math.max(4, prompt.width - 1 - 4),
+      scrollTop: this.inputScrollTop,
+    };
     for (let i = 0; i < prompt.lines.length; i += 1) {
       rows[promptStart + i] = `${" ".repeat(prompt.left)}${prompt.lines[i]}`;
     }
@@ -3689,6 +5300,7 @@ class TuiApp {
       rows[viewportStart + i] = `${" ".repeat(contentLeft)}${vlines[i]}`;
     }
 
+    this.modalHit = null;
     if (this.state.modal) {
       const areaTop = 1;
       const areaHeight = Math.max(1, promptStart - 1);
@@ -3702,18 +5314,57 @@ class TuiApp {
             rows[y] = `${" ".repeat(left)}${modalLines[i]}`;
           }
         }
+        const clickMap = this.state.modal._clickMap;
+        if (clickMap && clickMap.size) {
+          const clickRows = new Map();
+          for (const [bodyIndex, itemIndex] of clickMap.entries()) {
+            const y0 = top + 1 + bodyIndex;
+            if (y0 >= 0 && y0 < promptStart && y0 < H - 2) clickRows.set(y0 + 1, itemIndex);
+          }
+          if (clickRows.size) {
+            this.modalHit = {
+              x1: mainOffset + left + 1,
+              x2: mainOffset + left + modalWidth,
+              y1: top + 2,
+              y2: top + modalLines.length,
+              rows: clickRows,
+            };
+          }
+        }
       }
     }
 
     if (hasSidebar) {
       const sidebarHeight = Math.max(1, H - 3);
       const sidebarLines = this.buildPlanSidebar(sidebarWidth, sidebarHeight);
+      if (this.languageSelectorHit) {
+        this.languageSelectorHit = {
+          ...this.languageSelectorHit,
+          x1: mainOffset + mainWidth + 3,
+          x2: mainOffset + mainWidth + 2 + sidebarWidth,
+        };
+      }
       const separator = ansi({ fg: P.border }, "│");
       for (let y = 1; y <= H - 3; y += 1) {
         const mainRow = padAnsi(rows[y] || "", mainWidth);
         const sideLine = sidebarLines[y - 1] || applyBg("", P.panelBg, sidebarWidth);
         rows[y] = `${mainRow}${separator} ${sideLine} `;
       }
+    } else {
+      this.languageSelectorHit = null;
+    }
+
+    if (hasHistory) {
+      const historyHeight = Math.max(1, H - 3);
+      const historyLines = this.buildHistorySidebar(historyWidth, historyHeight);
+      const separator = ansi({ fg: P.border }, "│");
+      for (let y = 1; y <= H - 3; y += 1) {
+        const leftLine = historyLines[y - 1] || applyBg("", P.panelBg, historyWidth);
+        const rightPart = hasSidebar ? rows[y] || "" : padAnsi(rows[y] || "", mainWidth);
+        rows[y] = `${leftLine} ${separator} ${rightPart}`;
+      }
+    } else {
+      this.historySidebarToggle = null;
     }
 
     const cursorScreenRow = Math.min(
@@ -3722,7 +5373,7 @@ class TuiApp {
     );
     const cursorScreenCol = Math.min(
       W - 1,
-      Math.max(0, prompt.left + (prompt.cursorCol == null ? 3 : prompt.cursorCol))
+      Math.max(0, mainOffset + prompt.left + (prompt.cursorCol == null ? 3 : prompt.cursorCol))
     );
     let out = "\x1b[?2026h";
     for (let i = 0; i < H; i += 1) {
@@ -3738,4 +5389,14 @@ async function runTui(options) {
   return app.start();
 }
 
-module.exports = { TuiApp, runTui, COMMANDS };
+module.exports = {
+  TuiApp,
+  runTui,
+  COMMANDS,
+  detectLocale,
+  resolveInitialLocale,
+  normalizeLocaleCode,
+  matchLocaleCode,
+  loadTuiPrefs,
+  saveTuiPrefs,
+};

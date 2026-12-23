@@ -5,6 +5,7 @@ import { hideSession, loadSessions, purgeSession, renameSession, selectSession, 
 import { formatRelativeTime, kindLabel, sessionTitle, t } from '../../i18n'
 import { agentClass, agentIcon } from '../../utils/agent'
 import AiOrb from '../../components/AiOrb.vue'
+import BrandLogo from '../../components/BrandLogo.vue'
 import Icon from '../../components/Icon.vue'
 import PwaInstallButton from '../../components/PwaInstallButton.vue'
 import BottomSheet from '../components/BottomSheet.vue'
@@ -30,8 +31,6 @@ const activeSessions = computed(() =>
   visibleSessions.value.filter((item) => ['running', 'queued', 'waiting_input'].includes(item.status))
 )
 const activeCount = computed(() => activeSessions.value.length)
-const heroStatus = computed(() => activeSessions.value[0]?.status || 'idle')
-
 const filtered = computed(() => {
   const text = query.value.trim().toLowerCase()
   if (!text) return visibleSessions.value
@@ -158,7 +157,7 @@ onBeforeUnmount(() => {
   <section class="chats">
     <header class="chats-head">
       <div class="chats-brand">
-        <AiOrb :status="heroStatus" :size="46" />
+        <BrandLogo :size="46" />
         <div class="brand-copy">
           <b>{{ t('app.title') }}</b>
           <span>
@@ -196,7 +195,7 @@ onBeforeUnmount(() => {
 
     <div class="chats-scroll">
       <section class="hero-card">
-        <div class="hero-orb"><AiOrb :status="heroStatus" :size="118" /></div>
+        <div class="hero-orb"><BrandLogo :size="118" /></div>
         <span class="hero-kicker">
           <span class="hero-live-dot" />
           {{ t('conn.live') }} · {{ t('app.tagline') }}
@@ -332,6 +331,7 @@ onBeforeUnmount(() => {
   padding: calc(11px + env(safe-area-inset-top, 0px)) 14px 8px;
 }
 .chats-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.chats-brand .brand-logo { filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--brand) 30%, transparent)); }
 .brand-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .brand-copy b { font-size: 19px; letter-spacing: -.04em; line-height: 1.12; }
 .brand-copy span { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

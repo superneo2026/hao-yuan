@@ -7,6 +7,7 @@ import { t } from '../i18n'
 import { agentClass } from '../utils/agent'
 import { resolveMessageLinks } from '../utils/links'
 import AiOrb from './AiOrb.vue'
+import BrandLogo from './BrandLogo.vue'
 import DeliveryCard from './DeliveryCard.vue'
 import TeamSummaryCard from './TeamSummaryCard.vue'
 import ExecutionTrace from './ExecutionTrace.vue'
@@ -468,7 +469,7 @@ function openOutputResult(result) {
       <div v-else-if="showEmpty" class="empty-state">
         <div class="empty-inner">
           <div class="welcome-mark">
-            <AiOrb :status="currentSession?.status || 'idle'" :size="70" />
+            <BrandLogo :size="70" />
           </div>
           <h2>{{ t('chat.whatBuild') }}</h2>
           <p>
@@ -922,7 +923,7 @@ function openOutputResult(result) {
   filter: blur(6px);
   pointer-events: none;
 }
-.welcome-mark .brand-mark { position: relative; z-index: 1; }
+.welcome-mark .brand-logo { position: relative; z-index: 1; filter: drop-shadow(0 14px 30px color-mix(in srgb, var(--brand) 34%, transparent)); }
 .empty-inner h2 {
   background: linear-gradient(120deg, var(--ink) 30%, color-mix(in srgb, var(--brand) 62%, var(--ink)));
   -webkit-background-clip: text;

@@ -18,8 +18,8 @@ import {
   toggleSidebar
 } from './stores/app'
 import { t } from './i18n'
-import AiOrb from './components/AiOrb.vue'
 import AppTopbar from './components/AppTopbar.vue'
+import BrandLogo from './components/BrandLogo.vue'
 import AuthGate from './components/AuthGate.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import Icon from './components/Icon.vue'
@@ -172,8 +172,6 @@ function onGroupParent(item) {
   else toggleOpsNav()
 }
 
-const brandStatus = computed(() => state.sessions.find((item) => ['running', 'queued', 'waiting_input'].includes(item.status))?.status || 'idle')
-
 const connectionLabel = computed(() => {
   if (state.connection === 'connected') return t('conn.live')
   if (state.connection === 'connecting') return t('conn.connecting')
@@ -258,7 +256,7 @@ onBeforeUnmount(() => {
     <aside class="sidebar">
       <div class="sidebar-head">
         <button type="button" class="brand-btn" :title="t('nav.workbench')" @click="goHome">
-          <AiOrb :status="brandStatus" :size="42" />
+          <BrandLogo :size="42" />
           <div class="brand-text">
             <b>{{ t('app.title') }}</b>
             <span>{{ t('app.tagline') }}</span>
@@ -435,13 +433,13 @@ onBeforeUnmount(() => {
   border-radius: 13px;
   transition: filter .16s var(--ease), transform .16s var(--ease);
 }
-.brand-btn:hover .brand-mark { filter: brightness(1.1) saturate(1.05); }
+.brand-btn .brand-logo {
+  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--brand) 28%, transparent));
+  transition: filter .16s var(--ease), transform .16s var(--ease);
+}
+.brand-btn:hover .brand-logo { filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--brand) 36%, transparent)) brightness(1.06); }
 .brand-btn:active { transform: scale(.985); }
 .brand-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-.brand-mark {
-  border-radius: 13px;
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--brand) 38%, transparent);
-}
 .brand-text b { font-size: 15.5px; letter-spacing: -.02em; }
 .brand-text span { font-size: 9.5px; letter-spacing: .15em; text-transform: uppercase; color: var(--faint); }
 .collapse-btn { width: 30px; height: 30px; }
