@@ -420,6 +420,18 @@ function wrapPlain(text, width, style = {}) {
   return lines;
 }
 
+function findClosingMarker(source, marker, from) {
+  let at = source.indexOf(marker, from);
+  while (at !== -1) {
+    if (at > 0 && source[at - 1] === "\\") {
+      at = source.indexOf(marker, at + marker.length);
+      continue;
+    }
+    return at;
+  }
+  return -1;
+}
+
 function parseInline(text, baseStyle = {}) {
   const source = String(text == null ? "" : text);
   const out = [];
@@ -432,23 +444,40 @@ function parseInline(text, baseStyle = {}) {
   };
   const pushText = (value, extra) => {
     flush();
-    out.push({ text: value, style: { ...baseStyle, ...extra } });
+    if (value) out.push({ text: value, style: { ...baseStyle, ...extra } });
   };
 
   while (index < source.length) {
     const ch = source[index];
     if (ch === "`") {
-      const end = source.indexOf("`", index + 1);
-      if (end > index + 1) {
-        pushText(source.slice(index + 1, end), { fg: P.code, bg: P.codeBg });
-        index = end + 1;
+      let run = 1;
+      while (source[index + run] === "`") run += 1;
+      const marker = "`".repeat(run);
+      const end = source.indexOf(marker, index + run);
+      if (end >= index + run) {
+        let code = source.slice(index + run, end);
+        if (code.length > 1 && code.startsWith(" ") && code.endsWith(" ") && code.trim()) {
+          code = code.slice(1, -1);
+        }
+        pushText(code || " ", { fg: P.code, bg: P.codeBg });
+        index = end + run;
+        continue;
+      }
+    }
+    if (source.startsWith("***", index) || source.startsWith("___", index)) {
+      const marker = source.slice(index, index + 3);
+      const end = findClosingMarker(source, marker, index + 3);
+      if (end > index + 3) {
+        flush();
+        out.push(...parseInline(source.slice(index + 3, end), { ...baseStyle, bold: true, italic: true }));
+        index = end + 3;
         continue;
       }
     }
     if (source.startsWith("**", index) || source.startsWith("__", index)) {
       const marker = source.slice(index, index + 2);
-      const end = source.indexOf(marker, index + 2);
-      if (end > index + 2) {
+      const end = findClosingMarker(source, marker, index + 2);
+      if (end > index + 2 && source.slice(index + 2, end).trim()) {
         flush();
         out.push(...parseInline(source.slice(index + 2, end), { ...baseStyle, bold: true }));
         index = end + 2;
@@ -456,7 +485,7 @@ function parseInline(text, baseStyle = {}) {
       }
     }
     if (source.startsWith("~~", index)) {
-      const end = source.indexOf("~~", index + 2);
+      const end = findClosingMarker(source, "~~", index + 2);
       if (end > index + 2) {
         flush();
         out.push(...parseInline(source.slice(index + 2, end), { ...baseStyle, strike: true }));
@@ -465,16 +494,42 @@ function parseInline(text, baseStyle = {}) {
       }
     }
     if ((ch === "*" || ch === "_") && source[index + 1] && !/\s/.test(source[index + 1])) {
-      const end = source.indexOf(ch, index + 1);
-      if (end > index + 1) {
+      const intraword = ch === "_" && index > 0 && /[A-Za-z0-9]/.test(source[index - 1]);
+      if (!intraword) {
+        let end = -1;
+        let from = index + 1;
+        while (from < source.length) {
+          const at = source.indexOf(ch, from);
+          if (at === -1) break;
+          const leftOk = !/\s/.test(source[at - 1] || "");
+          const rightOk = ch !== "_" || at + 1 >= source.length || !/[A-Za-z0-9]/.test(source[at + 1]);
+          if (leftOk && rightOk) {
+            end = at;
+            break;
+          }
+          from = at + 1;
+        }
+        if (end > index + 1) {
+          flush();
+          out.push(...parseInline(source.slice(index + 1, end), { ...baseStyle, italic: true }));
+          index = end + 1;
+          continue;
+        }
+      }
+    }
+    if (ch === "!" && source[index + 1] === "[") {
+      const match = /^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/.exec(source.slice(index));
+      if (match) {
         flush();
-        out.push(...parseInline(source.slice(index + 1, end), { ...baseStyle, italic: true }));
-        index = end + 1;
+        out.push({ text: "▧ ", style: { ...baseStyle, fg: P.accent2 } });
+        pushText(match[1] || "image", { fg: P.accent, underline: true });
+        if (match[2] && match[2] !== match[1]) pushText(` (${match[2]})`, { fg: P.muted });
+        index += match[0].length;
         continue;
       }
     }
     if (ch === "[") {
-      const match = /^\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/.exec(source.slice(index));
+      const match = /^\[([^\]]+)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/.exec(source.slice(index));
       if (match) {
         pushText(match[1], { fg: P.accent, underline: true });
         if (match[2] && match[2] !== match[1]) {
@@ -482,6 +537,30 @@ function parseInline(text, baseStyle = {}) {
         }
         index += match[0].length;
         continue;
+      }
+    }
+    if (ch === "<") {
+      const auto = /^<((?:https?:\/\/|mailto:)[^>\s]+)>/.exec(source.slice(index));
+      if (auto) {
+        pushText(auto[1], { fg: P.accent, underline: true });
+        index += auto[0].length;
+        continue;
+      }
+    }
+    if (ch === "h" && (source.startsWith("http://", index) || source.startsWith("https://", index))) {
+      const prev = index > 0 ? source[index - 1] : "";
+      if (!prev || !/[A-Za-z0-9_/]/.test(prev)) {
+        const match = /^https?:\/\/[^\s<>"'`]+/.exec(source.slice(index));
+        if (match) {
+          let url = match[0];
+          const trailing = /[.,;:!?)\]}]+$/.exec(url);
+          if (trailing) url = url.slice(0, -trailing[0].length);
+          if (url.length > 8) {
+            pushText(url, { fg: P.accent, underline: true });
+            index += url.length;
+            continue;
+          }
+        }
       }
     }
     if (ch === "\\" && index + 1 < source.length && /[\\`*_{}\[\]()#+\-.!~|>]/.test(source[index + 1])) {
@@ -722,8 +801,340 @@ function renderTable(rows, width, palette = P) {
   return out;
 }
 
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  ensp: " ",
+  emsp: " ",
+  thinsp: " ",
+  copy: "©",
+  reg: "®",
+  trade: "™",
+  hellip: "…",
+  mdash: "—",
+  ndash: "–",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+  laquo: "«",
+  raquo: "»",
+  bull: "•",
+  middot: "·",
+  times: "×",
+  divide: "÷",
+  deg: "°",
+  plusmn: "±",
+  check: "✓",
+  cross: "✗",
+  larr: "←",
+  rarr: "→",
+  uarr: "↑",
+  darr: "↓",
+  harr: "↔",
+  star: "☆",
+  starf: "★",
+  shy: "",
+};
+
+const HTML_TAG_NAMES = new Set(
+  (
+    "a abbr address area article aside audio b base bdi bdo big blockquote body br button canvas caption " +
+    "center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed fieldset " +
+    "figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe " +
+    "img input ins kbd label legend li link main map mark marquee menu meta meter nav noframes noscript " +
+    "object ol optgroup option output p param picture plaintext pre progress q rp rt ruby s samp script " +
+    "section select slot small source span strike strong style sub summary sup svg table tbody td template " +
+    "textarea tfoot th thead time title tr track tt u ul var video wbr"
+  )
+    .split(/\s+/)
+    .filter(Boolean)
+);
+
+function decodeHtmlEntities(text) {
+  return String(text == null ? "" : text).replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]+);/g, (match, body) => {
+    if (body[0] === "#") {
+      const hex = body[1] === "x" || body[1] === "X";
+      const code = Number.parseInt(hex ? body.slice(2) : body.slice(1), hex ? 16 : 10);
+      if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+        try {
+          return String.fromCodePoint(code);
+        } catch {
+          return match;
+        }
+      }
+      return match;
+    }
+    const value = HTML_ENTITIES[body.toLowerCase()];
+    return value != null ? value : match;
+  });
+}
+
+function parseHtmlAttrs(attrText) {
+  const attrs = {};
+  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+  let match;
+  while ((match = re.exec(String(attrText || "")))) {
+    attrs[match[1].toLowerCase()] = match[2] != null ? match[2] : match[3] != null ? match[3] : match[4] != null ? match[4] : "";
+  }
+  return attrs;
+}
+
+const HTML_BOOLEAN_ATTRS_RE =
+  /^\s+(?:checked|disabled|selected|readonly|required|hidden|open|controls|autoplay|loop|muted|defer|async|novalidate|multiple|reversed|ismap|default|inert)\s*$/i;
+
+function stripKnownHtmlTags(text) {
+  return String(text == null ? "" : text).replace(/<\/?([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^<>]*?)?)\/?>/g, (match, name, attrs) => {
+    if (!HTML_TAG_NAMES.has(name.toLowerCase())) return match;
+    const attrText = attrs || "";
+    if (attrText.trim() && !attrText.includes("=") && !HTML_BOOLEAN_ATTRS_RE.test(attrText)) return match;
+    return "";
+  });
+}
+
+function imageMarkdownFromAttrs(attrs) {
+  const src = decodeHtmlEntities(attrs.src || attrs["data-src"] || "").trim();
+  const alt = decodeHtmlEntities(attrs.alt || attrs.title || "").trim();
+  if (!src && !alt) return "";
+  if (!src) return `**${alt}**`;
+  return `![${alt || "image"}](${src})`;
+}
+
+function cleanInlineHtml(value) {
+  let text = String(value == null ? "" : value).replace(/\u00a0/g, " ");
+  text = text.replace(/<br\s*\/?>/gi, "\n");
+  text = text.replace(/<img\b([^>]*?)\/?>/gi, (match, attrs) => imageMarkdownFromAttrs(parseHtmlAttrs(attrs)));
+  text = text.replace(/<input\b([^>]*?)\/?>/gi, (match, attrs) => {
+    const a = parseHtmlAttrs(attrs);
+    if (String(a.type || "").toLowerCase() !== "checkbox") return "";
+    return "checked" in a || a.checked != null ? "☑ " : "☐ ";
+  });
+  text = text.replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (match, attrs, inner) => {
+    const a = parseHtmlAttrs(attrs);
+    const href = decodeHtmlEntities(a.href || "").trim();
+    const label = cleanInlineHtml(inner).replace(/\s+/g, " ").trim() || href;
+    return href ? `[${label}](${href})` : label;
+  });
+  text = text.replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)\s*>/gi, (match, inner) => {
+    const content = cleanInlineHtml(inner);
+    return content.trim() ? `**${content}**` : content;
+  });
+  text = text.replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)\s*>/gi, (match, inner) => {
+    const content = cleanInlineHtml(inner);
+    return content.trim() ? `*${content}*` : content;
+  });
+  text = text.replace(/<(?:del|s|strike)\b[^>]*>([\s\S]*?)<\/(?:del|s|strike)\s*>/gi, (match, inner) => {
+    const content = cleanInlineHtml(inner);
+    return content.trim() ? `~~${content}~~` : content;
+  });
+  text = text.replace(/<(?:mark)\b[^>]*>([\s\S]*?)<\/mark\s*>/gi, (match, inner) => {
+    const content = cleanInlineHtml(inner);
+    return content.trim() ? `**${content}**` : content;
+  });
+  text = text.replace(/<(?:code|kbd|tt|samp)\b[^>]*>([\s\S]*?)<\/(?:code|kbd|tt|samp)\s*>/gi, (match, inner) => {
+    const code = stripKnownHtmlTags(inner);
+    if (!code) return "";
+    return code.includes("`") ? code : `\`${code}\``;
+  });
+  text = stripKnownHtmlTags(text);
+  return text;
+}
+
+function convertHtmlTable(body) {
+  const rows = [];
+  const rowRe = /<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi;
+  let rowMatch;
+  while ((rowMatch = rowRe.exec(body))) {
+    const cells = [];
+    const cellRe = /<(t[hd])\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+    let cellMatch;
+    while ((cellMatch = cellRe.exec(rowMatch[1]))) {
+      const content = decodeHtmlEntities(cleanInlineHtml(cellMatch[2]))
+        .replace(/\s*\n+\s*/g, " ")
+        .replace(/\|/g, "\\|")
+        .trim();
+      cells.push(content);
+    }
+    if (cells.length) rows.push(cells);
+  }
+  if (!rows.length) return "\n\n";
+  const columns = Math.max(...rows.map((row) => row.length));
+  const normalized = rows.map((row) => [...row, ...new Array(columns - row.length).fill("")]);
+  const lines = [
+    `| ${normalized[0].join(" | ")} |`,
+    `| ${new Array(columns).fill("---").join(" | ")} |`,
+  ];
+  for (let i = 1; i < normalized.length; i += 1) {
+    lines.push(`| ${normalized[i].join(" | ")} |`);
+  }
+  return `\n\n${lines.join("\n")}\n\n`;
+}
+
+function convertHtmlListItems(body, ordered, start) {
+  let counter = ordered ? start : 0;
+  const items = [];
+  const itemRe = /<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi;
+  let match;
+  while ((match = itemRe.exec(body))) {
+    const content = cleanInlineHtml(match[1]).replace(/\s*\n+\s*/g, " ").replace(/[ \t]{2,}/g, " ").trim();
+    if (!content) continue;
+    let prefix = "- ";
+    if (ordered) {
+      prefix = `${counter}. `;
+      counter += 1;
+    }
+    items.push(`${prefix}${content}`);
+  }
+  if (!items.length) return "";
+  return `\n\n${items.join("\n")}\n\n`;
+}
+
+function htmlToMarkdown(input) {
+  let text = String(input == null ? "" : input);
+  if (!/[<&]/.test(text)) return text;
+  const placeholders = [];
+  const stash = (value) => {
+    placeholders.push(value);
+    return `\u0000H${placeholders.length - 1}\u0000`;
+  };
+  text = text.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ");
+  text = text.replace(/<!--[\s\S]*?-->/g, "");
+  text = text.replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  text = text.replace(/<details\b[^>]*>([\s\S]*?)<\/details\s*>/gi, (match, body) => {
+    let summary = "";
+    let rest = body;
+    const summaryMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i.exec(body);
+    if (summaryMatch) {
+      summary = decodeHtmlEntities(cleanInlineHtml(summaryMatch[1])).replace(/\s+/g, " ").trim();
+      rest = body.replace(summaryMatch[0], "");
+    }
+    const inner = htmlToMarkdown(rest).trim();
+    return stash(`\n\n${summary ? `**${summary}**\n\n` : ""}${inner}\n\n`);
+  });
+  text = text.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote\s*>/gi, (match, body) => {
+    const inner = htmlToMarkdown(body)
+      .split("\n")
+      .map((line) => line.replace(/\s+$/, ""))
+      .filter((line, idx, arr) => line.trim() || (idx > 0 && idx < arr.length - 1));
+    const quoted = inner.map((line) => (line.trim() ? `> ${line.replace(/^\s+/, "")}` : ">"));
+    return stash(`\n\n${quoted.join("\n")}\n\n`);
+  });
+  text = text.replace(/<pre\b([^>]*)>([\s\S]*?)<\/pre\s*>/gi, (match, attrs, body) => {
+    const a = parseHtmlAttrs(attrs);
+    let lang = String(a["data-language"] || a.lang || "").trim();
+    let content = body;
+    const codeMatch = /<code\b([^>]*)>([\s\S]*?)<\/code\s*>/i.exec(body);
+    if (codeMatch) {
+      const ca = parseHtmlAttrs(codeMatch[1]);
+      const languageMatch = /(?:language|lang)-([\w#+.-]+)/.exec(ca.class || "");
+      if (languageMatch) lang = languageMatch[1];
+      content = codeMatch[2];
+    }
+    content = decodeHtmlEntities(stripKnownHtmlTags(content.replace(/<br\s*\/?>/gi, "\n")));
+    content = content.replace(/^\n+|\n+$/g, "");
+    const fence = content.includes("```") ? "~~~" : "```";
+    return stash(`\n\n${fence}${lang}\n${content}\n${fence}\n\n`);
+  });
+  text = text.replace(/<table\b[^>]*>([\s\S]*?)<\/table\s*>/gi, (match, body) => stash(convertHtmlTable(body)));
+  text = text.replace(/(`+)(?!`)([\s\S]*?)\1/g, (match) => stash(decodeHtmlEntities(match)));
+  text = text.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi, (match, level, body) => {
+    const content = cleanInlineHtml(body).replace(/\s+/g, " ").trim();
+    return `\n\n${"#".repeat(Number(level))} ${content}\n\n`;
+  });
+  text = text.replace(/<ol\b([^>]*)>([\s\S]*?)<\/ol\s*>/gi, (match, attrs, body) => {
+    const startAttr = Number.parseInt(parseHtmlAttrs(attrs).start, 10);
+    return convertHtmlListItems(body, true, Number.isFinite(startAttr) ? startAttr : 1);
+  });
+  text = text.replace(/<ul\b[^>]*>([\s\S]*?)<\/ul\s*>/gi, (match, body) => convertHtmlListItems(body, false, 0));
+  text = text.replace(/<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi, (match, body) => {
+    const content = cleanInlineHtml(body).replace(/\s*\n+\s*/g, " ").replace(/[ \t]{2,}/g, " ").trim();
+    return content ? `\n- ${content}\n` : "";
+  });
+  text = text.replace(/<(?:code|kbd|tt|samp)\b[^>]*>([\s\S]*?)<\/(?:code|kbd|tt|samp)\s*>/gi, (match, inner) => {
+    const code = stripKnownHtmlTags(inner);
+    if (!code) return "";
+    return code.includes("`") ? code : `\`${code}\``;
+  });
+  text = text.replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (match, attrs, inner) => {
+    const a = parseHtmlAttrs(attrs);
+    const href = decodeHtmlEntities(a.href || "").trim();
+    const label = cleanInlineHtml(inner).replace(/\s+/g, " ").trim() || href;
+    return href ? `[${label}](${href})` : label;
+  });
+  text = text.replace(/<img\b([^>]*?)\/?>/gi, (match, attrs) => imageMarkdownFromAttrs(parseHtmlAttrs(attrs)));
+  text = text.replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)\s*>/gi, (match, inner) => {
+    const content = cleanInlineHtml(inner);
+    return content.trim() ? `**${content}**` : content;
+  });
+  text = text.replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)\s*>/gi, (match, inner) => {
+    const content = cleanInlineHtml(inner);
+    return content.trim() ? `*${content}*` : content;
+  });
+  text = text.replace(/<(?:del|s|strike)\b[^>]*>([\s\S]*?)<\/(?:del|s|strike)\s*>/gi, (match, inner) => {
+    const content = cleanInlineHtml(inner);
+    return content.trim() ? `~~${content}~~` : content;
+  });
+  text = text.replace(/<(?:mark)\b[^>]*>([\s\S]*?)<\/mark\s*>/gi, (match, inner) => {
+    const content = cleanInlineHtml(inner);
+    return content.trim() ? `**${content}**` : content;
+  });
+  text = text.replace(/<br\s*\/?>/gi, "\n");
+  text = text.replace(/<hr\b[^>]*\/?>/gi, "\n\n---\n\n");
+  text = text.replace(
+    /<\/?(?:p|div|section|article|header|footer|main|aside|figure|figcaption|nav|dl|dt|dd|form|fieldset|address|summary)\b[^>]*>/gi,
+    "\n\n"
+  );
+  text = text.replace(/<\/?(?:tr|thead|tbody|tfoot)\b[^>]*>/gi, "\n");
+  text = text.replace(/<\/?(?:td|th)\b[^>]*>/gi, " ");
+  text = stripKnownHtmlTags(text);
+  text = decodeHtmlEntities(text).replace(/\u00a0/g, " ");
+  text = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
+  text = text.replace(/\u0000H(\d+)\u0000/g, (match, idx) => placeholders[Number(idx)] || "");
+  return text;
+}
+
+function preprocessMarkdown(source) {
+  const text = String(source == null ? "" : source).replace(/\r\n?/g, "\n");
+  const lines = text.split("\n");
+  const out = [];
+  let segment = [];
+  let inFence = false;
+  let fenceChar = "";
+  const flush = () => {
+    if (!segment.length) return;
+    const converted = htmlToMarkdown(segment.join("\n"));
+    out.push(...converted.split("\n"));
+    segment = [];
+  };
+  for (const line of lines) {
+    if (!inFence) {
+      const open = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (open) {
+        flush();
+        inFence = true;
+        fenceChar = open[1][0];
+        out.push(line);
+      } else {
+        segment.push(line);
+      }
+    } else {
+      out.push(line);
+      if (new RegExp(`^\\s*${fenceChar}{3,}\\s*$`).test(line)) {
+        inFence = false;
+        fenceChar = "";
+      }
+    }
+  }
+  flush();
+  return out.join("\n");
+}
+
 function renderMarkdown(text, width, palette = P) {
-  const source = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+  const source = preprocessMarkdown(String(text == null ? "" : text));
   const lines = source.split("\n");
   const out = [];
   let index = 0;
@@ -731,12 +1142,52 @@ function renderMarkdown(text, width, palette = P) {
     if (out.length && out[out.length - 1] !== "") out.push("");
   };
 
+  const renderCode = (code, lang) => {
+    if (out.length && out[out.length - 1] !== "" && !out[out.length - 1].includes("╭─")) addBlank();
+    const top =
+      ansi({ fg: palette.faint }, "  ╭─") +
+      (lang ? ` ${ansi({ fg: palette.accent2, bold: true }, lang)}` : "");
+    out.push(top);
+    const prefix = ansi({ fg: palette.faint }, "  │ ");
+    if (!code.length) out.push(applyBg(prefix, palette.codeBg, width));
+    for (const codeLine of code) {
+      const tokens = highlightCodeLine(codeLine || " ", lang, palette);
+      const wrapped = wrapTokens(tokens, width, {
+        prefixFirst: prefix,
+        prefixRest: prefix,
+        keepLeadingSpaces: true,
+      });
+      for (const wrappedLine of wrapped) out.push(applyBg(wrappedLine, palette.codeBg, width));
+    }
+    out.push(ansi({ fg: palette.faint }, "  ╰─"));
+  };
+
+  const renderHeading = (level, content) => {
+    const style =
+      level <= 1
+        ? { fg: palette.bright, bold: true }
+        : level === 2
+          ? { fg: palette.accent2, bold: true }
+          : { fg: palette.bright, bold: true };
+    const prefix =
+      level === 1
+        ? ansi({ fg: palette.accent, bold: true }, "▌ ")
+        : level === 2
+          ? ansi({ fg: palette.accent2, bold: true }, "▏ ")
+          : "";
+    const rest = level <= 2 ? "  " : "";
+    out.push(...wrapTokens(parseInline(content, style), width, { prefixFirst: prefix, prefixRest: rest }));
+  };
+
+  const isTableSeparator = (value) =>
+    /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(value);
+
   while (index < lines.length) {
     const line = lines[index];
-    const fence = /^\s*(`{3,}|~{3,})\s*(\S*)?\s*$/.exec(line);
-    if (fence) {
+    const fence = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
+    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
       const marker = fence[1][0];
-      const lang = (fence[2] || "").trim();
+      const lang = (fence[2].trim().split(/\s+/)[0] || "").trim();
       const reFence = new RegExp(`^\\s*${marker}{3,}\\s*$`);
       index += 1;
       const code = [];
@@ -745,23 +1196,7 @@ function renderMarkdown(text, width, palette = P) {
         index += 1;
       }
       if (index < lines.length) index += 1;
-      if (out.length && out[out.length - 1] !== "" && !out[out.length - 1].includes("╭─")) addBlank();
-      const top =
-        ansi({ fg: palette.faint }, "  ╭─") +
-        (lang ? ` ${ansi({ fg: palette.accent2, bold: true }, lang)}` : "");
-      out.push(top);
-      const prefix = ansi({ fg: palette.faint }, "  │ ");
-      if (!code.length) out.push(applyBg(prefix, palette.codeBg, width));
-      for (const codeLine of code) {
-        const tokens = highlightCodeLine(codeLine || " ", lang, palette);
-        const wrapped = wrapTokens(tokens, width, {
-          prefixFirst: prefix,
-          prefixRest: prefix,
-          keepLeadingSpaces: true,
-        });
-        for (const line of wrapped) out.push(applyBg(line, palette.codeBg, width));
-      }
-      out.push(ansi({ fg: palette.faint }, "  ╰─"));
+      renderCode(code, lang);
       if (index < lines.length && lines[index].trim() !== "") addBlank();
       continue;
     }
@@ -772,58 +1207,103 @@ function renderMarkdown(text, width, palette = P) {
       continue;
     }
 
+    if (
+      /^(?: {4}|\t)/.test(line) &&
+      !/^\s*(?:[-*+]\s|\d+[.)]\s)/.test(line) &&
+      (!out.length || out[out.length - 1] === "")
+    ) {
+      const code = [];
+      while (index < lines.length) {
+        const current = lines[index];
+        if (!current.trim()) {
+          let nextNonBlank = index + 1;
+          while (nextNonBlank < lines.length && !lines[nextNonBlank].trim()) nextNonBlank += 1;
+          if (nextNonBlank < lines.length && /^(?: {4}|\t)/.test(lines[nextNonBlank])) {
+            code.push("");
+            index += 1;
+            continue;
+          }
+          break;
+        }
+        const stripped = /^(?: {4}|\t)(.*)$/.exec(current);
+        if (!stripped) break;
+        code.push(stripped[1]);
+        index += 1;
+      }
+      renderCode(code, "");
+      continue;
+    }
+
+    if (line.includes("|") && index + 1 < lines.length && isTableSeparator(lines[index + 1])) {
+      const rows = [line, lines[index + 1]];
+      index += 2;
+      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
+        if (/^\s*(?:`{3,}|~{3,})/.test(lines[index])) break;
+        rows.push(lines[index]);
+        index += 1;
+      }
+      addBlank();
+      out.push(...renderTable(rows, width, palette));
+      continue;
+    }
+
     if (/^\s*\|.*\|\s*$/.test(line)) {
       const rows = [];
       while (index < lines.length && /^\s*\|.*\|\s*$/.test(lines[index])) {
         rows.push(lines[index]);
         index += 1;
       }
-      if (out.length && out[out.length - 1] !== "") addBlank();
+      addBlank();
       out.push(...renderTable(rows, width, palette));
       continue;
     }
 
     const heading = /^\s*(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
-      const level = heading[1].length;
-      const content = heading[2].replace(/\s+#+\s*$/, "");
-      const style =
-        level <= 1
-          ? { fg: palette.bright, bold: true }
-          : level === 2
-            ? { fg: palette.accent2, bold: true }
-            : { fg: palette.bright, bold: true };
-      const prefix =
-        level === 1
-          ? ansi({ fg: palette.accent, bold: true }, "▌ ")
-          : level === 2
-            ? ansi({ fg: palette.accent2, bold: true }, "▏ ")
-            : "";
-      const rest = level <= 2 ? "  " : "";
-      out.push(...wrapTokens(parseInline(content, style), width, { prefixFirst: prefix, prefixRest: rest }));
+      renderHeading(heading[1].length, heading[2].replace(/\s+#+\s*$/, ""));
       index += 1;
       continue;
     }
 
+    const nextLine = index + 1 < lines.length ? lines[index + 1] : null;
+    const setextCandidate =
+      nextLine != null && !/^\s*(?:>|[-*+]\s|\d+[.)]\s|\||#)/.test(line) && !/^\s*(?:[-*+_])(\s*\1){2,}\s*$/.test(line);
+    if (setextCandidate && /^\s*=+\s*$/.test(nextLine)) {
+      renderHeading(1, line.trim());
+      index += 2;
+      continue;
+    }
+    if (setextCandidate && /^\s*-{2,}\s*$/.test(nextLine)) {
+      renderHeading(2, line.trim());
+      index += 2;
+      continue;
+    }
+
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      addBlank();
       const rule = "─".repeat(Math.min(Math.max(width - 2, 3), 48));
       out.push(
         `  ${gradientText(rule, palette.accent, palette.accent2)}`
       );
+      addBlank();
       index += 1;
       continue;
     }
 
     const quote = /^\s*>\s?(.*)$/.exec(line);
     if (quote) {
+      const quoteLines = [];
+      while (index < lines.length) {
+        const matched = /^\s*>\s?(.*)$/.exec(lines[index]);
+        if (!matched) break;
+        quoteLines.push(matched[1]);
+        index += 1;
+      }
+      const innerWidth = Math.max(8, width - 4);
+      const rendered = renderMarkdown(quoteLines.join("\n"), innerWidth, palette);
       const prefix = ansi({ fg: palette.accent2, bold: true }, "  ▕ ");
-      out.push(
-        ...wrapTokens(parseInline(quote[1], { fg: palette.muted, italic: true }), width, {
-          prefixFirst: prefix,
-          prefixRest: prefix,
-        })
-      );
-      index += 1;
+      if (rendered.length && out.length && out[out.length - 1] !== "") addBlank();
+      for (const quoted of rendered) out.push(`${prefix}${quoted}`);
       continue;
     }
 
@@ -852,8 +1332,21 @@ function renderMarkdown(text, width, palette = P) {
       const base = " ".repeat(2 + indent);
       const prefix = ansi(markerStyle, `${base}${marker} `);
       const restPrefix = " ".repeat(2 + indent + markerWidth + 1);
-      out.push(...wrapTokens(parseInline(body), width, { prefixFirst: prefix, prefixRest: restPrefix }));
-      index += 1;
+      const bodies = [body];
+      let pending = index + 1;
+      while (pending < lines.length) {
+        const candidate = lines[pending];
+        if (!candidate.trim()) break;
+        if (/^\s*(?:[-*+]\s|\d+[.)]\s|>|#{1,6}\s|`{3,}|~{3,}|\|)/.test(candidate)) break;
+        if (/^\s*(?:[-*_])(\s*\1){2,}\s*$/.test(candidate)) break;
+        bodies.push(candidate.trim());
+        pending += 1;
+      }
+      for (let part = 0; part < bodies.length; part += 1) {
+        const prefixFirst = part === 0 ? prefix : restPrefix;
+        out.push(...wrapTokens(parseInline(bodies[part]), width, { prefixFirst, prefixRest: restPrefix }));
+      }
+      index = pending;
       continue;
     }
 

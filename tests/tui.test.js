@@ -110,6 +110,81 @@ test("markdown renderer covers headings, lists, code and tables", () => {
   assert.ok(!plain.includes("**"));
 });
 
+test("markdown renderer handles embedded HTML and rich markup", () => {
+  const html = [
+    "<h1>标题</h1>",
+    "<p>这是 <strong>粗体</strong>、<em>斜体</em> 和 <code>&lt;div&gt;</code><br>换行 &amp; &nbsp;实体</p>",
+    "<ul><li>项目一</li><li><input type=\"checkbox\" checked> 已完成</li></ul>",
+    "<ol start=\"3\"><li>第三</li><li>第四</li></ol>",
+    "<table><tr><th>名称</th><th>值</th></tr><tr><td><b>A</b></td><td>1</td></tr></table>",
+    "<details><summary>展开详情</summary><p>内部 <a href=\"https://example.com\">链接</a></p></details>",
+    "<pre><code class=\"language-js\">const x = 1;\nconsole.log(x);</code></pre>",
+    "<blockquote><p>引用内容</p></blockquote>",
+  ].join("\n");
+  const lines = core.renderMarkdown(html, 46);
+  const plain = lines.map(core.stripAnsi).join("\n");
+  assert.match(plain, /▌ 标题/);
+  assert.match(plain, /粗体/);
+  assert.match(plain, /斜体/);
+  assert.match(plain, /<div>/);
+  assert.match(plain, /换行 &/);
+  assert.match(plain, /实体/);
+  assert.match(plain, /• 项目一/);
+  assert.match(plain, /☑ 已完成/);
+  assert.match(plain, /3\. 第三/);
+  assert.match(plain, /4\. 第四/);
+  assert.match(plain, /名称\s+│\s+值/);
+  assert.match(plain, /A\s+│\s+1/);
+  assert.match(plain, /展开详情/);
+  assert.match(plain, /链接 \(https:\/\/example\.com\)/);
+  assert.match(plain, /╭─ js/);
+  assert.match(plain, /const x = 1;/);
+  assert.match(plain, /▕ 引用内容/);
+  assert.ok(!plain.includes("<strong>"));
+  assert.ok(!plain.includes("<table>"));
+  assert.ok(!plain.includes("&amp;"));
+});
+
+test("markdown renderer supports inline links, images, code spans and heading variants", () => {
+  const text = [
+    "Setext 一级",
+    "=====",
+    "",
+    "Setext 二级",
+    "-----",
+    "",
+    "行内 `<b>保留</b>` 与 ``带 ` 的代码`` 与 ***粗斜体*** 与 snake_case_name",
+    "",
+    "![图片说明](https://x/a.png) 和 <https://example.com> 以及 https://auto.test/path.",
+    "",
+    "> 第一行",
+    "> 第二行",
+    ">> 嵌套引用",
+    "",
+    "- 第一项",
+    "  继续说明",
+    "- 第二项",
+    "",
+    "    indented code",
+  ].join("\n");
+  const lines = core.renderMarkdown(text, 60);
+  const plain = lines.map(core.stripAnsi).join("\n");
+  assert.match(plain, /▌ Setext 一级/);
+  assert.match(plain, /▏ Setext 二级/);
+  assert.match(plain, /<b>保留<\/b>/);
+  assert.match(plain, /带 ` 的代码/);
+  assert.match(plain, /粗斜体/);
+  assert.match(plain, /snake_case_name/);
+  assert.match(plain, /▧ 图片说明 \(https:\/\/x\/a\.png\)/);
+  assert.match(plain, /https:\/\/example\.com/);
+  assert.match(plain, /https:\/\/auto\.test\/path/);
+  assert.match(plain, /▕ 第一行/);
+  assert.match(plain, /嵌套引用/);
+  assert.match(plain, /继续说明/);
+  assert.match(plain, /indented code/);
+  assert.ok(!plain.includes("***"));
+});
+
 test("syntax highlighting, diff rendering and gradients preserve content", () => {
   const tokens = core.highlightCodeLine("const x = 42; // hi", "js", core.P);
   assert.equal(tokens.map((token) => token.text).join(""), "const x = 42; // hi");

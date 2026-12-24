@@ -8,6 +8,7 @@ const os = require("os");
 const path = require("path");
 const readline = require("readline");
 const { compareVersions } = require("./version");
+const { renderMarkdown, P } = require("./tui-core");
 
 const ROOT = path.resolve(__dirname, "..");
 let VERSION = "0.0.0";
@@ -669,6 +670,8 @@ async function chat(options = {}) {
     fail(msg);
   };
 
+  const useMarkdown = COLOR;
+  const markdownWidth = () => Math.max(20, (process.stdout.columns || 80) - 1);
   const state = {
     sessionId: "",
     model: "",
@@ -677,6 +680,7 @@ async function chat(options = {}) {
     picking: null,
     inText: false,
     inReasoning: false,
+    textBuffer: "",
     streamReq: null,
     lastEventId: 0,
     closing: false,
@@ -691,9 +695,22 @@ async function chat(options = {}) {
   }
 
   function endLine() {
-    if (state.inText || state.inReasoning) {
-      process.stdout.write(`${C.reset}\n`);
+    if (state.inText) {
+      if (useMarkdown) {
+        const buffered = state.textBuffer;
+        state.textBuffer = "";
+        if (buffered.trim()) {
+          process.stdout.write(`${renderMarkdown(buffered, markdownWidth(), P).join("\n")}\n`);
+        } else {
+          process.stdout.write("\n");
+        }
+      } else {
+        process.stdout.write(`${C.reset}\n`);
+      }
       state.inText = false;
+    }
+    if (state.inReasoning) {
+      process.stdout.write(`${C.reset}\n`);
       state.inReasoning = false;
     }
   }
@@ -805,10 +822,14 @@ async function chat(options = {}) {
         state.inReasoning = false;
       }
       if (!state.inText) {
-        process.stdout.write(`${C.bold}[HaoYuan]${C.reset} `);
+        if (useMarkdown) process.stdout.write(`${C.bold}[HaoYuan]${C.reset}\n`);
+        else process.stdout.write(`${C.bold}[HaoYuan]${C.reset} `);
         state.inText = true;
       }
-      if (payload.text) process.stdout.write(payload.text);
+      if (payload.text) {
+        if (useMarkdown) state.textBuffer += payload.text;
+        else process.stdout.write(payload.text);
+      }
       return;
     }
 
@@ -858,7 +879,12 @@ async function chat(options = {}) {
 
     if (type === "done") {
       if (!state.inText && payload.text) {
-        process.stdout.write(`${C.bold}[HaoYuan]${C.reset} ${payload.text}\n`);
+        if (useMarkdown) {
+          process.stdout.write(`${C.bold}[HaoYuan]${C.reset}\n`);
+          process.stdout.write(`${renderMarkdown(String(payload.text), markdownWidth(), P).join("\n")}\n`);
+        } else {
+          process.stdout.write(`${C.bold}[HaoYuan]${C.reset} ${payload.text}\n`);
+        }
       }
       endLine();
       if (state.busy) {
