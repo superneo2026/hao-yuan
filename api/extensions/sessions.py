@@ -823,7 +823,7 @@ async def get_events(
 
 
 @router.get("/sessions/{session_id}/stream")
-async def stream_events(session_id: str, request: Request, after_id: int = 0):
+async def stream_events(session_id: str, request: Request, after_id: int = 0, run_id: str = ""):
     harness = await get_harness()
     header_last = request.headers.get("last-event-id", "").strip()
     if after_id == 0 and header_last.isdigit():
@@ -833,7 +833,7 @@ async def stream_events(session_id: str, request: Request, after_id: int = 0):
         cursor = after_id
         idle = 0
         while True:
-            events = await harness.events.replay(session_id, after_id=cursor)
+            events = await harness.events.replay(session_id, after_id=cursor, run_id=run_id)
             for event in events:
                 cursor = event["id"]
                 idle = 0

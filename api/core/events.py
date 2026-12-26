@@ -9,6 +9,10 @@ from core.redact import redact_value
 from core.storage import Storage, now
 
 TOKEN_EVENTS = ("delta", "reasoning")
+# High-frequency progress events must never fan out to plugin sinks: they fire
+# many times per second and sinks may do synchronous work (settings/DB reads)
+# that would stall the event loop and freeze API requests (e.g. new session).
+_SINK_SKIP_EVENTS = frozenset({"delta", "reasoning", "run.progress", "tool.progress"})
 
 
 class EventBus:
@@ -161,11 +165,12 @@ class EventBus:
                 self._pending.append(item)
                 if key is not None:
                     self._merge_index[key] = len(self._pending) - 1
-        for sink in list(self._sinks):
-            try:
-                asyncio.get_running_loop().create_task(self._safe_sink(sink, session_id, event_type, payload))
-            except RuntimeError:
-                pass
+        if event_type not in _SINK_SKIP_EVENTS:
+            for sink in list(self._sinks):
+                try:
+                    asyncio.get_running_loop().create_task(self._safe_sink(sink, session_id, event_type, payload))
+                except RuntimeError:
+                    pass
 
     async def _safe_sink(self, sink, session_id: str, event_type: str, payload: dict) -> None:
         try:

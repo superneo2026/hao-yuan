@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -501,6 +502,14 @@ class EvolutionService:
 
     # -- signals -----------------------------------------------------------
     async def on_event(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        if event_type not in _ALLOWED_SIGNAL_EVENTS:
+            return
+        try:
+            await asyncio.to_thread(self._on_event_sync, session_id, event_type, payload)
+        except Exception:
+            pass
+
+    def _on_event_sync(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
         try:
             if not self._enabled() or event_type not in _ALLOWED_SIGNAL_EVENTS:
                 return

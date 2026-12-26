@@ -227,6 +227,41 @@ def test_requirement_advisory_flags_missing_deploy_info(tmp_path):
     assert "deploy-info.json is required" in joined
 
 
+def test_tool_budget_spent_detects_exhausted_contract():
+    from core.harness import harness_instance
+
+    runtime = harness_instance().runtime
+    state = {
+        "tool_calls": 140,
+        "contract": {"allow_write": True, "budgets": {"max_tool_calls": 140}},
+    }
+    assert runtime._tool_budget_spent(state) is True
+    state["tool_calls"] = 139
+    assert runtime._tool_budget_spent(state) is False
+    state["contract"] = {"allow_write": True, "budgets": {"max_tool_calls": 360}}
+    state["tool_calls"] = 140
+    assert runtime._tool_budget_spent(state) is False
+    # 0 = unlimited (T3 long-horizon tasks).
+    state["contract"] = {"allow_write": True, "budgets": {"max_tool_calls": 0}}
+    state["tool_calls"] = 5000
+    assert runtime._tool_budget_spent(state) is False
+
+
+def test_requirement_advisory_skips_read_only_contracts(tmp_path):
+    from core.harness import harness_instance
+
+    state = {
+        "user_text": SITE_PROMPT,
+        "written_paths": [],
+        "output_targets": [],
+        "shell_calls": [],
+        "contract": {"allow_write": False, "intent": "answer"},
+    }
+    session = {"id": "s_readonly", "workspace": str(tmp_path)}
+    issues = asyncio.run(harness_instance().runtime._requirement_advisory(session, state))
+    assert issues == []
+
+
 def test_web_audit_advisory_uses_explicit_prompt_sections(client, tmp_path):
     from core.harness import harness_instance
 

@@ -24,8 +24,8 @@ class SettingsBody(BaseModel):
 
 
 @router.get("/evolution-policy/overview")
-async def overview():
-    return ok(core.get_service().overview())
+async def overview(limit: int = 40, offset: int = 0):
+    return ok(core.get_service().overview(limit=limit, offset=offset))
 
 
 @router.put("/evolution-policy/settings")

@@ -39,8 +39,8 @@ _INTERRUPT_PATTERNS = [
 ]
 
 _NEGATED_INTERRUPT = re.compile(
-    r"(?:不要|别|不用|无需|不必|勿|不)\s*(?:中断|停止|停下|取消|终止|暂停)"
-    r"|\b(?:do not|don't|never)\s+(?:stop|interrupt|cancel|abort)\b",
+    r"(?:不得|禁止|严禁|不可|不允许|不要|别|不用|无需|不必|勿|不)\s*(?:中断|停止|停下|取消|终止|暂停)"
+    r"|\b(?:do not|don't|never|must not|forbid(?:den)?)\s+(?:stop|interrupt|cancel|abort)\b",
     re.IGNORECASE,
 )
 
@@ -66,9 +66,13 @@ def classify_instruction(text: str) -> InstructionVerdict:
         return InstructionVerdict("addition", priority, "negated stop")
     if _INTERRUPT_EXACT.match(content) or _STOP_CONTINUE_EXACT.match(content):
         return InstructionVerdict("interrupt", "urgent", "explicit stop")
-    for pattern in _INTERRUPT_PATTERNS:
-        if pattern.search(content):
-            return InstructionVerdict("interrupt", "urgent", "explicit stop")
+    # Long messages are task specifications/requirements (often containing safety
+    # constraints), not short stop commands. Do not cancel the running task for
+    # loose keyword matches like "不得停止...任务进程".
+    if len(content) <= 240:
+        for pattern in _INTERRUPT_PATTERNS:
+            if pattern.search(content):
+                return InstructionVerdict("interrupt", "urgent", "explicit stop")
     priority = "urgent" if _HIGH_PRIORITY.search(content) else "high"
     return InstructionVerdict("addition", priority, "mid-task requirement")
 

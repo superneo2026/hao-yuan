@@ -103,3 +103,77 @@ def test_casual_chat_is_t0():
     assert contract.intent == "chat"
     assert contract.tier == "T0"
     assert contract.write_required is False
+
+
+def test_long_running_defaults_support_48h_tasks():
+    from configs import configs
+
+    assert configs.AGENT_MAX_RUN_SEC == 0
+    assert configs.AGENT_MAX_TOTAL_STEPS == 0
+    assert configs.RUN_MAX_PROMPT_TOKENS == 0
+    assert configs.MAX_AUTO_ROLLOVER >= 50
+    assert configs.SHELL_TIMEOUT_MAX >= 43200
+
+
+def test_t3_full_build_budget_supports_large_deliverables():
+    text = (
+        "开发豪源独立站点讨论区，前端采用Vue3开发页面，后端参考项目代码风格，"
+        "目录：D:\\Env\\out\\{时间戳}\\，仅允许写入唯一项目根目录；"
+        "唯一性端口 20000-60999，写入 deploy-info.json，自测部署上线。"
+    )
+    contract = build_contract(text, workspace=r"D:\Env")
+    assert contract.tier == "T3"
+    # 0 = no fixed cap for valuable long-horizon builds (guards handle repetition).
+    assert contract.budgets["max_tool_calls"] == 0
+    assert contract.budgets["max_steps"] == 0
+    assert contract.budgets["max_wall_sec"] == 0
+    assert contract.budgets["max_prompt_tokens"] == 0
+
+
+def test_reference_readonly_repo_does_not_disable_task_writes():
+    text = (
+        "开发豪源官网：\n"
+        "- 产品仓库（只读参考）：D:\\Env\\git-299\\hao-yuan；禁止写入、提交、切换分支或启停其中服务。\n"
+        "- 唯一根目录：D:\\Env\\test\\haoyuan-test\\{年-月-日}\\site\\{时间戳}\\\n"
+        "- 仅允许写入唯一项目根目录；产品仓库只读。\n"
+        "- 前端目录 web，Vue3，无后端，纯静态。竞品对比、性能数据页面完整。\n"
+        "- 自测并部署后告知访问链接。"
+    )
+    contract = build_contract(text, workspace=r"D:\Env")
+    assert contract.intent == "code_change"
+    assert contract.write_required is True
+    assert contract.allow_write is True
+    assert contract.allow_shell is True
+    assert contract.allow_deploy is True
+    assert contract.doc_mode is False
+    assert contract.casual is False
+
+
+def test_keyword_only_write_hint_downgrades_to_safe_chat():
+    contract = build_contract("现在开发软件赚钱吗", workspace=r"D:\Env")
+    assert contract.intent == "chat"
+    assert contract.tier == "T0"
+    assert contract.casual is True
+    assert contract.write_required is False
+    assert contract.allow_write is False
+    assert contract.allow_shell is False
+    assert contract.allow_workspace_scan is False
+    names = allowed_tool_names(contract) or set()
+    for forbidden in ("write_file", "edit_file", "run_shell", "git", "list_dir", "project_scan"):
+        assert forbidden not in names, forbidden
+
+
+def test_advice_question_never_scans_or_writes_workspace():
+    text = "AI时代，我适合开发什么软件产品，获得第一桶金"
+    contract = build_contract(text, workspace=r"D:\Env")
+    assert contract.intent == "chat"
+    assert contract.tier == "T0"
+    assert contract.casual is True
+    assert contract.write_required is False
+    assert contract.allow_write is False
+    assert contract.allow_shell is False
+    assert contract.allow_workspace_scan is False
+    names = allowed_tool_names(contract) or set()
+    for forbidden in ("write_file", "edit_file", "run_shell", "git", "list_dir", "project_scan"):
+        assert forbidden not in names, forbidden
+    assert "web_fetch" in names

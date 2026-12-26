@@ -2285,9 +2285,9 @@ def tool_specs(source: str = "coding") -> list[ToolSpec]:
             "path": {"type": "string"},
         }, source=source, readonly=True),
         _spec("project_scan", "Detect project structure, stack markers, and suggested build/test commands.", {}, source=source, readonly=True),
-        _spec("run_shell", "Run a shell command in the workspace (default 120s; dangerous commands blocked). Set timeout for legitimately slow commands such as git clone, downloads or builds (max 1800s). Set background=true for long builds/training/eval; it returns a job id immediately and notifies you when it finishes.", {
+        _spec("run_shell", f"Run a shell command in the workspace (default 120s; dangerous commands blocked). Set timeout for legitimately slow commands such as git clone, downloads or builds (max {int(SHELL_TIMEOUT_MAX)}s). Set background=true for long builds/training/eval; it returns a job id immediately and notifies you when it finishes.", {
             "command": {"type": "string"},
-            "timeout": {"type": "number", "description": "Optional per-command timeout in seconds (default 120, max 1800). For background jobs, the job is killed after this limit."},
+            "timeout": {"type": "number", "description": f"Optional per-command timeout in seconds (default 120, max {int(SHELL_TIMEOUT_MAX)}). For background jobs, the job is killed after this limit; omit timeout for an unbounded background job."},
             "workdir": {"type": "string", "description": "Optional working directory inside the workspace."},
             "background": {"type": "boolean", "description": "Run in the background and return a job id immediately. Use the job tool to read output or stop it."},
         }, ["command"], risk="high", side_effect="write", confirm=True, readonly=False, timeout_s=150, source=source),

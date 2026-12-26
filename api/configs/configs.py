@@ -107,18 +107,17 @@ DEFAULT_USER_ID = os.getenv("HAOYUAN_USER_ID", "local")
 MAX_CONCURRENT_SESSIONS = int(os.getenv("HAOYUAN_MAX_CONCURRENT", "5"))
 # Steps per segment; at each boundary the agent gets a "continue, don't repeat" nudge.
 AGENT_MAX_STEPS = int(os.getenv("HAOYUAN_MAX_STEPS", "60"))
-# Total steps a single run may execute, across all rollover segments. This is the
-# long-horizon hard budget. It used to default to 200000, which let a looping model
-# burn tens of millions of tokens for hours; 600 steps (~10 segments) is already far
-# beyond any healthy task. Raise it explicitly for genuinely huge migrations.
-AGENT_MAX_TOTAL_STEPS = int(os.getenv("HAOYUAN_MAX_TOTAL_STEPS", "600"))
-# Wall-clock budget for one run. 0 disables it. This is the last line of defence
-# against a model that keeps emitting tool calls but never converges.
-AGENT_MAX_RUN_SEC = float(os.getenv("HAOYUAN_MAX_RUN_SEC", "7200"))
+# Total steps a single run may execute, across all rollover segments.
+# 0 (default) means no global step cap; per-segment rollover + repeat/no-progress
+# guards keep long valuable runs moving without a fixed step ceiling.
+AGENT_MAX_TOTAL_STEPS = int(os.getenv("HAOYUAN_MAX_TOTAL_STEPS", "0"))
+# Wall-clock budget for one run. 0 (default) disables the hard wall cap so a
+# valuable 24h+ build can continue; inactivity/repeat guards still stop loops.
+AGENT_MAX_RUN_SEC = float(os.getenv("HAOYUAN_MAX_RUN_SEC", "0"))
 # Maximum automatic boot-resumes for an interrupted run (crash / restart).
-# Kept small on purpose: a task that keeps dying right after boot is usually a
-# crash or self-restart loop, not worth replaying indefinitely.
-MAX_AUTO_ROLLOVER = int(os.getenv("HAOYUAN_MAX_ROLLOVER", "5"))
+# 48h+ tasks may survive several service restarts/upgrades; keep a generous
+# budget while the crash-loop guard still applies to truly broken runs.
+MAX_AUTO_ROLLOVER = int(os.getenv("HAOYUAN_MAX_ROLLOVER", "50"))
 GATE_CONFIRM_TIMEOUT = float(os.getenv("HAOYUAN_GATE_TIMEOUT", "600"))
 AUTO_APPROVE_HIGH_RISK = os.getenv("HAOYUAN_AUTO_APPROVE", "0").strip() in {"1", "true", "yes"}
 
@@ -129,8 +128,10 @@ LLM_TOTAL_TIMEOUT = float(os.getenv("HAOYUAN_LLM_TOTAL_TIMEOUT", "1800"))
 TOOL_TIMEOUT_SEC = float(os.getenv("HAOYUAN_TOOL_TIMEOUT", "300"))
 TOOL_HEARTBEAT_SEC = float(os.getenv("HAOYUAN_TOOL_HEARTBEAT", "15"))
 SHELL_TIMEOUT = float(os.getenv("HAOYUAN_SHELL_TIMEOUT", "120"))
-# Upper bound for a single model-requested shell timeout (git clone/build/downloads).
-SHELL_TIMEOUT_MAX = float(os.getenv("HAOYUAN_SHELL_TIMEOUT_MAX", "1800"))
+# Upper bound for a single model-requested shell timeout (git clone/builds/downloads).
+# 12h per foreground command; background jobs can run without a timeout when
+# timeout is omitted, so 48h builds/training remain possible.
+SHELL_TIMEOUT_MAX = float(os.getenv("HAOYUAN_SHELL_TIMEOUT_MAX", "43200"))
 # Per-command resource ceilings for run_shell children (0 disables a limit).
 SHELL_LIMIT_NOFILE = int(os.getenv("HAOYUAN_SHELL_NOFILE", "4096"))
 SHELL_LIMIT_FSIZE_MB = int(os.getenv("HAOYUAN_SHELL_FSIZE_MB", "4096"))
@@ -349,7 +350,9 @@ DELIVERY_DEADLINE_STEPS = int(os.getenv("HAOYUAN_DELIVERY_DEADLINE_STEPS", "60")
 EXPLORATION_MAX_SEC = float(os.getenv("HAOYUAN_EXPLORATION_MAX_SEC", "1800"))
 EXPLORATION_MAX_PROMPT_TOKENS = int(os.getenv("HAOYUAN_EXPLORATION_MAX_PROMPT_TOKENS", "20000000"))
 # Hard cap on prompt tokens for one run, deliverable or not (0 disables).
-RUN_MAX_PROMPT_TOKENS = int(os.getenv("HAOYUAN_RUN_MAX_PROMPT_TOKENS", "60000000"))
+# 0 disables the hard prompt-token cap for long valuable runs; loop/no-progress
+# guards and the supervisor still stop useless repetition.
+RUN_MAX_PROMPT_TOKENS = int(os.getenv("HAOYUAN_RUN_MAX_PROMPT_TOKENS", "0"))
 # How many times the harness may send the deliverable back for completeness fixes
 # (dead anchors, missing sections) before the run is marked incomplete.
 DELIVERY_AUDIT_NUDGE = int(os.getenv("HAOYUAN_DELIVERY_AUDIT_NUDGE", "2"))
@@ -379,7 +382,8 @@ WS_SEND_TIMEOUT = float(os.getenv("HAOYUAN_WS_TIMEOUT", "5"))
 
 SUPERVISOR_INTERVAL = float(os.getenv("HAOYUAN_SUPERVISOR_INTERVAL", "30"))
 SUPERVISOR_STALE_SEC = float(os.getenv("HAOYUAN_SUPERVISOR_STALE_SEC", "600"))
-SUPERVISOR_AUTO_CANCEL_SEC = float(os.getenv("HAOYUAN_SUPERVISOR_AUTO_CANCEL_SEC", "1800"))
+# Long tools/model calls emit heartbeats; only cancel after a real hour-long gap.
+SUPERVISOR_AUTO_CANCEL_SEC = float(os.getenv("HAOYUAN_SUPERVISOR_AUTO_CANCEL_SEC", "3600"))
 # A run can emit events every second yet make no progress (same tool, same args).
 # Treat that many identical recent tool calls as "stale" so the watchdog fires.
 SUPERVISOR_NO_PROGRESS_REPEAT = int(os.getenv("HAOYUAN_SUPERVISOR_NO_PROGRESS_REPEAT", "8"))
@@ -390,7 +394,22 @@ SUPERVISOR_RESUME_MAX_BACKOFF_SEC = float(os.getenv("HAOYUAN_SUPERVISOR_RESUME_M
 SUPERVISOR_RESUME_KEYWORDS = (
     "max steps",
     "stale",
-    # 本地库瞬时争用不应让任务永久失败；auto-resume 再跑一次通常就恢复。
+    # Transient network/provider failures during a 48h task should recover by
+    # auto-resuming from the latest checkpoint instead of ending the task.
+    "timeout",
+    "timed out",
+    "connection",
+    "connection reset",
+    "econnreset",
+    "429",
+    "rate limit",
+    "overloaded",
+    "service unavailable",
+    "stream interrupted",
+    "network",
+    "temporarily unavailable",
+    "bad gateway",
+    # ���ؿ�˲ʱ���ò�Ӧ����������ʧ�ܣ�auto-resume ����һ��ͨ���ͻָ���
     "database is locked",
     "database table is locked",
 )
@@ -398,7 +417,7 @@ SUPERVISOR_RESUME_KEYWORDS = (
 ORCH_ISOLATION = os.getenv("HAOYUAN_ORCH_ISOLATION", "worktree")
 ORCH_MAX_TASKS = int(os.getenv("HAOYUAN_ORCH_MAX_TASKS", "12"))
 ORCH_MAX_PARALLEL = int(os.getenv("HAOYUAN_ORCH_MAX_PARALLEL", "4"))
-ORCH_BUDGET_SEC = int(os.getenv("HAOYUAN_ORCH_BUDGET_SEC", "7200"))
+ORCH_BUDGET_SEC = int(os.getenv("HAOYUAN_ORCH_BUDGET_SEC", "172800"))
 ORCH_PORT_BASE = int(os.getenv("HAOYUAN_ORCH_PORT_BASE", "8300"))
 ORCH_PORT_STRIDE = int(os.getenv("HAOYUAN_ORCH_PORT_STRIDE", "5"))
 ORCH_WORKTREE_DIR = ".haoyuan/wt"

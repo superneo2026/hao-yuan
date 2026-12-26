@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 import threading
@@ -15,6 +16,8 @@ DEFAULTS = {
     "min_samples": "5",
     "low_success_threshold": "0.4",
 }
+
+_SIGNAL_EVENTS = frozenset({"route", "tool.end"})
 
 
 def now() -> str:
@@ -144,6 +147,14 @@ class PolicyService:
 
     # -- learning ----------------------------------------------------------
     async def on_event(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        if event_type not in _SIGNAL_EVENTS:
+            return
+        try:
+            await asyncio.to_thread(self._on_event_sync, session_id, event_type, payload)
+        except Exception:
+            pass
+
+    def _on_event_sync(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
         try:
             if not self._enabled():
                 return
@@ -220,15 +231,18 @@ class PolicyService:
             pass
 
     # -- hints -------------------------------------------------------------
-    def _tool_rows(self, task_type: str = "") -> list[dict[str, Any]]:
+    def _tool_rows(self, task_type: str = "", limit: int = 0, offset: int = 0) -> list[dict[str, Any]]:
+        params: list[Any] = []
+        if task_type:
+            sql = "SELECT * FROM tool_stats WHERE task_type=? ORDER BY attempts DESC, tool ASC"
+            params.append(task_type)
+        else:
+            sql = "SELECT * FROM tool_stats ORDER BY attempts DESC, task_type ASC, tool ASC"
+        if limit and limit > 0:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([max(1, min(int(limit), 200)), max(0, int(offset))])
         with self._lock, self._connect() as conn:
-            if task_type:
-                rows = conn.execute(
-                    "SELECT * FROM tool_stats WHERE task_type=? ORDER BY attempts DESC, tool ASC",
-                    (task_type,),
-                ).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM tool_stats ORDER BY attempts DESC, task_type ASC, tool ASC").fetchall()
+            rows = conn.execute(sql, tuple(params)).fetchall()
         return [dict(row) for row in rows]
 
     def hints_for(self, task_type: str) -> list[str]:
@@ -276,24 +290,26 @@ class PolicyService:
         except Exception:
             return ""
 
-    def overview(self) -> dict[str, Any]:
+    def overview(self, limit: int = 40, offset: int = 0) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             task_rows = conn.execute("SELECT task_type, COUNT(*) AS n FROM tool_stats GROUP BY task_type ORDER BY n DESC").fetchall()
+            tool_total = conn.execute("SELECT COUNT(*) AS n FROM tool_stats").fetchone()
             route_rows = conn.execute(
                 "SELECT * FROM route_stats ORDER BY runs DESC LIMIT 20"
             ).fetchall()
             outcome = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(success), 0) AS ok FROM outcome_log").fetchone()
         task_types = [row["task_type"] for row in task_rows[:8]]
         hints = {task: self.hints_for(task) for task in task_types}
-        rows = self._tool_rows()[:40]
+        page_size = max(1, min(int(limit or 40), 200))
+        rows = self._tool_rows(limit=page_size, offset=max(0, int(offset)))
         for row in rows:
             attempts = int(row.get("attempts") or 0)
             row["success_rate"] = round((int(row.get("successes") or 0) / attempts), 3) if attempts else 0.0
         return {
             "settings": self.settings(),
             "counts": {
-                "tools": len(rows),
-                "task_types": len(task_types),
+                "tools": int((tool_total or {})["n"] if tool_total else 0),
+                "task_types": len(task_rows),
                 "outcomes": int((outcome or {})["n"] if outcome else 0),
                 "successes": int((outcome or {})["ok"] if outcome else 0),
             },

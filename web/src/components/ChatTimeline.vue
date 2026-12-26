@@ -1,7 +1,7 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, toRaw, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { currentSession, state, toast } from '../stores/app'
+import { currentSession, loadOlderMessages, recallSessionScroll, saveSessionScroll, state, toast } from '../stores/app'
 import { openHtmlPreview } from '../composables/useHtmlPreview'
 import { t } from '../i18n'
 import { agentClass } from '../utils/agent'
@@ -27,6 +27,8 @@ const sentPreview = ref(null)
 let ticking = null
 let scrollScheduled = false
 let copiedTimer = null
+let restorePending = null
+let beforeUpdate = null
 
 function parseJson(text, fallback) {
   try {
@@ -58,7 +60,11 @@ function parseToolResult(content) {
 }
 
 function enrichTool(item) {
-  const meta = state.activity.tools[item.call_id]
+  // Read the raw activity map: tool.start/end fire constantly while a run is
+  // active, and a reactive read here invalidated the entire groups computed
+  // (re-parsing every message and re-rendering all history) on each event.
+  const raw = toRaw(state.activity)
+  const meta = (raw.tools || {})[item.call_id]
   if (meta) {
     if (item.ms === undefined && meta.ms !== undefined) item.ms = meta.ms
     if (!item.status && meta.status) item.status = meta.status
@@ -215,11 +221,14 @@ const liveText = computed(() => {
   const text = Object.values(state.live.streams).join('')
   return sameText(text, lastAssistantMessage.value?.content) ? '' : text
 })
-const liveReasoning = computed(() => {
-  const text = Object.values(state.live.reasoning).join('')
-  return sameText(text, lastAssistantMessage.value?.reasoning) ? '' : text
+const hasLiveReasoning = computed(() => {
+  const values = Object.values(state.live.reasoning)
+  if (!values.some((text) => String(text || '').trim())) return false
+  const text = values.join('')
+  return !sameText(text, lastAssistantMessage.value?.reasoning)
 })
 const liveTools = computed(() => state.live.toolOrder.map((id) => state.live.tools[id]).filter(Boolean))
+const liveProgress = computed(() => state.live.progress || null)
 
 const isBusy = computed(() => ['running', 'queued', 'waiting_input'].includes(currentSession.value?.status))
 const activeTeams = computed(() =>
@@ -237,7 +246,8 @@ const livePhase = computed(() => {
   if (status === 'waiting_input') return t('run.waitingApproval')
   if (status === 'queued') return t('run.queued')
   if (liveTools.value.some((tool) => tool.status === 'running')) return t('run.working')
-  if (liveReasoning.value && !liveText.value) return t('run.thinking')
+  if (hasLiveReasoning.value && !liveText.value) return t('run.thinking')
+  if (liveProgress.value?.phase === 'model' && !liveText.value) return t('run.working')
   return t('run.working')
 })
 const liveElapsed = computed(() => {
@@ -284,7 +294,7 @@ function groupDuration(tools) {
 }
 
 function activityVisible(id) {
-  return activityOpen.value[id] !== false
+  return activityOpen.value[id] === true
 }
 
 function toggleActivity(id, visible) {
@@ -314,9 +324,63 @@ function syncActiveQuestion() {
   activeQuestionId.value = current
 }
 
+function captureScroll(id = state.currentId) {
+  const el = scroller.value
+  if (!el || !id) return
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140
+  let anchorId = ''
+  let anchorOffset = 0
+  if (!atBottom) {
+    const top = el.getBoundingClientRect().top
+    for (const node of el.querySelectorAll('[data-entry-id]')) {
+      const rect = node.getBoundingClientRect()
+      if (rect.bottom > top) {
+        anchorId = node.getAttribute('data-entry-id') || ''
+        anchorOffset = rect.top - top
+        break
+      }
+    }
+  }
+  saveSessionScroll(id, {
+    atBottom,
+    id: anchorId,
+    offset: anchorOffset,
+    scrollTop: el.scrollTop
+  })
+}
+
+function restoreScroll(target) {
+  const el = scroller.value
+  if (!el || !target) return false
+  if (target.atBottom) {
+    autoScroll.value = true
+    scrollBottom(false)
+    return true
+  }
+  autoScroll.value = false
+  if (target.id) {
+    const raw = String(target.id).replace(/"/g, '\\"')
+    const node = el.querySelector(`[data-entry-id="${raw}"]`)
+    if (!node) return false
+    const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - (Number(target.offset) || 0)
+    el.scrollTop = Math.max(0, el.scrollTop + delta)
+    return true
+  }
+  if (Number.isFinite(Number(target.scrollTop)) && el.scrollHeight > el.clientHeight) {
+    el.scrollTop = Math.max(0, Math.min(Number(target.scrollTop), el.scrollHeight - el.clientHeight))
+    return true
+  }
+  return false
+}
+
 function onScroll() {
   autoScroll.value = atBottom()
+  if (autoScroll.value && restorePending) restorePending = null
   syncActiveQuestion()
+}
+
+function onBeforeUnload() {
+  captureScroll()
 }
 
 function onTeamUpdate() {
@@ -344,9 +408,14 @@ function jumpToQuestion(id) {
 }
 
 watch(
-  [() => state.scrollTick, liveText, liveReasoning, liveTools, () => state.messages.length],
+  [() => state.scrollTick, liveText, hasLiveReasoning, liveTools, () => state.messages.length],
   () => {
     if (autoScroll.value) scrollBottom(false)
+    else if (restorePending) {
+      nextTick(() => {
+        if (restorePending && restoreScroll(restorePending)) restorePending = null
+      })
+    }
   }
 )
 
@@ -357,14 +426,22 @@ watch(
 
 watch(
   () => state.currentId,
-  () => {
-    autoScroll.value = true
+  (id, prevId) => {
+    if (prevId && prevId !== id) captureScroll(prevId)
     liveActivityOpen.value = true
     activityOpen.value = {}
     activeQuestionId.value = ''
-    scrollBottom(false)
-    nextTick(syncActiveQuestion)
-  }
+    const saved = recallSessionScroll(id)
+    restorePending = saved && !saved.atBottom ? saved : null
+    autoScroll.value = saved ? Boolean(saved.atBottom) : true
+    nextTick(() => {
+      if (state.currentId !== id) return
+      if (restorePending && restoreScroll(restorePending)) restorePending = null
+      else if (autoScroll.value) scrollBottom(false)
+      syncActiveQuestion()
+    })
+  },
+  { immediate: true }
 )
 
 watch(
@@ -381,11 +458,43 @@ watch(
   { immediate: true }
 )
 
+onBeforeUpdate(() => {
+  const el = scroller.value
+  if (!el) return
+  beforeUpdate = {
+    height: el.scrollHeight,
+    top: el.scrollTop,
+    firstSeq: Number(state.messages[0]?.seq || 0)
+  }
+})
+
+onUpdated(() => {
+  const el = scroller.value
+  const prev = beforeUpdate
+  beforeUpdate = null
+  if (!el || !prev) return
+  if (restorePending) {
+    if (restoreScroll(restorePending)) restorePending = null
+    return
+  }
+  const firstSeq = Number(state.messages[0]?.seq || 0)
+  if (firstSeq && prev.firstSeq && firstSeq < prev.firstSeq && !autoScroll.value) {
+    // Older history was prepended: keep the currently visible content anchored.
+    el.scrollTop = prev.top + (el.scrollHeight - prev.height)
+  }
+})
+
 onMounted(() => {
-  scrollBottom(false)
-  nextTick(syncActiveQuestion)
+  window.addEventListener('beforeunload', onBeforeUnload)
+  nextTick(() => {
+    if (restorePending && restoreScroll(restorePending)) restorePending = null
+    else if (autoScroll.value) scrollBottom(false)
+    syncActiveQuestion()
+  })
 })
 onBeforeUnmount(() => {
+  captureScroll()
+  window.removeEventListener('beforeunload', onBeforeUnload)
   if (ticking) clearInterval(ticking)
   if (copiedTimer) clearTimeout(copiedTimer)
 })
@@ -507,7 +616,16 @@ function openOutputResult(result) {
       </div>
 
       <div v-else class="timeline-inner">
-        <div v-for="group in groups" :key="group.id" class="log-entry slide-up" :class="group.kind">
+        <div v-if="state.messageHasMore || state.autoLoadingOlder" class="history-load">
+          <span v-if="state.autoLoadingOlder || state.loadingOlder" class="history-load-btn" aria-live="polite">
+            <span class="spinner" style="width: 10px; height: 10px" />
+            <span>{{ t('chat.loadingOlder', {}, '自动加载更早消息中...') }}</span>
+          </span>
+          <button v-else type="button" class="history-load-btn" @click="loadOlderMessages">
+            <span>{{ t('chat.loadEarlier', {}, '加载更早消息') }}</span>
+          </button>
+        </div>
+        <div v-for="group in groups" :key="group.id" :data-entry-id="group.id" class="log-entry slide-up" :class="group.kind">
           <template v-if="group.kind === 'user'">
             <div class="log-row user-row" :data-user-id="group.id">
               <div class="log-head user-head">
@@ -558,7 +676,7 @@ function openOutputResult(result) {
               </div>
 
               <template v-for="segment in group.segments" :key="segment.id">
-                <div v-if="segment.content" class="assistant-text">
+                <div v-if="segment.content && segment.content.trim()" class="assistant-text">
                   <Markdown :content="segment.content" />
                   <div class="assistant-foot">
                     <button class="ghost-icon" :title="t('common.copy')" @click="copy(segment.content, segment.id)">
@@ -588,7 +706,7 @@ function openOutputResult(result) {
                     <span v-if="groupDuration(segment.tools)" class="tool-group-dur mono">{{ groupDuration(segment.tools) }}</span>
                     <Icon :name="activityVisible(segment.id) ? 'chevron-down' : 'chevron-right'" :size="12" />
                   </button>
-                  <div v-show="activityVisible(segment.id)" class="tool-list">
+                  <div v-if="activityVisible(segment.id)" class="tool-list">
                     <ExecutionTrace :tools="segment.tools" />
                   </div>
                 </div>
@@ -617,7 +735,7 @@ function openOutputResult(result) {
           </template>
         </div>
 
-        <div v-if="isBusy && !liveTools.length && !liveText && !liveReasoning" class="live-run">
+        <div v-if="isBusy && !liveTools.length && !liveText && !hasLiveReasoning" class="live-run">
           <span class="live-run-dot" />
           <span class="live-run-phase">{{ livePhase }}</span>
           <span v-if="liveElapsed" class="mono">{{ liveElapsed }}</span>
@@ -626,10 +744,11 @@ function openOutputResult(result) {
           <span v-if="currentSession?.model" class="live-run-model mono">{{ currentSession.model }}</span>
         </div>
 
-        <div v-if="liveTools.length || liveText || liveReasoning" class="log-entry live">
+        <div v-if="liveTools.length || liveText || hasLiveReasoning" class="log-entry live">
           <div class="log-row assistant-block live-block">
             <div class="log-head">
               <AiOrb :status="currentSession?.status || 'running'" :size="22" :rings="false" />
+              <span v-if="isBusy && !liveTools.length" class="spinner" style="width: 10px; height: 10px" />
               <span v-if="isBusy" class="live-run-phase">{{ livePhase }}</span>
               <span v-if="isBusy && liveElapsed" class="mono log-time">{{ liveElapsed }}</span>
               <span v-if="isBusy && liveTotal" class="mono log-time">{{ liveDone }}/{{ liveTotal }}</span>
@@ -652,7 +771,7 @@ function openOutputResult(result) {
                 <span v-if="isBusy" class="spinner" style="width: 10px; height: 10px" />
                 <Icon :name="liveActivityOpen ? 'chevron-down' : 'chevron-right'" :size="12" />
               </button>
-              <div v-show="liveActivityOpen" class="tool-list">
+              <div v-if="liveActivityOpen" class="tool-list">
                 <ExecutionTrace :tools="liveTools" />
               </div>
             </div>
@@ -892,6 +1011,10 @@ function openOutputResult(result) {
 .tool-group-dur { font-size: 10px; color: var(--faint); }
 .tool-list { min-width: 0; }
 
+.history-load { display: flex; justify-content: center; padding: 2px 0 10px; }
+.history-load-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--surface); color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.history-load-btn:hover:not(:disabled) { color: var(--ink); border-color: color-mix(in srgb, var(--brand) 36%, var(--line)); }
+.history-load-btn:disabled { opacity: .65; cursor: default; }
 .live-run { display: flex; align-items: center; gap: 9px; padding: 2px 2px; font-size: 11.5px; color: var(--muted); }
 .live-run-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 16%, transparent); animation: pulse 1.6s infinite; }
 .live-run-phase { font-weight: 600; color: var(--ink-2); }

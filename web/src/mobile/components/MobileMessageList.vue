@@ -1,6 +1,6 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { currentSession, loadActivity, state } from '../../stores/app'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, reactive, ref, toRaw, watch } from 'vue'
+import { currentSession, loadActivity, loadOlderMessages, recallSessionScroll, saveSessionScroll, state } from '../../stores/app'
 import { t } from '../../i18n'
 import AiOrb from '../../components/AiOrb.vue'
 import BrandLogo from '../../components/BrandLogo.vue'
@@ -17,6 +17,8 @@ const now = ref(Date.now())
 const sentPreview = ref(null)
 let ticking = null
 let scrollScheduled = false
+let restorePending = null
+let beforeUpdate = null
 
 function parseJson(text, fallback) {
   try {
@@ -42,7 +44,8 @@ function parseToolResult(content) {
 }
 
 function enrichTool(item) {
-  const meta = state.activity.tools[item.call_id]
+  const raw = toRaw(state.activity)
+  const meta = (raw.tools || {})[item.call_id]
   if (meta) {
     if (item.ms === undefined && meta.ms !== undefined) item.ms = meta.ms
     if (!item.status && meta.status) item.status = meta.status
@@ -190,8 +193,57 @@ function atBottom() {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 120
 }
 
+function captureScroll(id = state.currentId) {
+  const el = scroller.value
+  if (!el || !id) return
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+  let anchorId = ''
+  let anchorOffset = 0
+  if (!atBottom) {
+    const top = el.getBoundingClientRect().top
+    for (const node of el.querySelectorAll('[data-entry-id]')) {
+      const rect = node.getBoundingClientRect()
+      if (rect.bottom > top) {
+        anchorId = node.getAttribute('data-entry-id') || ''
+        anchorOffset = rect.top - top
+        break
+      }
+    }
+  }
+  saveSessionScroll(id, { atBottom, id: anchorId, offset: anchorOffset, scrollTop: el.scrollTop })
+}
+
+function restoreScroll(target) {
+  const el = scroller.value
+  if (!el || !target) return false
+  if (target.atBottom) {
+    autoScroll.value = true
+    scrollBottom(false)
+    return true
+  }
+  autoScroll.value = false
+  if (target.id) {
+    const raw = String(target.id).replace(/"/g, '\\"')
+    const node = el.querySelector(`[data-entry-id="${raw}"]`)
+    if (!node) return false
+    const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - (Number(target.offset) || 0)
+    el.scrollTop = Math.max(0, el.scrollTop + delta)
+    return true
+  }
+  if (Number.isFinite(Number(target.scrollTop)) && el.scrollHeight > el.clientHeight) {
+    el.scrollTop = Math.max(0, Math.min(Number(target.scrollTop), el.scrollHeight - el.clientHeight))
+    return true
+  }
+  return false
+}
+
 function onScroll() {
   autoScroll.value = atBottom()
+  if (autoScroll.value && restorePending) restorePending = null
+}
+
+function onBeforeUnload() {
+  captureScroll()
 }
 
 function scrollBottom(smooth = false) {
@@ -231,16 +283,28 @@ watch(
   [() => state.scrollTick, liveText, liveReasoning, liveTools, () => state.messages.length],
   () => {
     if (autoScroll.value) scrollBottom(false)
+    else if (restorePending) {
+      nextTick(() => {
+        if (restorePending && restoreScroll(restorePending)) restorePending = null
+      })
+    }
   }
 )
 
 watch(
   () => state.currentId,
-  (id) => {
-    autoScroll.value = true
+  (id, prevId) => {
+    if (prevId && prevId !== id) captureScroll(prevId)
     liveActivityOpen.value = false
     Object.keys(activityOpen).forEach((key) => delete activityOpen[key])
-    scrollBottom(false)
+    const saved = recallSessionScroll(id)
+    restorePending = saved && !saved.atBottom ? saved : null
+    autoScroll.value = saved ? Boolean(saved.atBottom) : true
+    nextTick(() => {
+      if (state.currentId !== id) return
+      if (restorePending && restoreScroll(restorePending)) restorePending = null
+      else if (autoScroll.value) scrollBottom(false)
+    })
     if (id && state.booted) loadActivity(id).catch(() => {})
   },
   { immediate: true }
@@ -267,8 +331,41 @@ watch(
   }
 )
 
-onMounted(() => scrollBottom(false))
+onBeforeUpdate(() => {
+  const el = scroller.value
+  if (!el) return
+  beforeUpdate = {
+    height: el.scrollHeight,
+    top: el.scrollTop,
+    firstSeq: Number(state.messages[0]?.seq || 0)
+  }
+})
+
+onUpdated(() => {
+  const el = scroller.value
+  const prev = beforeUpdate
+  beforeUpdate = null
+  if (!el || !prev) return
+  if (restorePending) {
+    if (restoreScroll(restorePending)) restorePending = null
+    return
+  }
+  const firstSeq = Number(state.messages[0]?.seq || 0)
+  if (firstSeq && prev.firstSeq && firstSeq < prev.firstSeq && !autoScroll.value) {
+    el.scrollTop = prev.top + (el.scrollHeight - prev.height)
+  }
+})
+
+onMounted(() => {
+  window.addEventListener('beforeunload', onBeforeUnload)
+  nextTick(() => {
+    if (restorePending && restoreScroll(restorePending)) restorePending = null
+    else if (autoScroll.value) scrollBottom(false)
+  })
+})
 onBeforeUnmount(() => {
+  captureScroll()
+  window.removeEventListener('beforeunload', onBeforeUnload)
   if (ticking) clearInterval(ticking)
 })
 </script>
@@ -289,8 +386,17 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-else class="m-timeline-inner">
+        <div v-if="state.messageHasMore || state.autoLoadingOlder" class="m-history-load">
+          <span v-if="state.autoLoadingOlder || state.loadingOlder" class="m-history-btn" aria-live="polite">
+            <span class="spinner m-mini-spinner" />
+            <span>{{ t('chat.loadingOlder', {}, '自动加载更早消息中...') }}</span>
+          </span>
+          <button v-else type="button" class="m-history-btn" @click="loadOlderMessages">
+            <span>{{ t('chat.loadEarlier', {}, '加载更早消息') }}</span>
+          </button>
+        </div>
         <template v-for="group in groups" :key="group.id">
-          <div v-if="group.kind === 'user'" class="m-user-row">
+          <div v-if="group.kind === 'user'" class="m-user-row" :data-entry-id="group.id">
             <div class="m-user-bubble">{{ group.content }}</div>
             <button v-if="mentionCount(group.meta)" type="button" class="m-sent-btn" @click="openSentPreview(group)">
               <Icon name="layers" :size="11" />
@@ -301,14 +407,14 @@ onBeforeUnmount(() => {
             <span v-if="timeLabel(group.created_at)" class="m-time">{{ timeLabel(group.created_at) }}</span>
           </div>
 
-          <div v-else-if="group.kind === 'turn'" class="m-ai-card">
+          <div v-else-if="group.kind === 'turn'" class="m-ai-card" :data-entry-id="group.id">
             <div class="m-ai-head">
               <AiOrb status="done" :size="22" :rings="false" />
               <span v-if="timeLabel(group.created_at)" class="m-time">{{ timeLabel(group.created_at) }}</span>
               <span v-if="group.stepCount" class="m-step-count">{{ t('run.steps') }} {{ group.stepCount }}</span>
             </div>
             <template v-for="segment in group.segments" :key="segment.id">
-              <div v-if="segment.content" class="m-ai-text">
+              <div v-if="segment.content && segment.content.trim()" class="m-ai-text">
                 <Markdown :content="segment.content" />
               </div>
               <div v-if="segment.tools.length" class="m-tool-group">
@@ -324,7 +430,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
 
-          <div v-else-if="group.kind === 'notice'" class="m-system-notice">
+          <div v-else-if="group.kind === 'notice'" class="m-system-notice" :data-entry-id="group.id">
             <div class="m-system-notice-head">
               <Icon name="network" :size="13" />
               <span>{{ t('chat.orchNotice', {}, '编排通知') }}</span>
@@ -332,7 +438,7 @@ onBeforeUnmount(() => {
             <Markdown :content="group.content" />
           </div>
 
-          <div v-else class="m-tool-only">
+          <div v-else class="m-tool-only" :data-entry-id="group.id">
             <ExecutionTrace :tools="group.tools" compact />
           </div>
         </template>
@@ -348,6 +454,7 @@ onBeforeUnmount(() => {
         <div v-if="liveTools.length || liveText || liveReasoning" class="m-ai-card live">
           <div class="m-ai-head">
             <AiOrb :status="currentSession?.status || 'running'" :size="22" :rings="false" />
+            <span v-if="isBusy && !liveTools.length" class="spinner m-mini-spinner" />
             <span v-if="isBusy" class="m-live-phase">{{ livePhase }}</span>
             <span v-if="isBusy && liveElapsed" class="m-time mono">{{ liveElapsed }}</span>
             <span v-if="isBusy && liveTools.length" class="m-step-count mono">{{ liveDone }}/{{ liveTools.length }}</span>
@@ -448,6 +555,9 @@ onBeforeUnmount(() => {
 .m-tool-count { height: 16px; padding: 0 5px; display: inline-flex; align-items: center; border-radius: 5px; background: var(--surface-3); font-size: 9.5px; color: var(--muted); }
 .m-tool-fail { color: var(--bad); font-size: 10px; }
 .m-mini-spinner { width: 10px; height: 10px; }
+.m-history-load { display: flex; justify-content: center; padding: 2px 0 10px; }
+.m-history-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--surface); color: var(--muted); font-size: 12px; }
+.m-history-btn:disabled { opacity: .65; }
 .m-tool-only { align-self: stretch; }
 .m-live-status { display: flex; align-items: center; gap: 8px; padding: 2px 4px; color: var(--muted); font-size: 11.5px; }
 .m-live-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--agent, var(--brand)); box-shadow: 0 0 0 4px color-mix(in srgb, var(--agent, var(--brand)) 16%, transparent); animation: pulse 1.6s infinite; }

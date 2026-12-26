@@ -46,6 +46,38 @@ The user may send new requirements while you are still working. Treat them as pa
 """
 
 
+OUTPUT_DESTINATION_RULES = """# Platform output destination (metadata, not message text)
+The user selected the platform's `#` output target for THIS turn. The typed message and the selected output target are two separate channels; together they form one request.
+- If the user's message only names a destination and looks cut off — e.g. "输出方案到", "输出到", "保存到", "放到", "写到", "导出到" — it is NOT a truncated message and NOT a missing path. The destination is the selected platform output target below. Treat the destination as already provided.
+- NEVER say the message is truncated and NEVER ask the user to supply or complete a file path.
+- Preserve the user's real semantic intent and the prior conversation unchanged. Infer WHAT to output from the current message plus earlier turns (for example, "输出方案到" after a discussion about a plan means: output that discussed plan here). Do not replace the requested topic with a different one.
+"""
+
+
+def output_target_prompt(mode: str) -> str:
+    """Prompt block explaining a platform-selected `#` output target (kb/html)."""
+    value = (mode or "").strip().lower()
+    if value not in {"kb", "html"}:
+        return ""
+    common = "\n\n" + OUTPUT_DESTINATION_RULES
+    if value == "kb":
+        return common + """
+# Output target: knowledge base document (platform-managed)
+The selected destination is a knowledge base document (and only the knowledge base; do NOT write a workspace file). Write the COMPLETE, well-structured deliverable directly in your final reply in Markdown — do not just summarize it.
+CRITICAL: Do NOT create, write, edit, or move any files in the workspace; do NOT run shell commands to write files; do NOT output workspace file paths or say you saved a file. The platform stores your final reply into the knowledge base automatically.
+Ignore any older repository/file-delivery playbook instructions when they conflict with this output target.
+"""
+    return common + """
+# Output target: standalone HTML page (platform-managed)
+The selected destination is a standalone HTML page (and only that page; do NOT write a workspace file). Your FIRST reply for this turn must already be the final deliverable: ONE complete, self-contained HTML document inside a single ```html fenced code block. Do not reply with an ordinary Markdown summary first and do not plan to convert it later.
+Your FINAL reply MUST contain ONE complete, self-contained HTML document inside a single ```html fenced code block.
+CRITICAL: Do NOT create, write, edit, or move any .html/.md/other files in the workspace; do NOT run shell commands to write or screenshot files; do NOT mention or output any workspace file path. The platform automatically extracts your ```html block and saves it into its own dedicated data directory (the data directory's ai-html-pages) and registers a knowledge base link record.
+Requirements: start with <!DOCTYPE html>, include <html lang="zh-CN">, meta viewport, embedded <style> and optional vanilla <script>; use a modern, beautiful, responsive visual design with thoughtful typography, spacing, colors, cards, and interactions; include real content from the user's request and conversation context rather than placeholder text; avoid external build steps and avoid depending on local files.
+Do not wrap the page in explanations after the code block; put at most a one-line summary before/after it.
+Ignore any older repository/file-delivery playbook instructions when they conflict with this output target.
+"""
+
+
 QUICK_RESEARCH_RULES = """# Quick research mode (T1, cheapest useful answer)
 - The user asked a research/overview question without requesting a file, page, deployment or explicitly deep investigation. Answer directly in the user's language: conclusion first, then key facts/options, then a short source list.
 - Budget: at most 4 web_fetch calls and 8 tool calls total. Prefer official docs and primary sources. Never fetch the same URL twice. If a fetch fails or times out, do not retry it: use what you know and label that part unverified.

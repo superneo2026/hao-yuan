@@ -57,6 +57,38 @@ def test_general_chat_mock(client):
     assert '"type": "delta"' in stream.text or '"type": "message.saved"' in stream.text
 
 
+def test_stream_run_id_replays_only_selected_run(client):
+    session = client.post("/api/sessions", json={"kind": "general", "title": "run replay"}).json()["data"]
+    sid = session["id"]
+    client.post(f"/api/sessions/{sid}/messages", json={"content": "hello"})
+    wait_status(client, sid)
+    client.post(f"/api/sessions/{sid}/messages", json={"content": "hello again"})
+    run_ids: set[str] = set()
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        events = client.get(f"/api/sessions/{sid}/events").json()["data"]
+        run_ids = {e.get("run_id") for e in events if e.get("run_id")}
+        current = client.get(f"/api/sessions/{sid}").json()["data"]["session"]
+        if len(run_ids) >= 2 and current["status"] in ("done", "error"):
+            break
+        time.sleep(0.08)
+    assert len(run_ids) >= 2
+    target = sorted(run_ids)[-1]
+    stream = client.get(f"/api/sessions/{sid}/stream", params={"after_id": 0, "run_id": target})
+    assert stream.status_code == 200
+    assert '"type": "stream.end"' in stream.text
+    seen = 0
+    for line in stream.text.splitlines():
+        if not line.startswith("data: "):
+            continue
+        payload = json.loads(line[6:])
+        if payload.get("type") == "stream.end":
+            continue
+        assert payload.get("run_id") == target, payload
+        seen += 1
+    assert seen > 0
+
+
 def test_stream_msg_id_matches_persisted_message(client):
     session = client.post("/api/sessions", json={"kind": "general", "title": "stream ids"}).json()["data"]
     client.post(f"/api/sessions/{session['id']}/messages", json={"content": "hello"})

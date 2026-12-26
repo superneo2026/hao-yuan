@@ -29,8 +29,8 @@ async def overview():
 
 
 @router.get("/evolution-model/samples")
-async def samples(limit: int = 50):
-    return ok(core.get_service().samples(limit))
+async def samples(limit: int = 50, offset: int = 0):
+    return ok(core.get_service().samples(limit, offset=offset))
 
 
 @router.put("/evolution-model/settings")

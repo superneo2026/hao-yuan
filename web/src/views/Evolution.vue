@@ -1,9 +1,12 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { t } from '../i18n'
 import Icon from '../components/Icon.vue'
+import Pager from '../components/Pager.vue'
 import { toast } from '../stores/app'
+
+const PAGE_SIZES = [5, 10, 20, 50]
 
 const overview = ref(null)
 const memories = ref([])
@@ -21,6 +24,21 @@ const selectedProfile = ref('')
 const memoryForm = reactive({ text: '', scope: 'user', workspace: '' })
 const skillFilter = ref('all')
 const fileInput = ref(null)
+const memoryPage = ref(1)
+const memoryPageSize = ref(10)
+const memoryTotal = ref(0)
+const skillPage = ref(1)
+const skillPageSize = ref(10)
+const proposalPage = ref(1)
+const proposalPageSize = ref(10)
+const activityPage = ref(1)
+const activityPageSize = ref(10)
+const activityTotal = ref(0)
+const policyPage = ref(1)
+const policyPageSize = ref(10)
+const modelSamplePage = ref(1)
+const modelSamplePageSize = ref(10)
+const modelSamples = ref([])
 
 const settings = computed(() => overview.value?.settings || {})
 const counts = computed(() => overview.value?.counts || {})
@@ -89,6 +107,27 @@ const filteredSkills = computed(() => {
   return rows
 })
 
+function paged(rows, page, size) {
+  const total = rows.length
+  const pages = Math.max(1, Math.ceil(total / size))
+  const current = Math.min(Math.max(1, page), pages)
+  const start = (current - 1) * size
+  return { total, pages, page: current, items: rows.slice(start, start + size) }
+}
+
+const memoryPages = computed(() => Math.max(1, Math.ceil(memoryTotal.value / memoryPageSize.value)))
+const skillPager = computed(() => paged(filteredSkills.value, skillPage.value, skillPageSize.value))
+const proposalPager = computed(() => paged(proposals.value, proposalPage.value, proposalPageSize.value))
+const activityPages = computed(() => Math.max(1, Math.ceil(activityTotal.value / activityPageSize.value)))
+const policyTotal = computed(() => Number(policy.value?.counts?.tools || 0))
+const policyPages = computed(() => Math.max(1, Math.ceil(policyTotal.value / policyPageSize.value)))
+const modelSampleTotal = computed(() => Number(modelLayer.value?.counts?.samples || 0))
+const modelSamplePages = computed(() => Math.max(1, Math.ceil(modelSampleTotal.value / modelSamplePageSize.value)))
+
+watch(skillFilter, () => {
+  skillPage.value = 1
+})
+
 function safeCall(promise) {
   return promise.catch(() => null)
 }
@@ -96,32 +135,160 @@ function safeCall(promise) {
 async function load() {
   loading.value = true
   try {
-    const [ov, mem, sk, prop, act, pl, pol, arch, mod] = await Promise.all([
+    const memoryOffset = (memoryPage.value - 1) * memoryPageSize.value
+    const activityOffset = (activityPage.value - 1) * activityPageSize.value
+    const policyOffset = (policyPage.value - 1) * policyPageSize.value
+    const sampleOffset = (modelSamplePage.value - 1) * modelSamplePageSize.value
+    const [ov, mem, sk, prop, act, pl, pol, arch, mod, ms] = await Promise.all([
       api.evolutionOverview(),
-      api.evolutionMemories(),
+      api.evolutionMemories({ limit: memoryPageSize.value, offset: memoryOffset }),
       api.evolutionSkills(),
       api.evolutionProposals({ status: 'pending' }),
-      api.evolutionActivity(60),
+      api.evolutionActivity({ limit: activityPageSize.value, offset: activityOffset }),
       safeCall(api.plugins()),
-      safeCall(api.evolutionPolicyOverview()),
+      safeCall(api.evolutionPolicyOverview({ limit: policyPageSize.value, offset: policyOffset })),
       safeCall(api.evolutionArchOverview()),
-      safeCall(api.evolutionModelOverview())
+      safeCall(api.evolutionModelOverview()),
+      safeCall(api.evolutionModelSamples({ limit: modelSamplePageSize.value, offset: sampleOffset }))
     ])
     overview.value = ov
-    memories.value = mem || []
+    memoryTotal.value = Number(ov?.counts?.memories || 0)
+    const memPages = Math.max(1, Math.ceil(memoryTotal.value / memoryPageSize.value))
+    if (memoryPage.value > memPages) {
+      memoryPage.value = memPages
+      const rows = await safeCall(api.evolutionMemories({ limit: memoryPageSize.value, offset: (memPages - 1) * memoryPageSize.value }))
+      memories.value = rows || []
+    } else {
+      memories.value = mem || []
+    }
+    activityTotal.value = Number(ov?.counts?.mutations || 0)
+    const actPages = Math.max(1, Math.ceil(activityTotal.value / activityPageSize.value))
+    if (activityPage.value > actPages) {
+      activityPage.value = actPages
+      const rows = await safeCall(api.evolutionActivity({ limit: activityPageSize.value, offset: (actPages - 1) * activityPageSize.value }))
+      activity.value = rows || []
+    } else {
+      activity.value = act || []
+    }
     skills.value = sk || []
     proposals.value = prop || []
-    activity.value = act || []
     plugins.value = pl || []
     policy.value = pol || null
+    if (pol) {
+      const total = Number(pol.counts?.tools || 0)
+      const pages = Math.max(1, Math.ceil(total / policyPageSize.value))
+      if (policyPage.value > pages) {
+        policyPage.value = pages
+        const rows = await safeCall(api.evolutionPolicyOverview({ limit: policyPageSize.value, offset: (pages - 1) * policyPageSize.value }))
+        if (rows) policy.value = rows
+      }
+    }
     architecture.value = arch || null
     modelLayer.value = mod || null
+    modelSamples.value = ms || mod?.recent_samples || []
+    const sampleTotal = Number(mod?.counts?.samples || 0)
+    const samplePages = Math.max(1, Math.ceil(sampleTotal / modelSamplePageSize.value))
+    if (modelSamplePage.value > samplePages) {
+      modelSamplePage.value = samplePages
+      const rows = await safeCall(api.evolutionModelSamples({ limit: modelSamplePageSize.value, offset: (samplePages - 1) * modelSamplePageSize.value }))
+      modelSamples.value = rows || mod?.recent_samples || []
+    }
     if (arch?.settings?.active_profile) selectedProfile.value = arch.settings.active_profile
   } catch (error) {
     toast(error.message, 'bad')
   } finally {
     loading.value = false
   }
+}
+
+async function loadMemories() {
+  try {
+    const offset = (memoryPage.value - 1) * memoryPageSize.value
+    memories.value = (await api.evolutionMemories({ limit: memoryPageSize.value, offset })) || []
+  } catch (error) {
+    toast(error.message, 'bad')
+  }
+}
+
+function changeMemoryPage(page) {
+  memoryPage.value = page
+  loadMemories()
+}
+
+function changeMemoryPageSize(size) {
+  memoryPageSize.value = size
+  memoryPage.value = 1
+  loadMemories()
+}
+
+async function loadActivity() {
+  try {
+    const offset = (activityPage.value - 1) * activityPageSize.value
+    activity.value = (await api.evolutionActivity({ limit: activityPageSize.value, offset })) || []
+  } catch (error) {
+    toast(error.message, 'bad')
+  }
+}
+
+function changeActivityPage(page) {
+  activityPage.value = page
+  loadActivity()
+}
+
+function changeActivityPageSize(size) {
+  activityPageSize.value = size
+  activityPage.value = 1
+  loadActivity()
+}
+
+function changeSkillPageSize(size) {
+  skillPageSize.value = size
+  skillPage.value = 1
+}
+
+function changeProposalPageSize(size) {
+  proposalPageSize.value = size
+  proposalPage.value = 1
+}
+
+async function loadPolicy() {
+  try {
+    const offset = (policyPage.value - 1) * policyPageSize.value
+    policy.value = (await api.evolutionPolicyOverview({ limit: policyPageSize.value, offset })) || null
+  } catch (error) {
+    toast(error.message, 'bad')
+  }
+}
+
+function changePolicyPage(page) {
+  policyPage.value = page
+  loadPolicy()
+}
+
+function changePolicyPageSize(size) {
+  policyPageSize.value = size
+  policyPage.value = 1
+  loadPolicy()
+}
+
+async function loadModelSamples() {
+  try {
+    const offset = (modelSamplePage.value - 1) * modelSamplePageSize.value
+    modelSamples.value = (await api.evolutionModelSamples({ limit: modelSamplePageSize.value, offset })) || []
+  } catch (error) {
+    toast(error.message, 'bad')
+  }
+}
+
+function changeModelSamplePage(page) {
+  modelSamplePage.value = page
+  loadModelSamples()
+}
+
+function changeModelSamplePageSize(size) {
+  modelSamplePageSize.value = size
+  modelSamplePage.value = 1
+  loadModelSamples()
 }
 
 async function toggleLayer(pluginName) {
@@ -227,6 +394,7 @@ async function addMemory() {
   try {
     await api.evolutionAddMemory({ text, scope: memoryForm.scope, workspace: memoryForm.workspace })
     memoryForm.text = ''
+    memoryPage.value = 1
     toast(t('evolution.memorySaved', {}, '记忆已保存'), 'good')
     await load()
   } catch (error) {
@@ -513,7 +681,7 @@ onMounted(load)
               <h3>{{ t('evolution.memoryTitle', {}, '长期记忆') }}</h3>
               <p>{{ t('evolution.memoryDesc', {}, '偏好、纠错与项目约定；下次任务自动参考，可随时编辑或删除。') }}</p>
             </div>
-            <span class="count-pill">{{ memories.length }}</span>
+            <span class="count-pill">{{ memoryTotal }}</span>
           </div>
           <div class="memory-form">
             <textarea v-model="memoryForm.text" class="input evo-input" rows="2" :placeholder="t('evolution.memoryPlaceholder', {}, '例如：以后回答默认用中文，代码注释保持简洁。')" />
@@ -548,6 +716,15 @@ onMounted(load)
               <p>{{ t('evolution.noMemory', {}, '暂无记忆。告诉豪源“记住…”，或在任务后自动沉淀。') }}</p>
             </div>
           </div>
+          <Pager
+            :page="memoryPage"
+            :pages="memoryPages"
+            :total="memoryTotal"
+            :page-size="memoryPageSize"
+            :sizes="PAGE_SIZES"
+            @update:page="changeMemoryPage"
+            @change-size="changeMemoryPageSize"
+          />
         </section>
 
         <section class="panel-card">
@@ -563,7 +740,7 @@ onMounted(load)
             </div>
           </div>
           <div class="list">
-            <div v-for="skill in filteredSkills" :key="skill.name" class="row-item">
+            <div v-for="skill in skillPager.items" :key="skill.name" class="row-item">
               <div class="row-main">
                 <div class="row-title-line">
                   <span class="row-text">{{ skill.title || skill.name }}</span>
@@ -587,6 +764,15 @@ onMounted(load)
               <p>{{ t('evolution.noSkills', {}, '暂无技能。') }}</p>
             </div>
           </div>
+          <Pager
+            :page="skillPage"
+            :pages="skillPager.pages"
+            :total="skillPager.total"
+            :page-size="skillPageSize"
+            :sizes="PAGE_SIZES"
+            @update:page="skillPage = $event"
+            @change-size="changeSkillPageSize"
+          />
         </section>
 
         <section class="panel-card">
@@ -598,7 +784,7 @@ onMounted(load)
             <span class="count-pill" :class="{ warn: proposals.length }">{{ proposals.length }}</span>
           </div>
           <div class="list compact">
-            <div v-for="item in proposals" :key="item.id" class="row-item">
+            <div v-for="item in proposalPager.items" :key="item.id" class="row-item">
               <div class="row-main">
                 <div class="row-text">{{ proposalTitle(item) }}<span v-if="item.name"> · {{ item.name }}</span></div>
                 <div class="row-desc">{{ proposalText(item) }}</div>
@@ -614,6 +800,15 @@ onMounted(load)
               <p>{{ t('evolution.noProposals', {}, '暂无待确认提案。') }}</p>
             </div>
           </div>
+          <Pager
+            :page="proposalPage"
+            :pages="proposalPager.pages"
+            :total="proposalPager.total"
+            :page-size="proposalPageSize"
+            :sizes="PAGE_SIZES"
+            @update:page="proposalPage = $event"
+            @change-size="changeProposalPageSize"
+          />
         </section>
 
         <section class="panel-card">
@@ -622,7 +817,7 @@ onMounted(load)
               <h3>{{ t('evolution.activityTitle', {}, '最近动态') }}</h3>
               <p>{{ t('evolution.activityDesc', {}, '每一次记忆、技能、设置变更都有记录，可追溯可回滚。') }}</p>
             </div>
-            <span class="count-pill">{{ activity.length }}</span>
+            <span class="count-pill">{{ activityTotal }}</span>
           </div>
           <div class="list compact">
             <div v-for="item in activity" :key="item.id" class="activity-row">
@@ -636,6 +831,15 @@ onMounted(load)
               <p>{{ t('evolution.noActivity', {}, '暂无动态。') }}</p>
             </div>
           </div>
+          <Pager
+            :page="activityPage"
+            :pages="activityPages"
+            :total="activityTotal"
+            :page-size="activityPageSize"
+            :sizes="PAGE_SIZES"
+            @update:page="changeActivityPage"
+            @change-size="changeActivityPageSize"
+          />
         </section>
       </div>
     </section>
@@ -673,6 +877,15 @@ onMounted(load)
             <p>{{ t('evolution.policyEmpty', {}, '暂无足够样本。完成同类任务后会自动学习工具成功率与失败规避策略。') }}</p>
           </div>
         </div>
+        <Pager
+          :page="policyPage"
+          :pages="policyPages"
+          :total="policyTotal"
+          :page-size="policyPageSize"
+          :sizes="PAGE_SIZES"
+          @update:page="changePolicyPage"
+          @change-size="changePolicyPageSize"
+        />
       </template>
       <div v-else class="empty wide-empty">
         <span class="empty-icon"><Icon name="zap" :size="20" /></span>
@@ -755,7 +968,7 @@ onMounted(load)
           <div><b>{{ modelLayer.exports?.length || 0 }}</b><span>{{ t('evolution.exportRecords', {}, '导出记录') }}</span></div>
         </div>
         <div class="sample-list">
-          <div v-for="row in modelLayer.recent_samples || []" :key="row.id" class="sample-row">
+          <div v-for="row in modelSamples" :key="row.id" class="sample-row">
             <div class="sample-head">
               <span class="tag">{{ row.task_type }}</span>
               <span class="tag" :class="row.success ? 'good' : 'bad'">{{ row.success ? t('evolution.success', {}, '成功') : t('evolution.failed', {}, '失败') }}</span>
@@ -768,6 +981,15 @@ onMounted(load)
             <p>{{ t('evolution.modelEmpty', {}, '暂无样本。开启模型层插件后，完成真实任务会自动采集训练样本。') }}</p>
           </div>
         </div>
+        <Pager
+          :page="modelSamplePage"
+          :pages="modelSamplePages"
+          :total="modelSampleTotal"
+          :page-size="modelSamplePageSize"
+          :sizes="PAGE_SIZES"
+          @update:page="changeModelSamplePage"
+          @change-size="changeModelSamplePageSize"
+        />
       </template>
       <div v-else class="empty wide-empty">
         <span class="empty-icon"><Icon name="sparkles" :size="20" /></span>

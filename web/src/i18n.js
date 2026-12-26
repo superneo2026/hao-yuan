@@ -274,7 +274,11 @@ const EXTRA_I18N = {
   'delivery.stateNone': { 'zh-CN': '未部署', 'zh-TW': '未部署', en: 'Not deployed' },
   'delivery.source': { 'zh-CN': '来源 {source}', 'zh-TW': '來源 {source}', en: 'Source {source}' },
   'delivery.copied': { 'zh-CN': '已复制', 'zh-TW': '已複製', en: 'Copied' },
-  'delivery.copyFailed': { 'zh-CN': '复制失败', 'zh-TW': '複製失敗', en: 'Copy failed' }
+  'delivery.copyFailed': { 'zh-CN': '复制失败', 'zh-TW': '複製失敗', en: 'Copy failed' },
+  'evolution.pageInfo': { 'zh-CN': '第 {page} / {pages} 页 · 共 {total} 条', 'zh-TW': '第 {page} / {pages} 頁 · 共 {total} 條', en: 'Page {page} / {pages} · {total} total' },
+  'evolution.perPage': { 'zh-CN': '{n} 条/页', 'zh-TW': '{n} 條/頁', en: '{n} / page' },
+  'evolution.prevPage': { 'zh-CN': '上一页', 'zh-TW': '上一頁', en: 'Previous' },
+  'evolution.nextPage': { 'zh-CN': '下一页', 'zh-TW': '下一頁', en: 'Next' }
 }
 
 export function t(key, params = {}, fallback = null) {

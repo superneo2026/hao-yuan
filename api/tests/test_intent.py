@@ -5,6 +5,7 @@ import json
 from core.runtime import (
     AgentRuntime,
     detect_kind,
+    has_explicit_work_evidence,
     is_casual_chat,
     is_data_query,
     is_information_request,
@@ -76,10 +77,32 @@ def test_non_technical_personal_consultations_are_casual():
         "如何改变世界",
         "帮我规划一下职业发展",
         "你觉得这个方案合理吗",
+        "AI时代，我适合开发什么软件产品，获得第一桶金",
+        "作为程序员，我适合做什么副业",
+        "现在开发什么软件产品比较赚钱",
     ):
         assert is_casual_chat(text), text
         assert not is_information_request(text), text
         assert not needs_write(text, False, "dev", True), text
+
+
+def test_explicit_work_evidence_requires_concrete_target():
+    for text in (
+        "AI时代，我适合开发什么软件产品，获得第一桶金",
+        "现在开发软件赚钱吗",
+        "我想开发一个 APP",
+    ):
+        assert not has_explicit_work_evidence(text), text
+    for text in (
+        "帮我实现登录功能",
+        "修复登录 bug",
+        "写个脚本",
+        "优化一下这个函数",
+        "做个页面",
+        "在 D:\\work\\app 实现登录接口",
+        "分析这个项目并写一份报告",
+    ):
+        assert has_explicit_work_evidence(text), text
 
 
 def test_technical_implementation_requests_stay_work():
@@ -88,6 +111,9 @@ def test_technical_implementation_requests_stay_work():
         "在 D:\\work\\app 实现登录接口",
         "修复登录 bug",
         "帮我写一个财务自由规划文档保存到 D:\\note\\plan.md",
+        "帮我开发一个记账软件",
+        "写个脚本",
+        "做个页面",
     ):
         assert not is_casual_chat(text), text
         assert needs_write(text, False, "dev", True), text
@@ -146,6 +172,23 @@ def test_reference_path_named_review_does_not_disable_writes():
     text = "参考 D:\\work\\review\\notes.md 修复登录 bug"
     assert not read_only_requested(text)
     assert needs_write(text, False, "dev", True)
+
+
+def test_reference_repo_read_only_does_not_block_scoped_write_task():
+    text = (
+        "开发豪源官网：\n"
+        "- 产品仓库（只读参考）：D:\\Env\\git-299\\hao-yuan；禁止写入、提交、切换分支或启停其中服务。\n"
+        "- 唯一根目录：D:\\Env\\test\\haoyuan-test\\{年-月-日}\\site\\{时间戳}\\\n"
+        "- 权限沙盒：仅允许写入唯一项目根目录；产品仓库只读。\n"
+        "- 前端目录 web，Vue3，无后端，纯静态；自测并部署后告知访问链接。"
+    )
+    assert not read_only_requested(text)
+    assert needs_write(text, False, "dev", True)
+
+
+def test_whole_task_read_only_wording_still_holds():
+    text = "只做分析，不要修改代码，把评估报告导出到 D:\\work\\git\\html\\tts\\report.html"
+    assert read_only_requested(text)
 
 
 def test_explicit_output_overrides_read_only_wording():

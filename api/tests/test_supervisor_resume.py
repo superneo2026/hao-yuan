@@ -78,6 +78,18 @@ def _clean_state(monkeypatch):
     supervisor.reset_resume_state()
 
 
+def test_resumable_error_covers_transient_network_failures():
+    for text in (
+        "model response first chunk timeout (180s)",
+        "HTTP 429 rate limit exceeded",
+        "Connection reset by peer",
+        "model stream interrupted after partial output",
+        "503 Service Unavailable",
+        "temporarily unavailable",
+    ):
+        assert supervisor._resumable_error(text), text
+
+
 def test_resumable_error_whitelist():
     assert supervisor._resumable_error("max steps reached")
     assert supervisor._resumable_error("stale: no progress")

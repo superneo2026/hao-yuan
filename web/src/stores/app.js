@@ -6,6 +6,41 @@ import { i18n, setLocale, t } from '../i18n'
 
 const LAST_SESSION = 'hy.lastSession'
 const ACTIVITY_EVENT_LIMIT = 800
+const MESSAGE_PAGE_SIZE = 80
+const SCROLL_MEMORY_KEY = 'hy.scrollMemory.v1'
+const SCROLL_MEMORY_LIMIT = 40
+
+function loadScrollMemory() {
+  try {
+    const parsed = safeJson(sessionStorage.getItem(SCROLL_MEMORY_KEY), {})
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+const scrollMemory = loadScrollMemory()
+
+export function saveSessionScroll(id, value) {
+  if (!id || !value || typeof value !== 'object') return
+  scrollMemory[id] = value
+  const keys = Object.keys(scrollMemory)
+  while (keys.length > SCROLL_MEMORY_LIMIT) {
+    const oldest = keys.shift()
+    delete scrollMemory[oldest]
+  }
+  try {
+    sessionStorage.setItem(SCROLL_MEMORY_KEY, JSON.stringify(scrollMemory))
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+export function recallSessionScroll(id) {
+  if (!id) return null
+  const value = scrollMemory[id]
+  return value && typeof value === 'object' ? value : null
+}
 const THEME = 'hy.theme.v2'
 const SIDEBAR = 'hy.sidebar'
 const OPEN_TABS = 'hy.openTabs.v1'
@@ -17,6 +52,12 @@ function safeJson(text, fallback) {
   } catch {
     return fallback
   }
+}
+
+function parseTimeMs(value) {
+  if (!value) return 0
+  const stamp = Date.parse(String(value).replace(' ', 'T'))
+  return Number.isFinite(stamp) ? stamp : 0
 }
 
 function sessionIdFromHash() {
@@ -48,6 +89,9 @@ export const state = reactive({
   })(),
   session: null,
   messages: [],
+  messageHasMore: false,
+  loadingOlder: false,
+  autoLoadingOlder: false,
   switching: false,
   delivery: null,
   artifacts: [],
@@ -64,7 +108,8 @@ export const state = reactive({
     route: null,
     skills: [],
     skillHow: '',
-    notices: []
+    notices: [],
+    progress: null
   },
   scrollTick: 0,
   toasts: [],
@@ -271,10 +316,113 @@ const prefetching = new Set()
 export function prefetchSession(id) {
   if (!id || id === state.currentId || sessionCache.has(id) || prefetching.has(id)) return
   prefetching.add(id)
-  api.messages(id)
-    .then((messages) => cacheSet(id, { messages: messages || [] }))
+  api.messages(id, { limit: MESSAGE_PAGE_SIZE })
+    .then((messages) => {
+      const rows = messages || []
+      cacheSet(id, { messages: rows, messageHasMore: rows.length >= MESSAGE_PAGE_SIZE })
+    })
     .catch(() => {})
     .finally(() => prefetching.delete(id))
+}
+
+function applyMessageTail(rows) {
+  const next = Array.isArray(rows) ? rows : []
+  const existing = state.messages || []
+  const firstNew = Number(next[0]?.seq || 0)
+  const older = firstNew > 0
+    ? existing.filter((item) => {
+        const seq = Number(item.seq || 0)
+        return seq > 0 && seq < firstNew
+      })
+    : []
+  if (!existing.length || !older.length) {
+    state.messages = next
+    state.messageHasMore = next.length >= MESSAGE_PAGE_SIZE
+    return
+  }
+  const ids = new Set(next.map((item) => item.id))
+  const keep = older.filter((item) => !ids.has(item.id))
+  state.messages = [...keep, ...next]
+}
+
+async function fetchOlderPage(id, token) {
+  const first = state.messages.find((item) => Number(item.seq || 0) > 0)
+  const before = Number(first?.seq || 0)
+  if (!before) {
+    state.messageHasMore = false
+    return 0
+  }
+  const rows = await api.messages(id, { limit: MESSAGE_PAGE_SIZE, before })
+  if (state.currentId !== id || token !== requestToken) return -1
+  const list = Array.isArray(rows) ? rows : []
+  if (!list.length) {
+    state.messageHasMore = false
+    return 0
+  }
+  const ids = new Set(state.messages.map((item) => item.id))
+  const older = list.filter((item) => !ids.has(item.id))
+  state.messages = [...older, ...state.messages]
+  state.messageHasMore = list.length >= MESSAGE_PAGE_SIZE
+  cacheSet(id, { messages: state.messages, messageHasMore: state.messageHasMore })
+  state.scrollTick++
+  return list.length
+}
+
+async function loadOlderMessagesInternal(silent = false) {
+  const id = state.currentId
+  if (!id || !state.messageHasMore) return 0
+  if (!silent && state.loadingOlder) return 0
+  if (silent && state.autoLoadingOlder) {
+    // The background backfill loop owns the pagination cursor.
+  }
+  const token = requestToken
+  if (!silent) state.loadingOlder = true
+  try {
+    return await fetchOlderPage(id, token)
+  } catch {
+    return 0
+  } finally {
+    if (!silent && state.currentId === id) state.loadingOlder = false
+  }
+}
+
+export async function loadOlderMessages() {
+  return loadOlderMessagesInternal(false)
+}
+
+let historyBackfillToken = 0
+
+function scheduleHistoryBackfill(id, token) {
+  const my = ++historyBackfillToken
+  if (!id || !state.messageHasMore) {
+    state.autoLoadingOlder = false
+    return
+  }
+  state.autoLoadingOlder = true
+  window.setTimeout(async () => {
+    if (state.currentId !== id || token !== requestToken || my !== historyBackfillToken) return
+    if (!state.messageHasMore) {
+      if (state.currentId === id && my === historyBackfillToken) state.autoLoadingOlder = false
+      return
+    }
+    try {
+      while (
+        state.currentId === id &&
+        token === requestToken &&
+        my === historyBackfillToken &&
+        state.messageHasMore
+      ) {
+        const count = await fetchOlderPage(id, token)
+        if (count <= 0) break
+        // Yield to the browser between pages so scrolling / clicking stay smooth.
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+    } catch {
+      /* keep the manual retry button available if backfill fails */
+    } finally {
+      if (state.currentId === id && my === historyBackfillToken) state.autoLoadingOlder = false
+    }
+  }, 120)
 }
 
 function updateSessionInList(patch) {
@@ -330,8 +478,19 @@ function applyEvent(event) {
       }
       updateSessionInList({ id: sessionId, status: payload.status, error: payload.error })
       if (payload.status === 'running' && !state.activity.startedAt) state.activity.startedAt = Date.now()
-      if (payload.status === 'done' || payload.status === 'error') state.activity.endedAt = Date.now()
+      if (payload.status === 'done' || payload.status === 'error') {
+        state.activity.endedAt = Date.now()
+        state.live.progress = null
+      }
       if (payload.status === 'done' || payload.status === 'error') scheduleRefresh()
+      break
+    }
+    case 'run.progress': {
+      state.live.progress = { ...payload, at: Date.now() }
+      if (!state.activity.startedAt) {
+        const elapsed = Math.max(0, Number(payload.elapsed_s) || 0)
+        state.activity.startedAt = Date.now() - elapsed * 1000
+      }
       break
     }
     case 'delta': {
@@ -377,7 +536,9 @@ function applyEvent(event) {
         // id differed, which rendered the same reply twice until the next refresh.
         state.live.streams = {}
         state.live.reasoning = {}
+        state.live.progress = null
         state.scrollTick++
+        break
       } else if (payload.role === 'system') {
         if (!state.messages.some((item) => item.id === msgId)) {
           state.messages.push({
@@ -515,6 +676,7 @@ function applyEvent(event) {
         if (state.session) state.session = { ...state.session, delivery }
       }
       if (state.session) state.session = { ...state.session, status: 'done' }
+      state.live.progress = null
       scheduleRefresh()
       break
     }
@@ -525,12 +687,16 @@ function applyEvent(event) {
     }
     case 'session.cleared': {
       state.messages = []
+      state.messageHasMore = false
+      state.loadingOlder = false
+      state.autoLoadingOlder = false
       state.delivery = null
       state.artifacts = []
       state.live.streams = {}
       state.live.reasoning = {}
       state.live.tools = {}
       state.live.toolOrder = []
+      state.live.progress = null
       state.activity = { tools: {}, steps: 0, startedAt: 0, endedAt: 0 }
       break
     }
@@ -594,13 +760,14 @@ function stopSessionStream() {
   }
 }
 
-function startSessionStream(sessionId, afterId = 0) {
+function startSessionStream(sessionId, afterId = 0, runId = '') {
   stopSessionStream()
   if (!sessionId) return
   state.connection = 'connecting'
   sessionStream = createSessionStream({
     sessionId,
     afterId,
+    runId,
     onEvent: applyEvent,
     onStatus: (value) => {
       state.connection = value === 'connected' ? 'connected' : 'connecting'
@@ -705,11 +872,15 @@ function clearCurrentSession() {
   state.currentId = ''
   state.session = null
   state.messages = []
+  state.messageHasMore = false
+  state.loadingOlder = false
+  state.autoLoadingOlder = false
   state.switching = false
   state.delivery = null
   state.artifacts = []
   state.plan = { title: '', steps: [] }
   state.live.approvals = []
+  state.live.progress = null
   state.runs = []
   state.activity = { tools: {}, steps: 0, startedAt: 0, endedAt: 0 }
   localStorage.removeItem(LAST_SESSION)
@@ -956,6 +1127,11 @@ export async function selectSession(id, navigate = true, options = {}) {
   state.live.notices = []
   state.live.route = null
   state.live.skills = []
+  state.live.progress = null
+  state.messageHasMore = false
+  state.loadingOlder = false
+  state.autoLoadingOlder = false
+  historyBackfillToken++
   state.delivery = null
   state.runs = []
   state.activity = { tools: {}, steps: 0, startedAt: 0, endedAt: 0 }
@@ -993,6 +1169,7 @@ export async function selectSession(id, navigate = true, options = {}) {
   if (cached) {
     state.session = cached.session || (listed ? { ...listed } : null)
     state.messages = cached.messages || []
+    state.messageHasMore = Boolean(cached.messageHasMore ?? (state.messages.length >= MESSAGE_PAGE_SIZE))
     state.delivery = cached.delivery || cached.session?.delivery || listed?.delivery || null
     state.artifacts = cached.artifacts || []
     state.snapshots = cached.snapshots || []
@@ -1016,13 +1193,13 @@ export async function selectSession(id, navigate = true, options = {}) {
   // reader waits on, so paint messages the moment they land instead of blocking
   // them on artifacts/snapshots/session detail. requestToken guards against a
   // slower response from a session we have already navigated away from.
-  const messagesPromise = api.messages(id).then((messages) => {
+  const messagesPromise = api.messages(id, { limit: MESSAGE_PAGE_SIZE }).then((messages) => {
     if (token !== requestToken) return
-    const rows = messages || []
-    state.messages = rows
+    applyMessageTail(messages || [])
     state.switching = false
     state.scrollTick++
-    cacheSet(id, { messages: rows })
+    cacheSet(id, { messages: state.messages, messageHasMore: state.messageHasMore })
+    scheduleHistoryBackfill(id, token)
   })
 
   const sessionPromise = api.session(id).then((detail) => {
@@ -1043,7 +1220,23 @@ export async function selectSession(id, navigate = true, options = {}) {
       plan: state.plan,
       delivery: state.delivery
     })
-    startSessionStream(id, detail.session.last_event_id || 0)
+    // On a page refresh during an active run, replay that run's events from the
+    // beginning so the live text/tools/progress are restored instead of waiting
+    // for the final message. Also restore the start timestamp for the timer.
+    const liveRun = (detail.runs || []).find((run) => {
+      const status = String(run.status || '').toLowerCase()
+      return run.finished !== true && ['running', 'queued', 'waiting_input'].includes(status)
+    })
+    if (liveRun) {
+      const startedAt = parseTimeMs(liveRun.started_at || liveRun.created_at)
+      const steps = Number(liveRun.step_count) || 0
+      state.activity = {
+        ...state.activity,
+        startedAt: startedAt || state.activity.startedAt || Date.now(),
+        steps: Math.max(state.activity.steps || 0, steps)
+      }
+    }
+    startSessionStream(id, liveRun ? 0 : (detail.session.last_event_id || 0), liveRun?.id || '')
     if (state.rightPanelOpen) loadActivity(id).catch(() => {})
   })
 
@@ -1123,23 +1316,25 @@ export async function refreshCurrent() {
     updateSessionInList(detail.session)
     state.plan = safeJson(detail.session.plan, { title: '', steps: [] })
     const [messages, artifacts, snapshotData] = await Promise.all([
-      api.messages(id),
+      api.messages(id, { limit: MESSAGE_PAGE_SIZE }),
       api.artifacts(id),
       api.snapshots(id)
     ])
     if (state.currentId !== id) return
-    state.messages = messages
+    applyMessageTail(messages || [])
     state.artifacts = artifacts
     state.snapshots = snapshotData?.snapshots || []
     cacheSet(id, {
       session: detail.session,
       plan: state.plan,
       messages: state.messages,
+      messageHasMore: state.messageHasMore,
       artifacts,
       snapshots: state.snapshots,
       runs: state.runs,
       delivery: state.delivery
     })
+    scheduleHistoryBackfill(id, requestToken)
     if (['done', 'error', 'idle'].includes(detail.session.status)) {
       state.live.streams = {}
       state.live.reasoning = {}
@@ -1383,9 +1578,12 @@ export async function clearMessages() {
   if (!state.currentId) return
   await api.clearSession(state.currentId)
   state.messages = []
+  state.messageHasMore = false
+  state.loadingOlder = false
+  state.autoLoadingOlder = false
   state.artifacts = []
   state.snapshots = []
-  cacheSet(state.currentId, { messages: [], artifacts: [], snapshots: [] })
+  cacheSet(state.currentId, { messages: [], messageHasMore: false, artifacts: [], snapshots: [] })
   toast(t('toast.conversationCleared'), 'good')
 }
 

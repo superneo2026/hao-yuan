@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -16,6 +17,8 @@ DEFAULTS = {
     "base_model": "Qwen3.5-2B",
     "local_endpoint": "",
 }
+
+_SIGNAL_EVENTS = frozenset({"route", "tool.start", "usage", "done", "error"})
 
 PENDING_NOTE = "模型层自进化训练待优化上线（当前 Demo 链路只采集经验样本并导出 JSONL）"
 
@@ -142,6 +145,14 @@ class ModelService:
 
     # -- demo collection chain --------------------------------------------
     async def on_event(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        if event_type not in _SIGNAL_EVENTS:
+            return
+        try:
+            await asyncio.to_thread(self._on_event_sync, session_id, event_type, payload)
+        except Exception:
+            pass
+
+    def _on_event_sync(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
         try:
             if not self._enabled():
                 return
@@ -249,9 +260,12 @@ class ModelService:
             pass
 
     # -- demo API ----------------------------------------------------------
-    def samples(self, limit: int = 50) -> list[dict[str, Any]]:
+    def samples(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute("SELECT * FROM samples ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),)).fetchall()
+            rows = conn.execute(
+                "SELECT * FROM samples ORDER BY id DESC LIMIT ? OFFSET ?",
+                (max(1, min(limit, 500)), max(0, int(offset))),
+            ).fetchall()
         out = []
         for row in rows:
             item = dict(row)

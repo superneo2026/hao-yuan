@@ -51,6 +51,7 @@ from configs.configs import (
     REPO_MAP_ENABLED,
     RUN_MAX_PROMPT_TOKENS,
     SHELL_TIMEOUT_MAX,
+    TOOL_HEARTBEAT_SEC,
     SUBAGENT_ENABLED,
     SUBAGENT_MAX_STEPS,
     SUBAGENT_SUMMARY_CHARS,
@@ -142,6 +143,7 @@ from core.intent import (
     _INFO_SUBJECT_RE,
     is_information_request,
     read_only_requested,
+    has_explicit_work_evidence,
     needs_write,
     _OUTPUT_HINT_RE,
     _CLAUSE_BREAK_RE,
@@ -170,7 +172,13 @@ from core.intent import (
     written_deliverable_targets,
     _render_audit_urls,
 )
-from core.prompts import DOCUMENT_RULES, QUICK_RESEARCH_RULES, RESEARCH_RULES, SYSTEM_RULES
+from core.prompts import (
+    DOCUMENT_RULES,
+    QUICK_RESEARCH_RULES,
+    RESEARCH_RULES,
+    SYSTEM_RULES,
+    output_target_prompt,
+)
 from core.task_contract import TaskContract, allowed_tool_names as contract_tool_names, build_contract
 from core.tool_text import extract_text_tool_calls
 
@@ -837,7 +845,11 @@ class AgentRuntime:
         output_targets = [] if output_task else list(contract.output_targets if contract else [])
         if not output_targets and not output_task and write_required:
             output_targets = extract_output_targets(user_text, workspace)
-        requirements = {} if output_task else requirements_mod.extract_requirements(user_text, workspace)
+        requirements = (
+            {}
+            if output_task or not contract.allow_write
+            else requirements_mod.extract_requirements(user_text, workspace)
+        )
         if orch_role in ("research", "reviewer"):
             # Research/review workers report findings back to the writer; they must
             # not be forced to reproduce the final deliverable file.
@@ -903,31 +915,9 @@ class AgentRuntime:
                 + host_info
                 + "\nUse this information to answer the user's question directly. Do not claim you cannot access system information."
             )
-        if output_mode == "kb":
-            system += (
-                "\n\n# Output target: knowledge base document (platform-managed)\n"
-                "The user chose `#` output to save this reply as a knowledge base document. "
-                "Write the COMPLETE, well-structured deliverable directly in your final reply in Markdown — do not just summarize it. "
-                "CRITICAL: Do NOT create, write, edit, or move any files in the workspace; do NOT run shell commands to write files; "
-                "do NOT output workspace file paths or say you saved a file. The platform stores your final reply into the knowledge base automatically. "
-                "Ignore any older repository/file-delivery playbook instructions when they conflict with this output target."
-            )
-        elif output_mode == "html":
-            system += (
-                "\n\n# Output target: standalone HTML page (platform-managed)\n"
-                "The user chose `#` output to generate a polished standalone HTML page. "
-                "Even when this is a follow-up question in an existing conversation, do NOT reply with an ordinary Markdown summary; "
-                "convert the requested content into a complete standalone HTML page. "
-                "Your FINAL reply MUST contain ONE complete, self-contained HTML document inside a single ```html fenced code block. "
-                "CRITICAL: Do NOT create, write, edit, or move any .html/.md/other files in the workspace; do NOT run shell commands to write or screenshot files; "
-                "do NOT mention or output any workspace file path. The platform automatically extracts your ```html block and saves it into its own dedicated data directory "
-                "(the data directory's ai-html-pages) and registers a knowledge base link record. "
-                "Requirements: start with <!DOCTYPE html>, include <html lang=\"zh-CN\">, meta viewport, embedded <style> and optional vanilla <script>; "
-                "use a modern, beautiful, responsive visual design with thoughtful typography, spacing, colors, cards, and interactions; "
-                "include real content from the user's request rather than placeholder text; avoid external build steps and avoid depending on local files. "
-                "Do not wrap the page in explanations after the code block; put at most a one-line summary before/after it. "
-                "Ignore any older repository/file-delivery playbook instructions when they conflict with this output target."
-            )
+        target_prompt = output_target_prompt(output_mode)
+        if target_prompt:
+            system += "\n" + target_prompt
         recent, summary, cursor = await self.context.load(session)
         if summary:
             system += "\n\n--- Compressed history memory ---\n" + summary
@@ -1105,9 +1095,13 @@ class AgentRuntime:
             "completion": None,
         }
         tier_budgets = dict(contract.budgets or {})
-        max_total = AGENT_MAX_TOTAL_STEPS
-        if tier_budgets.get("max_steps"):
-            max_total = min(max_total, int(tier_budgets["max_steps"]) * 4)
+        # 0 means no fixed cap. A positive AGENT_MAX_TOTAL_STEPS still caps all
+        # tiers when explicitly configured.
+        max_total = int(AGENT_MAX_TOTAL_STEPS) if int(AGENT_MAX_TOTAL_STEPS or 0) > 0 else 0
+        tier_steps = int(tier_budgets.get("max_steps") or 0)
+        if tier_steps > 0:
+            tier_total = tier_steps * 4
+            max_total = tier_total if max_total <= 0 else min(max_total, tier_total)
         session = await self.storage.get_session(session_id) or session
 
         while True:
@@ -1151,7 +1145,7 @@ class AgentRuntime:
                 )
                 break
             if state["step"] >= AGENT_MAX_STEPS:
-                if state["total_steps"] < max_total:
+                if max_total <= 0 or state["total_steps"] < max_total:
                     state["rollovers"] += 1
                     state["step"] = 0
                     await self.emit(
@@ -1160,11 +1154,16 @@ class AgentRuntime:
                         {"segment": state["rollovers"], "total_steps": state["total_steps"]},
                         run_id,
                     )
+                    progress_label = (
+                        f"{state['total_steps']}/{max_total} steps"
+                        if max_total > 0
+                        else f"{state['total_steps']} steps total"
+                    )
                     messages.append(
                         {
                             "role": "user",
                             "content": (
-                                f"[system] Segment budget reached ({state['total_steps']}/{max_total} steps). "
+                                f"[system] Segment budget reached ({progress_label}). "
                                 "Continue from exactly where you left off; do not repeat completed work or "
                                 f"re-read unchanged files. Segment {state['rollovers'] + 1}."
                             ),
@@ -1192,6 +1191,7 @@ class AgentRuntime:
                 )
             if (
                 NO_PROGRESS_GUARD
+                and contract.tier != "T3"
                 and write_required
                 and not state["write_only"]
                 and not state["explore_budget_hit"]
@@ -1273,42 +1273,78 @@ class AgentRuntime:
             elif web_limit and state["web_fetch_calls"] >= web_limit:
                 active_tool_names = [name for name in active_tool_names if name != "web_fetch"]
             schemas = self.tools.openai_tools(self._guarded_tools(active_tool_names, state))
-            async for event in self.gateway.stream(
-                provider, model, messages, schemas, thinking, strict=bool(state.get("strict_route"))
-            ):
-                event_type = event.get("type")
-                if event_type == "reasoning":
-                    await self.emit(session_id, "reasoning", {"msg_id": msg_id, "text": event.get("text")}, run_id)
-                elif event_type == "delta":
-                    await self.emit(session_id, "delta", {"msg_id": msg_id, "text": event.get("text")}, run_id)
-                elif event_type == "tool_call_ready":
-                    info = event.get("call") or {}
-                    name = str(info.get("name") or "")
-                    call_id = str(info.get("id") or "")
-                    args = info.get("arguments")
-                    if (
-                        name in _EARLY_TOOLS
-                        and call_id
-                        and isinstance(args, dict)
-                        and call_id not in early_tasks
-                    ):
-                        spec = self.tools.get(name)
-                        if spec and spec.readonly and not spec.confirm:
-                            early_tasks[call_id] = asyncio.create_task(
-                                self._execute_one(
-                                    session,
-                                    ToolCall(call_id=call_id, name=name, arguments=args),
-                                    run_id,
-                                    state,
+            stream_started = time.monotonic()
+            stream_last = stream_started
+            stream_chars = 0
+
+            async def _progress_heartbeat() -> None:
+                nonlocal stream_last
+                while True:
+                    await asyncio.sleep(1.0)
+                    now_mono = time.monotonic()
+                    if now_mono - stream_last < 2.0:
+                        continue
+                    await self.emit(
+                        session_id,
+                        "run.progress",
+                        {
+                            "msg_id": msg_id,
+                            "step": state["total_steps"],
+                            "phase": "model",
+                            "elapsed_s": round(now_mono - stream_started, 1),
+                            "text_chars": stream_chars,
+                        },
+                        run_id,
+                    )
+                    stream_last = now_mono
+
+            heartbeat_task = asyncio.create_task(_progress_heartbeat())
+            try:
+                async for event in self.gateway.stream(
+                    provider, model, messages, schemas, thinking, strict=bool(state.get("strict_route"))
+                ):
+                    stream_last = time.monotonic()
+                    event_type = event.get("type")
+                    if event_type == "reasoning":
+                        stream_chars += len(str(event.get("text") or ""))
+                        await self.emit(session_id, "reasoning", {"msg_id": msg_id, "text": event.get("text")}, run_id)
+                    elif event_type == "delta":
+                        stream_chars += len(str(event.get("text") or ""))
+                        await self.emit(session_id, "delta", {"msg_id": msg_id, "text": event.get("text")}, run_id)
+                    elif event_type == "tool_call_ready":
+                        info = event.get("call") or {}
+                        name = str(info.get("name") or "")
+                        call_id = str(info.get("id") or "")
+                        args = info.get("arguments")
+                        if (
+                            name in _EARLY_TOOLS
+                            and call_id
+                            and isinstance(args, dict)
+                            and call_id not in early_tasks
+                        ):
+                            spec = self.tools.get(name)
+                            if spec and spec.readonly and not spec.confirm:
+                                early_tasks[call_id] = asyncio.create_task(
+                                    self._execute_one(
+                                        session,
+                                        ToolCall(call_id=call_id, name=name, arguments=args),
+                                        run_id,
+                                        state,
+                                    )
                                 )
-                            )
-                elif event_type == "message":
-                    message = event.get("message")
-                    usage = event.get("usage") or {}
-                    actual_provider = event.get("provider") or provider
-                    actual_model = event.get("model") or model
-                    fallbacks = event.get("fallbacks") or []
-                    finish_reason = event.get("finish_reason") or finish_reason
+                    elif event_type == "message":
+                        message = event.get("message")
+                        usage = event.get("usage") or {}
+                        actual_provider = event.get("provider") or provider
+                        actual_model = event.get("model") or model
+                        fallbacks = event.get("fallbacks") or []
+                        finish_reason = event.get("finish_reason") or finish_reason
+            finally:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             if message is None:
                 raise RuntimeError("model returned no message")
 
@@ -1631,6 +1667,9 @@ class AgentRuntime:
                         return state
                 requirement_issues = await self._requirement_advisory(session, state)
                 if requirement_issues:
+                    if self._tool_budget_spent(state):
+                        reason = "tool budget exhausted before requirements were met: " + "; ".join(requirement_issues)[:500]
+                        return await self._fail_incomplete(session, run_id, state, reason)
                     nudges = int(state.get("requirement_nudges") or 0) + 1
                     state["requirement_nudges"] = nudges
                     if nudges <= 3:
@@ -1811,6 +1850,20 @@ class AgentRuntime:
             tool_limit = int(tier_budgets.get("max_tool_calls") or 0)
             web_limit = int(tier_budgets.get("max_web_fetch") or 0)
             for call in parsed_calls:
+                prior_count = call_prior.get(call.call_id, 0)
+                will_suppress = bool(
+                    NO_PROGRESS_GUARD
+                    and (
+                        (call.name in _DUPLICATE_TOOLS and prior_count >= REPEAT_TOOL_LIMIT)
+                        or call.call_id in suppressed_paths
+                        or (state.get("write_only") and call.name in READONLY_TOOLS)
+                    )
+                )
+                if will_suppress:
+                    # Duplicate / over-read / write-only-blocked calls are no-ops:
+                    # they must not eat the tool budget or produce noisy work.
+                    state["suppressed_calls"] = int(state.get("suppressed_calls") or 0) + 1
+                    continue
                 state["tool_calls"] += 1
                 if tool_limit and state["tool_calls"] > tool_limit:
                     contract_blocked[call.call_id] = (
@@ -1904,7 +1957,7 @@ class AgentRuntime:
                             if target not in state["reference_outputs"]:
                                 state["reference_outputs"].append(target)
                     await self._register_change_artifact(session_id, call, result)
-                if call.name == "run_shell" and result.ok:
+                if call.name == "run_shell" and result.ok and not result.suppressed:
                     command = str(call.arguments.get("command") or "")
                     if command:
                         state["shell_calls"].append(command)
@@ -2021,6 +2074,9 @@ class AgentRuntime:
                                 return state
                             requirement_issues = await self._requirement_advisory(session, state)
                             if requirement_issues:
+                                if self._tool_budget_spent(state):
+                                    reason = "tool budget exhausted before requirements were met: " + "; ".join(requirement_issues)[:500]
+                                    return await self._fail_incomplete(session, run_id, state, reason)
                                 nudges = int(state.get("requirement_nudges") or 0) + 1
                                 state["requirement_nudges"] = nudges
                                 if nudges <= 3:
@@ -2760,7 +2816,6 @@ class AgentRuntime:
     async def _execute_one(self, session: dict[str, Any], call: ToolCall, run_id: str, state: dict[str, Any]) -> ToolResult:
         session_id = session["id"]
         workspace = session.get("workspace") or ""
-        await self.emit(session_id, "tool.start", {"call_id": call.call_id, "tool": call.name, "args": call.arguments}, run_id)
         started = time.monotonic()
         blocked_reason = (state.get("_contract_blocked") or {}).get(call.call_id)
         if blocked_reason:
@@ -2772,20 +2827,6 @@ class AgentRuntime:
                 summary="blocked by task contract",
             )
             result.elapsed_ms = int((time.monotonic() - started) * 1000)
-            await self.emit(
-                session_id,
-                "tool.end",
-                {
-                    "call_id": call.call_id,
-                    "tool": call.name,
-                    "ok": False,
-                    "ms": result.elapsed_ms,
-                    "summary": result.summary,
-                    "error": result.error,
-                    "attempts": result.attempts,
-                },
-                run_id,
-            )
             return result
         prior = (state.get("_call_prior") or {}).get(call.call_id, 0)
         suppressed: ToolResult | None = None
@@ -2825,10 +2866,14 @@ class AgentRuntime:
                 summary="duplicate call suppressed",
                 suppressed=True,
             )
-        spec = self.tools.get(call.name)
         if suppressed is not None:
-            result = suppressed
-        elif not spec:
+            # No-op duplicate/over-read calls must not emit tool.start/tool.end
+            # noise or make the supervisor think the run is stuck repeating.
+            suppressed.elapsed_ms = int((time.monotonic() - started) * 1000)
+            return suppressed
+        await self.emit(session_id, "tool.start", {"call_id": call.call_id, "tool": call.name, "args": call.arguments}, run_id)
+        spec = self.tools.get(call.name)
+        if not spec:
             result = ToolResult(call_id=call.call_id, name=call.name, ok=False, error=f"unknown tool: {call.name}", summary="unknown tool")
         elif call.name == "task" and SUBAGENT_ENABLED:
             if bool((call.arguments or {}).get("background")):
@@ -2916,15 +2961,44 @@ class AgentRuntime:
         effects = state.get("effects") or {}
         if call.name in IDEMPOTENT_TOOLS and call.call_id in effects:
             return ToolResult(call_id=call.call_id, name=call.name, ok=True, result=effects[call.call_id], summary="restored prior effect")
+        session_id = session.get("id") or ""
+        run_id = state.get("run_id") or ""
         ctx = ToolContext(
             runtime=self,
             session=session,
             workspace=workspace,
             call=call,
             emit=self.emit,
-            run_id=state.get("run_id") or "",
+            run_id=run_id,
         )
-        result = await self.tools.execute(call, ctx, timeout_s=self._call_timeout(call))
+        heartbeat = None
+        if TOOL_HEARTBEAT_SEC and TOOL_HEARTBEAT_SEC > 0:
+            tool_started = time.monotonic()
+
+            async def _tool_heartbeat() -> None:
+                while True:
+                    await asyncio.sleep(max(1.0, float(TOOL_HEARTBEAT_SEC)))
+                    await self.emit(
+                        session_id,
+                        "tool.progress",
+                        {
+                            "call_id": call.call_id,
+                            "tool": call.name,
+                            "elapsed_s": round(time.monotonic() - tool_started, 1),
+                        },
+                        run_id,
+                    )
+
+            heartbeat = asyncio.create_task(_tool_heartbeat())
+        try:
+            result = await self.tools.execute(call, ctx, timeout_s=self._call_timeout(call))
+        finally:
+            if heartbeat is not None:
+                heartbeat.cancel()
+                try:
+                    await heartbeat
+                except (asyncio.CancelledError, Exception):
+                    pass
         if isinstance(result.result, str):
             result.result = redact_text(result.result)
         elif result.result is not None:
@@ -3055,8 +3129,19 @@ class AgentRuntime:
         await self.storage.update_session(session_id, status="error", error=reason[:500])
         return state
 
+    def _tool_budget_spent(self, state: dict[str, Any]) -> bool:
+        contract = state.get("contract")
+        budgets = contract.get("budgets") if isinstance(contract, dict) else None
+        limit = int((budgets or {}).get("max_tool_calls") or 0)
+        return bool(limit and int(state.get("tool_calls") or 0) >= limit)
+
     async def _requirement_advisory(self, session: dict[str, Any], state: dict[str, Any]) -> list[str]:
         """Verify explicit user constraints (folder layout, sections, deploy-info)."""
+        contract = state.get("contract")
+        if isinstance(contract, dict) and not contract.get("allow_write", True):
+            # Read-only/chat contracts cannot write deploy-info.json or project
+            # files; demanding them would trap the run in an impossible audit loop.
+            return []
         reqs = state.get("requirements")
         if not isinstance(reqs, dict) or not reqs:
             reqs = requirements_mod.extract_requirements(

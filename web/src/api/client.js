@@ -269,14 +269,17 @@ export const api = {
   evolutionProposals: (params = {}) => request(`/api/evolution/proposals${qs(params)}`),
   evolutionApproveProposal: (id) => request(`/api/evolution/proposals/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify({}) }),
   evolutionRejectProposal: (id) => request(`/api/evolution/proposals/${encodeURIComponent(id)}/reject`, { method: 'POST', body: JSON.stringify({}) }),
-  evolutionActivity: (limit = 50) => request(`/api/evolution/activity${qs({ limit })}`),
+  evolutionActivity: (params = 50) => {
+    const query = params && typeof params === 'object' ? params : { limit: params }
+    return request(`/api/evolution/activity${qs(query)}`)
+  },
   evolutionSettings: () => request('/api/evolution/settings'),
   evolutionSaveSettings: (body) => request('/api/evolution/settings', { method: 'PUT', body: JSON.stringify(body) }),
   evolutionRunCurator: (body = {}) => request('/api/evolution/curator/run', { method: 'POST', body: JSON.stringify(body) }),
   evolutionExport: () => request('/api/evolution/export'),
   evolutionImport: (payload) => request('/api/evolution/import', { method: 'POST', body: JSON.stringify({ payload }) }),
 
-  evolutionPolicyOverview: () => request('/api/evolution-policy/overview'),
+  evolutionPolicyOverview: (params = {}) => request(`/api/evolution-policy/overview${qs(params)}`),
   evolutionPolicySaveSettings: (body) => request('/api/evolution-policy/settings', { method: 'PUT', body: JSON.stringify(body) }),
   evolutionPolicyReset: () => request('/api/evolution-policy/reset', { method: 'POST', body: JSON.stringify({}) }),
   evolutionArchOverview: () => request('/api/evolution-architecture/overview'),
@@ -286,6 +289,7 @@ export const api = {
   evolutionArchReject: (id) => request(`/api/evolution-architecture/suggestions/${encodeURIComponent(id)}/reject`, { method: 'POST', body: JSON.stringify({}) }),
   evolutionArchRollback: () => request('/api/evolution-architecture/rollback', { method: 'POST', body: JSON.stringify({}) }),
   evolutionModelOverview: () => request('/api/evolution-model/overview'),
+  evolutionModelSamples: (params = {}) => request(`/api/evolution-model/samples${qs(params)}`),
   evolutionModelSaveSettings: (body) => request('/api/evolution-model/settings', { method: 'PUT', body: JSON.stringify(body) }),
   evolutionModelExport: () => request('/api/evolution-model/export', { method: 'POST', body: JSON.stringify({}) }),
   evolutionModelTrain: () => request('/api/evolution-model/train', { method: 'POST', body: JSON.stringify({}) }),

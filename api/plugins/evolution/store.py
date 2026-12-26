@@ -179,7 +179,13 @@ class EvolutionStore:
         return self.get_settings()
 
     # -- memories ----------------------------------------------------------
-    def list_memories(self, scope: str = "", owner: str = "") -> list[dict[str, Any]]:
+    def list_memories(
+        self,
+        scope: str = "",
+        owner: str = "",
+        limit: int = 0,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if scope:
@@ -189,11 +195,11 @@ class EvolutionStore:
             clauses.append("owner=?")
             params.append(owner)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = self._all(
-            f"SELECT * FROM memories {where} ORDER BY pinned DESC, updated_at DESC, rowid DESC",
-            tuple(params),
-        )
-        return rows
+        sql = f"SELECT * FROM memories {where} ORDER BY pinned DESC, updated_at DESC, rowid DESC"
+        if limit and limit > 0:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([max(1, min(int(limit), 500)), max(0, int(offset))])
+        return self._all(sql, tuple(params))
 
     def get_memory(self, mid: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM memories WHERE id=?", (mid,))
@@ -391,8 +397,11 @@ class EvolutionStore:
             (actor, action, target, before_hash[:64], after_hash[:64], reason[:500], now()),
         )
 
-    def list_mutations(self, limit: int = 50) -> list[dict[str, Any]]:
-        return self._all("SELECT * FROM mutations ORDER BY id DESC LIMIT ?", (max(1, min(limit, 300)),))
+    def list_mutations(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM mutations ORDER BY id DESC LIMIT ? OFFSET ?",
+            (max(1, min(limit, 300)), max(0, int(offset))),
+        )
 
     def counts(self) -> dict[str, int]:
         def count(table: str, where: str = "") -> int:

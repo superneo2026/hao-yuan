@@ -34,6 +34,9 @@ def test_additions_do_not_interrupt():
         "另外补充一个边界条件",
         "不要中断当前任务，先修登录",
         "do not interrupt the current task, fix login first",
+        "不得停止或占用非本任务进程，只能停止本项目 deploy-info.json 记录的 PID。",
+        "开发豪源官网：产品仓库（只读参考）。沙盒约束：不得修改系统配置，不得停止或占用非本任务进程；仅允许写入本项目唯一根目录。",
+        "禁止停止其他任务进程，继续当前开发任务。",
     ):
         verdict = classify_instruction(text)
         assert verdict.kind == "addition", text

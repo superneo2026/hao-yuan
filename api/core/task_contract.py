@@ -48,13 +48,15 @@ TIER_BUDGETS: dict[str, dict[str, Any]] = {
         "max_cost_usd": 0.04,
     },
     # Deep research / full product build / deployment (explicit only).
+    # 0 means "no fixed cap". Valuable long-horizon builds (24h+) are governed
+    # by the repeat/no-progress guards instead of a fixed step/tool/wall budget.
     "T3": {
-        "max_steps": 60,
-        "max_tool_calls": 140,
-        "max_web_fetch": 28,
-        "max_wall_sec": 1800,
-        "max_prompt_tokens": 20_000_000,
-        "max_cost_usd": 0.12,
+        "max_steps": 0,
+        "max_tool_calls": 0,
+        "max_web_fetch": 0,
+        "max_wall_sec": 0,
+        "max_prompt_tokens": 0,
+        "max_cost_usd": 0,
     },
 }
 
@@ -448,6 +450,35 @@ def build_contract(
             write_required = True
     if targets and (target_is_doc or _ARTIFACT_NOUN_RE.search(value)):
         write_required = True
+    if write_required and not intent_mod.has_explicit_work_evidence(value, targets):
+        # Keyword-only hints (e.g. topic words like "开发/软件") must not grant
+        # write/shell/workspace-scan permissions. Fall back to safe chat so the
+        # model can answer or ask a clarifying question instead of scanning the
+        # user's workspace.
+        return TaskContract(
+            intent="chat",
+            tier="T0",
+            deliverable="reply",
+            kind="general",
+            task_type="general",
+            level="simple",
+            write_required=False,
+            qa=False,
+            inspect=False,
+            casual=True,
+            lite=True,
+            research_mode="",
+            doc_mode=False,
+            allow_workspace_scan=False,
+            allow_write=False,
+            allow_shell=False,
+            allow_deploy=False,
+            output_targets=[],
+            budgets=dict(TIER_BUDGETS["T0"]),
+            acceptance=["answer_in_chat"],
+            assumptions=["未检测到明确的写文件/改代码证据，默认按对话处理，不扫描工作区也不写文件。"],
+            reasons=["keyword-only write hint without explicit evidence -> safe chat"],
+        )
     doc_mode = False
     if write_required:
         doc_mode = intent_mod.wants_document_workflow(value, write_required, kind, targets)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 import threading
@@ -212,6 +213,14 @@ class ArchitectureService:
 
     # -- learning / routing ------------------------------------------------
     async def on_event(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        if event_type != "route":
+            return
+        try:
+            await asyncio.to_thread(self._on_event_sync, session_id, event_type, payload)
+        except Exception:
+            pass
+
+    def _on_event_sync(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
         try:
             if not self._enabled():
                 return

@@ -299,6 +299,8 @@ def wants_document_workflow(text: str, write_required: bool, kind: str, output_t
         return True
     if any(hint in (text or "") for hint in CODE_WORK_INTENT) or _CODE_RE.search(text or ""):
         return False
+    if _APP_BUILD_RE.search(text or ""):
+        return False
     research = bool(_RESEARCH_HINTS.search(text or "")) or wants_web_tools(text or "")
     for target in output_targets:
         lowered = target.lower()
@@ -506,6 +508,21 @@ _READ_ONLY_HINTS_EN = re.compile(
 # Path/URL-ish tokens are stripped before hint matching so words inside a path
 # never count as intent.
 _PATH_TOKEN_RE = re.compile(r"[^\s\"'<>|，。；、）】]*[\\/][^\s\"'<>|，。；、）】]*")
+# A task may mark a *reference* repo as read-only while explicitly allowing
+# writes to its own output directory ("仅允许写入唯一项目根目录"). The scoped
+# allow-write clause must win over the reference-only "只读" wording.
+_WRITE_SCOPE_RE = re.compile(
+    r"(?:仅|只)?允许(?:写入|创建|修改)|(?:可|可以)(?:写入|创建|修改)|"
+    r"(?:写入|创建|新建)(?:到|至)?\s*(?:唯一|本项目|项目|独立)?\s*(?:根)?目录",
+    re.I,
+)
+# Full app builds (Vue3/Vite/npm/backend/database) are coding deliverables, not
+# document-workflow deliverables even if they mention competitor comparisons.
+_APP_BUILD_RE = re.compile(
+    r"\bvue3?\b|\bvite\b|\bnuxt\b|\breact\b|\bnext\.?js\b|\bpackage\.json\b|\bnpm\b|\bpnpm\b|\byarn\b|"
+    r"前端(?:目录|采用|使用|开发|项目)|后端|数据库|全栈|前后端|fastapi|sqlite|express|flask|django",
+    re.I,
+)
 
 # Personal/career/health/etc. consultations use change verbs such as "实现"
 # ("实现财务自由") without being coding work. Only let such verbs imply a
@@ -525,12 +542,97 @@ _LIFE_ADVICE_HINTS = (
     "财务自由", "财富自由", "自由", "人生", "职业", "生涯", "生活", "成长", "自律", "习惯",
     "焦虑", "迷茫", "改变世界", "价值观", "幸福", "健康", "减肥", "健身", "学习计划", "读书",
     "副业", "创业", "赚钱", "收入", "存钱", "理财", "未来", "规划人生", "个人发展", "职业规划", "程序员",
+    "第一桶金", "变现", "财富",
 )
 _ADVICE_QUESTION_RE = re.compile(
     r"你觉得|你认为|是否合理|合理吗|可行吗|值得吗|该不该|要不要|建议|怎么看|看法|怎么办|如何选择|"
     r"能不能实现|能实现吗|现实吗|靠谱吗",
     re.I,
 )
+# Advisory questions such as "我适合开发什么软件产品" contain change verbs
+# (开发/做/学) and generic nouns (软件/产品) but are not instructions to modify
+# a workspace. Concrete code/workspace targets ("修复登录 bug", "写个脚本",
+# "保存到 D:\x") below still keep them as real tasks.
+_ADVICE_INTENT_RE = re.compile(
+    r"适合(?:我|自己)?(?:做|学|选|从事|进入|打造|创建|开发|写|搞|干)|"
+    r"(?:该|应该|值得|要不要|该不该|建议|推荐).{0,10}(?:开发|做|学|选|从事|打造|创建|写|搞|干)|"
+    r"(?:开发|做|学|选|从事|打造|创建|写|搞|干)什么.{0,10}(?:软件|产品|项目|方向|领域|工具|应用|东西)|"
+    r"(?:什么|哪个).{0,6}(?:方向|领域|产品|软件|项目).{0,6}(?:适合|好|赚钱|有前景)|"
+    r"如何选择|怎么选|选哪个方向|有什么方向",
+    re.I,
+)
+_CONCRETE_TECH_TARGET_RE = re.compile(
+    r"文件|目录|路径|代码|源码|仓库|项目代码|接口|模块|组件|服务|进程|端口|配置|日志|分支|"
+    r"数据库|数据表|脚本|测试|部署|上线|报错|异常|修复|安装|运行|启动|停止|构建|编译|调试|"
+    r"\b(?:bug|error|api|sql|json|html|css|js|py|file|path|repo|code|script|deploy|test)\b|"
+    r"\.[a-z0-9]{1,6}\b",
+    re.I,
+)
+
+
+def _is_advice_consultation(value: str) -> bool:
+    if not _ADVICE_INTENT_RE.search(value):
+        return False
+    return not _CONCRETE_TECH_TARGET_RE.search(value)
+
+
+# Conservative permission evidence: a write task must point at something real
+# (a path/output target, a workspace/code reference, an explicit imperative, or a
+# concrete deliverable). Bare topic words such as "开发/软件" must never grant
+# write/shell/workspace-scan permissions on their own.
+_WORKSPACE_EVIDENCE_RE = re.compile(
+    r"这个仓库|该仓库|本仓库|这个项目|该项目|本项目|当前项目|仓库|项目代码|源码|代码库|工作区|"
+    r"这个文件|当前目录|本地目录|本地文件|整个项目|"
+    r"\b(?:repo|repository|workspace|codebase|project)\b",
+    re.I,
+)
+_CONCRETE_DELIVERABLE_RE = re.compile(
+    r"文件|目录|路径|代码|源码|仓库|功能|接口|模块|组件|页面|网页|网站|站点|小程序|脚本|"
+    r"报告|文档|方案|计划|表格|数据库|数据表|测试|配置|日志|报错|异常|bug|error|"
+    r"\.(?:py|js|ts|tsx|jsx|vue|html?|css|scss|json|ya?ml|md|sql|sh|bat|ps1|go|rs|java|cpp?|h)\b",
+    re.I,
+)
+_REQUEST_PREFIX_RE = re.compile(
+    r"^(?:请|帮我|帮忙|麻烦你?|给我|替我|代为|直接|先|然后|再|请你|麻烦)\s*",
+    re.I,
+)
+_IMPERATIVE_WORK_START_RE = re.compile(
+    r"^(?:修复|修好|修一下|调试|实现|开发|重构|编写|写|创建|新建|制作|做|生成|设计|优化|"
+    r"修改|改|调整|替换|更新|升级|删除|删掉|移除|去掉|清理|整理|重命名|移动|复制|安装|部署|"
+    r"配置|设置|启动|停止|重启|迁移|回滚|提交|推送|合并|拉取|补齐|补充|加上|添加|增加|测试|排查|"
+    r"\b(?:fix|create|write|add|implement|refactor|update|modify|delete|remove|build|generate|"
+    r"design|optimize|deploy|install|test|change|adjust|replace)\b)",
+    re.I,
+)
+
+
+def has_explicit_work_evidence(text: str, targets: list[str] | None = None) -> bool:
+    """True when the request explicitly points at workspace/artifact work."""
+    if targets:
+        return True
+    value = (text or "").strip()
+    if not value:
+        return False
+    if _PLAN_INTENT_RE.search(value) or _RESEARCH_ARTIFACT_RE.search(value):
+        return True
+    if _PATH_RE.search(value) or _PATH_TOKEN_RE.search(value) or _CODE_RE.search(value):
+        return True
+    if _WORKSPACE_EVIDENCE_RE.search(value):
+        return True
+    if _REQUEST_MARK_RE.search(value) and (
+        _MUTATION_INTENT_RE.search(value) or _CONCRETE_DELIVERABLE_RE.search(value)
+    ):
+        return True
+    stripped = _REQUEST_PREFIX_RE.sub("", value)
+    if _IMPERATIVE_WORK_START_RE.match(stripped):
+        return True
+    if (
+        _MUTATION_INTENT_RE.search(value)
+        and _CONCRETE_DELIVERABLE_RE.search(value)
+        and not _ADVICE_INTENT_RE.search(value)
+    ):
+        return True
+    return False
 
 
 def _is_non_technical_consultation(text: str) -> bool:
@@ -541,6 +643,8 @@ def _is_non_technical_consultation(text: str) -> bool:
         return False
     if _PATH_RE.search(value) or _PATH_TOKEN_RE.search(value) or _CODE_RE.search(value):
         return False
+    if _is_advice_consultation(value):
+        return True
     tech_value = re.sub(r"程序员|程序媛|开发者|工程师|码农", " ", value)
     if _TECH_CONTEXT_RE.search(tech_value):
         return False
@@ -625,9 +729,14 @@ def is_information_request(text: str) -> bool:
 
 def read_only_requested(text: str) -> bool:
     value = _PATH_TOKEN_RE.sub(" ", text or "")
-    if any(hint in value for hint in _READ_ONLY_HINTS_CN):
-        return True
-    return bool(_READ_ONLY_HINTS_EN.search(value))
+    hinted = any(hint in value for hint in _READ_ONLY_HINTS_CN) or bool(_READ_ONLY_HINTS_EN.search(value))
+    if not hinted:
+        return False
+    # "产品仓库只读参考" scopes read-only to that reference path; it must not
+    # override an explicit write scope for this task's own output directory.
+    if _WRITE_SCOPE_RE.search(value):
+        return False
+    return True
 
 
 def needs_write(text: str, qa: bool, kind: str, workspace: bool) -> bool:

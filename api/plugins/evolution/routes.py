@@ -68,8 +68,8 @@ async def overview():
 
 
 @router.get("/evolution/memories")
-async def list_memories(scope: str = "", owner: str = ""):
-    return ok(_service().store.list_memories(scope=scope, owner=owner))
+async def list_memories(scope: str = "", owner: str = "", limit: int = 0, offset: int = 0):
+    return ok(_service().store.list_memories(scope=scope, owner=owner, limit=limit, offset=offset))
 
 
 @router.get("/evolution/memories/search")
@@ -187,8 +187,8 @@ async def reject_proposal(pid: str):
 
 
 @router.get("/evolution/activity")
-async def activity(limit: int = 50):
-    return ok(_service().store.list_mutations(limit=limit))
+async def activity(limit: int = 50, offset: int = 0):
+    return ok(_service().store.list_mutations(limit=limit, offset=offset))
 
 
 @router.get("/evolution/settings")

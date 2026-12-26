@@ -1,6 +1,6 @@
 import { getAuthToken } from './client'
 
-export function createSessionStream({ sessionId, afterId = 0, onEvent, onStatus, onEnd }) {
+export function createSessionStream({ sessionId, afterId = 0, runId = '', onEvent, onStatus, onEnd }) {
   let source = null
   let closed = false
   let retry = 0
@@ -22,7 +22,10 @@ export function createSessionStream({ sessionId, afterId = 0, onEvent, onStatus,
     if (closed) return
     onStatus?.('connecting')
     const token = getAuthToken()
-    const url = `/api/sessions/${encodeURIComponent(sessionId)}/stream?after_id=${lastId}${token ? `&token=${encodeURIComponent(token)}` : ''}`
+    const params = [`after_id=${lastId}`]
+    if (runId) params.push(`run_id=${encodeURIComponent(runId)}`)
+    if (token) params.push(`token=${encodeURIComponent(token)}`)
+    const url = `/api/sessions/${encodeURIComponent(sessionId)}/stream?${params.join('&')}`
     source = new EventSource(url)
     source.onopen = () => {
       retry = 0
