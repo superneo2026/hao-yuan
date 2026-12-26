@@ -219,6 +219,62 @@ _DEBUG_TEXT_RE = re.compile(r"修复|调试|报错|失败|排查|\bbug\b|\berror
 
 _DOC_TARGET_EXTS = (".html", ".htm", ".md")
 
+# Research requests ("调研/研究/综述/...") without an explicit artifact or depth
+# marker are answered cheaply in chat; they must not trigger write/code loops.
+_RESEARCH_REQUEST_RE = re.compile(
+    r"调研|研究|综述|梳理|盘点|行业分析|技术选型|现状分析|趋势分析|对比分析|比较分析|"
+    r"\b(?:survey|research|investigate|landscape|state\s+of)\b",
+    re.I,
+)
+_RESEARCH_DEPTH_RE = re.compile(
+    r"深度|深入|系统性|系统调研|系统研究|全面调研|全面研究|全面分析|详尽|详细调研|详细研究|"
+    r"多维度|综合性|综合调研|综合研究|白皮书|研报|调研报告|研究报告|可行性研究|"
+    r"\b(?:in[-\s]?depth|comprehensive|deep\s+(?:research|dive|survey))\b",
+    re.I,
+)
+_RESEARCH_ARTIFACT_RE = re.compile(
+    r"(?:写|编写|撰写|生成|输出|保存|导出|做成|制作|交付|设计|搭建|开发).{0,16}"
+    r"(?:报告|文档|方案|页面|网页|站点|网站|html|htm|markdown|pdf|文件|表格|幻灯片|ppt|白皮书|"
+    r"report|document|page|site|website)"
+    r"|(?:报告|文档|方案|页面|网页|html|markdown|文件|report|document|page).{0,10}"
+    r"(?:保存|输出|写到|写入|放到|存到|导出|生成|交付|save|write|output|export)",
+    re.I,
+)
+_RESEARCH_WORKSPACE_REF_RE = re.compile(
+    r"这个仓库|该仓库|本仓库|这个项目|该项目|本项目|当前项目|仓库|项目代码|源码|代码库|工作区|"
+    r"这个文件|当前目录|本地目录|本地文件|\.py\b|\.js\b|\.vue\b|\.ts\b|\.go\b|\.rs\b",
+    re.I,
+)
+# "实现AI团队技术/实现方法" inside a research topic is a noun phrase, not an
+# imperative to modify code. Strip it before checking change verbs.
+_RESEARCH_IMPLEMENT_TOPIC_RE = re.compile(
+    r"实现[^，。；;！!？?\n]{0,16}?(?:技术|方法|方案|原理|路径|方式|机制|手段|思路)",
+    re.I,
+)
+
+
+def is_research_request(text: str) -> bool:
+    value = (text or "").strip()
+    if not value or not _RESEARCH_REQUEST_RE.search(value):
+        return False
+    return not _RESEARCH_WORKSPACE_REF_RE.search(value)
+
+
+def research_depth(text: str) -> str:
+    value = (text or "").strip()
+    if not is_research_request(value):
+        return ""
+    return "deep" if _RESEARCH_DEPTH_RE.search(value) else "brief"
+
+
+def is_research_brief(text: str) -> bool:
+    value = text or ""
+    if research_depth(value) != "brief":
+        return False
+    if _RESEARCH_ARTIFACT_RE.search(value):
+        return False
+    return not extract_output_targets(value, "")
+
 _WEB_LANDING_HINTS = (
     "官网", "主站", "官方", "品牌", "landing", "official", "marketing", "落地页", "网站",
     "站点", "论坛", "社区", "博客", "forum", "community", "blog",
@@ -396,6 +452,10 @@ def is_casual_chat(text: str) -> bool:
         return False
     if _is_non_technical_consultation(value):
         return True
+    # A short imperative such as "写一份笔记" is a real task even though it is
+    # under the chat length threshold and uses no technical keywords.
+    if _MUTATION_INTENT_RE.search(value):
+        return False
     if len(value) > 80:
         return False
     if _PATH_RE.search(value) or _CODE_RE.search(value):
@@ -494,7 +554,7 @@ _MUTATION_INTENT_RE = re.compile(
     r"修复|修好|修一下|调试|定位问题|解决|"
     r"创建|新建|新增|添加|增加|加上|补上|写入|写个|写一个|写一下|写一份|写一篇|写进|写成|编写|"
     r"修改|改成|改一下|改下|改动|调整|替换|换成|更新|升级|重构|实现|开发|制作|做个|做一个|生成|设计|"
-    r"删除|删掉|移除|去掉|清理|清除|重命名|移动|复制|"
+    r"删除|删掉|移除|去掉|清理|清除|整理|归纳|重命名|移动|复制|"
     r"安装|部署|配置一下|设置一下|启动|停止|重启|迁移|回滚|提交|推送|合并|拉取|"
     r"\b(?:fix|create|write|add|implement|refactor|update|modify|delete|remove|rename|move|copy|"
     r"generate|build|deploy|install|configure|migrate|upgrade|change|adjust|replace|edit|patch|save|export)\b",
@@ -546,13 +606,16 @@ def is_information_request(text: str) -> bool:
     value = _PATH_TOKEN_RE.sub(" ", text or "").strip()
     if not value or is_data_query(value):
         return False
+    if is_research_brief(text or ""):
+        return True
     if _is_non_technical_consultation(text or ""):
         return False
     if is_smalltalk(value) or is_question(value):
         return True
-    read = bool(_READ_INTENT_RE.search(value))
+    read = bool(_READ_INTENT_RE.search(value)) or bool(_RESEARCH_REQUEST_RE.search(value))
     install_probe = bool(_INSTALL_PROBE_RE.search(value))
-    change = bool(_MUTATION_INTENT_RE.search(_NEGATION_RE.sub("", value))) and not install_probe
+    change_value = _RESEARCH_IMPLEMENT_TOPIC_RE.sub(" ", _NEGATION_RE.sub("", value))
+    change = bool(_MUTATION_INTENT_RE.search(change_value)) and not install_probe
     if change:
         return False
     if read or install_probe:
@@ -569,6 +632,8 @@ def read_only_requested(text: str) -> bool:
 
 def needs_write(text: str, qa: bool, kind: str, workspace: bool) -> bool:
     if not workspace or qa or kind not in ("dev", "coding") or is_casual_chat(text):
+        return False
+    if is_research_brief(text):
         return False
     # An explicit output path always wins: "分析……并保存到 D:\out" is a write
     # task even though the prompt also says "分析/只读".

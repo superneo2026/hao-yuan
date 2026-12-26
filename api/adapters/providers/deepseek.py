@@ -11,6 +11,7 @@ import httpx
 from configs.configs import DEFAULT_MAX_OUTPUT_TOKENS, LLM_FIRST_CHUNK_TIMEOUT, LLM_STREAM_IDLE_TIMEOUT, LLM_TOTAL_TIMEOUT
 from configs.configs import LLM_CONNECT_TIMEOUT
 from configs.models import ProviderConfig
+from core.tool_text import extract_text_tool_calls, first_text_tool_marker
 
 
 class ProviderHTTPError(RuntimeError):
@@ -362,15 +363,24 @@ class DeepSeekProvider:
                     text_parts.append(content)
                     if not dsml_started:
                         stream_pending += content
-                        marker_at = stream_pending.find(_DSML_MARKER)
-                        if marker_at >= 0:
+                        marker_hits = []
+                        dsml_at = stream_pending.find(_DSML_MARKER)
+                        if dsml_at >= 0:
+                            marker_hits.append(dsml_at)
+                        text_at = first_text_tool_marker(stream_pending)
+                        if text_at >= 0:
+                            marker_hits.append(text_at)
+                        if marker_hits:
+                            marker_at = min(marker_hits)
                             safe = stream_pending[:marker_at]
                             if safe:
                                 yield {"type": "delta", "text": safe}
                             stream_pending = ""
                             dsml_started = True
                         else:
-                            keep = len(_DSML_MARKER) - 1
+                            # Hold back enough trailing characters to avoid leaking a
+                            # partially streamed marker ("[Tool call:" / DSML).
+                            keep = max(len(_DSML_MARKER) - 1, 28)
                             if len(stream_pending) > keep:
                                 safe = stream_pending[:-keep]
                                 stream_pending = stream_pending[-keep:]
@@ -399,9 +409,10 @@ class DeepSeekProvider:
 
         if stream_pending and not dsml_started:
             yield {"type": "delta", "text": stream_pending}
-        cleaned_text, dsml_calls = _extract_dsml_calls("".join(text_parts))
-        if dsml_calls:
-            text_parts = [cleaned_text] if cleaned_text else []
+        full_text, dsml_calls = _extract_dsml_calls("".join(text_parts))
+        full_text, text_calls, _text_tool_errors = extract_text_tool_calls(full_text)
+        if dsml_calls or text_calls:
+            text_parts = [full_text] if full_text else []
         calls = []
         for index in sorted(tool_buffers):
             buf = tool_buffers[index]
@@ -417,6 +428,7 @@ class DeepSeekProvider:
                 }
             )
         calls.extend(dsml_calls)
+        calls.extend(text_calls)
         message: dict[str, Any] = {
             "role": "assistant",
             "content": "".join(text_parts) or None,

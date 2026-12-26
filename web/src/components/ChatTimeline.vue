@@ -77,6 +77,33 @@ function formatDuration(ms) {
   return `${minutes}m${rest ? ` ${rest}s` : ''}`
 }
 
+function deploymentActive() {
+  const raw = state.delivery || currentSession.value?.delivery || null
+  const data = typeof raw === 'string' ? parseJson(raw, null) : raw
+  if (!data || typeof data !== 'object') return false
+  const access = data.access || {}
+  return data.deploy_expected !== false && access.verified === true && String(access.state || '') === 'running' && !!access.deploy_url
+}
+
+function cleanAssistantContent(message) {
+  const content = String(message?.content || '')
+  if (message?.kind !== 'delivery_summary' || deploymentActive()) return content
+  const lines = content.split('\n')
+  const out = []
+  let skipSection = false
+  for (const line of lines) {
+    if (/^\s*\*\*交付与运行\*\*/.test(line)) {
+      skipSection = true
+      continue
+    }
+    if (skipSection && /^\s*\*\*/.test(line)) skipSection = false
+    if (skipSection) continue
+    if (/^\s*\*\*交付清单\*\*/.test(line)) continue
+    out.push(line)
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
 const groups = computed(() => {
   const out = []
   const callIndex = new Map()
@@ -112,7 +139,7 @@ const groups = computed(() => {
       })
       turn.segments.push({
         id: message.id,
-        content: message.content || '',
+        content: cleanAssistantContent(message),
         reasoning: message.reasoning || '',
         meta: normalizeMeta(message.meta),
         tools,

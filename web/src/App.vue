@@ -102,6 +102,7 @@ const baseNavItems = [
     children: [
       { path: '/roles', labelKey: 'nav.roles', label: '角色', icon: 'user' },
       { path: '/skills', labelKey: 'nav.skills', icon: 'sparkles' },
+      { path: '/evolution', labelKey: 'nav.evolution', label: '进化中心', icon: 'brain' },
       { path: '/plugins', labelKey: 'plugins.tabInstalled', icon: 'puzzle' },
       { path: '/connectors', labelKey: 'connectors.title', icon: 'key' },
       { path: '/ide', labelKey: 'ide.title', icon: 'code' }
@@ -149,7 +150,7 @@ const navItems = computed(() => {
 })
 
 const navGroupStateKey = { capability: 'capabilityNavOpen', ops: 'opsNavOpen' }
-const capabilityGroupActive = computed(() => ['ide', 'skills', 'roles', 'teams', 'role-new', 'role-edit', 'team-new', 'team-edit', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/') || route.path.startsWith('/roles') || route.path.startsWith('/teams'))
+const capabilityGroupActive = computed(() => ['ide', 'skills', 'evolution', 'roles', 'teams', 'role-new', 'role-edit', 'team-new', 'team-edit', 'plugins', 'plugin-center', 'plugin-app', 'connectors', 'connector-center', 'mobile-connectors', 'mobile-connector-center'].includes(route.name) || route.path.startsWith('/plugin/') || route.path.startsWith('/roles') || route.path.startsWith('/teams'))
 const opsGroupActive = computed(() => ['console', 'data', 'usage'].includes(route.name))
 const showTopbar = computed(() => !['workbench', 'session'].includes(route.name) && !state.pluginFocus && !knowledgeFocus.value)
 const knowledgeFocus = computed(() => ['knowledge-base', 'knowledge-standalone', 'knowledge-doc'].includes(route.name))

@@ -308,11 +308,12 @@ def _apply_search_replace_blocks(src: str, text: str) -> tuple[str | None, str |
     for old, new in blocks:
         if old == "":
             return None, "SEARCH block is empty"
-        if out.count(old) == 0:
+        dst, count = _eol_replace(out, old, new, False)
+        if count == 0 or dst is None:
             return None, f"SEARCH snippet not found:\n{old[:300]}"
-        if out.count(old) > 1:
-            return None, f"SEARCH snippet matched {out.count(old)} positions"
-        out = out.replace(old, new, 1)
+        if count > 1:
+            return None, f"SEARCH snippet matched {count} positions"
+        out = dst
     return out, None
 
 
@@ -344,6 +345,7 @@ def _apply_unified_diff(src: str, diff_text: str) -> tuple[str | None, str | Non
         )
     source_lines = src.splitlines(keepends=True)
     result = source_lines[:]
+    eol = "\r\n" if "\r\n" in src else "\n"
     offset = 0
     for hunk in hunks:
         old_body = [line[1:] for line in hunk["lines"] if line.startswith((" ", "-"))]
@@ -368,7 +370,7 @@ def _apply_unified_diff(src: str, diff_text: str) -> tuple[str | None, str | Non
                 f"hunk cannot be applied: no context match near line {hunk['old_start']}. "
                 "Regenerate the patch from the current file content."
             )
-        result[applied_at : applied_at + len(old_norm)] = [line + "\n" for line in new_body]
+        result[applied_at : applied_at + len(old_norm)] = [line + eol for line in new_body]
         offset = applied_at - (hunk["old_start"] - 1) + (len(new_body) - len(old_norm))
     return "".join(result), None
 
@@ -1183,22 +1185,35 @@ def multi_edit(ctx: ToolContext, args: dict[str, Any]) -> str:
         if str(path) not in by_file:
             if not path.is_file():
                 raise FileNotFoundError(f"file not found: {rel}")
-            by_file[str(path)] = {"rel": rel, "src": path.read_text(encoding="utf-8", errors="replace")}
+            raw = path.read_bytes()
+            try:
+                src = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                src = raw.decode("utf-8", errors="replace")
+            by_file[str(path)] = {"rel": rel, "src": src, "raw": raw, "path": path}
             order.append(str(path))
         info = by_file[str(path)]
-        old, new = edit.get("old", ""), edit.get("new", "")
-        count = info["src"].count(old)
-        if count == 0:
+        old, raw_new = edit.get("old", ""), edit.get("new", "")
+        new = raw_new
+        dst, count = _eol_replace(info["src"], old, new, bool(edit.get("replace_all")))
+        if count == 0 or dst is None:
             raise ValueError(f"{rel}: old snippet not found\n{_suggest_similar(info['src'], old)}")
         if count > 1 and not edit.get("replace_all"):
             raise ValueError(f"{rel}: old snippet matched {count} places")
-        info["src"] = (
-            info["src"].replace(old, new)
-            if edit.get("replace_all")
-            else info["src"].replace(old, new, 1)
-        )
-    for path in order:
-        workspace.write_text(by_file[path]["rel"], by_file[path]["src"])
+        info["src"] = dst
+    written: list[str] = []
+    try:
+        for path in order:
+            info = by_file[path]
+            workspace.write_text(info["rel"], info["src"], newline="")
+            written.append(path)
+    except Exception:
+        for path in written:
+            try:
+                by_file[path]["path"].write_bytes(by_file[path]["raw"])
+            except OSError:
+                pass
+        raise
     return f"atomic edit complete: {len(edits)} edits across {len(order)} files"
 
 

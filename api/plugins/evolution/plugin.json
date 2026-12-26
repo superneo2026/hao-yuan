@@ -1,0 +1,18 @@
+{
+  "name": "evolution-asset",
+  "title": "Evolution · Asset Layer",
+  "version": "1.0.0",
+  "description": "Asset-layer self-evolution: long-term memory, auto-learned skills, Evolution Center with switches and rollback.",
+  "author": "HaoYuan",
+  "default_enabled": true,
+  "backend": "plugin.py",
+  "routes": "routes.py",
+  "permissions": ["tools", "routers", "events", "hooks", "storage"],
+  "contributes": {
+    "tools": ["memory", "learn_skill"],
+    "routes": ["/evolution"]
+  },
+  "frontend": {
+    "nav": [{ "label": "Evolution", "path": "/evolution", "icon": "sparkles" }]
+  }
+}

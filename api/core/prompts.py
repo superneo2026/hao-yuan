@@ -46,6 +46,17 @@ The user may send new requirements while you are still working. Treat them as pa
 """
 
 
+QUICK_RESEARCH_RULES = """# Quick research mode (T1, cheapest useful answer)
+- The user asked a research/overview question without requesting a file, page, deployment or explicitly deep investigation. Answer directly in the user's language: conclusion first, then key facts/options, then a short source list.
+- Budget: at most 4 web_fetch calls and 8 tool calls total. Prefer official docs and primary sources. Never fetch the same URL twice. If a fetch fails or times out, do not retry it: use what you know and label that part unverified.
+- Do NOT create, edit or delete files, do NOT run shell commands, do NOT scan the workspace, do NOT start servers, do NOT write deploy-info.json, and do NOT call the task/subagent tool.
+- Do not build an HTML page, run web_screenshot/web_audit or run tests for this answer: none of those are requested.
+- If a detail is ambiguous, pick the most useful cheap default and state the assumption. Deep research, a report file or a deployment only happens when the user explicitly asks for it (for example: “深度调研/系统对比/写成报告到某个路径/做成页面并部署”).
+- End with the sources you actually used (URLs). Never fabricate citations, numbers or links.
+- When the mode conflict exists, this quick research mode overrides any general rule above that pushes toward file writing, building, deploying or verification.
+"""
+
+
 RESEARCH_RULES = """# Research and evaluation protocol (plans, reports, audits, benchmarks)
 - Before writing, build a baseline evidence table: claim | value | source (file:line or JSON field) | measured/planned.
 - Read the baseline project's README, MODEL_CARD, CHANGELOG, reports/*/summary.json, data-quality and license registries, and the real training/serving scripts. A single README headline is not enough.

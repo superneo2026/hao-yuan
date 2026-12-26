@@ -1,0 +1,14 @@
+{
+  "name": "evolution-policy",
+  "title": "Evolution · Policy Layer",
+  "version": "1.0.0",
+  "description": "Policy-layer self-evolution: learns tool success/failure statistics per task type and provides safe decision hints.",
+  "author": "HaoYuan",
+  "default_enabled": true,
+  "backend": "plugin.py",
+  "routes": "routes.py",
+  "permissions": ["routers", "events", "hooks", "storage"],
+  "contributes": {
+    "routes": ["/evolution-policy"]
+  }
+}

@@ -931,6 +931,17 @@ class TuiApp {
 
     this.branchCache = new Map();
     this.inputDragging = false;
+    this.inputExtraRows = 0;
+    try {
+      const savedExtra = Math.floor(Number(loadTuiPrefs().inputExtraRows) || 0);
+      if (savedExtra > 0) this.inputExtraRows = savedExtra;
+    } catch {
+      this.inputExtraRows = 0;
+    }
+    this.inputResizeDragging = false;
+    this.inputResizeStartY = 0;
+    this.inputResizeStartRows = 0;
+    this.inputResizeChanged = false;
     this.promptLayout = null;
 
     if (this.opts.modelOption) this.state.model = this.opts.modelOption;
@@ -1331,7 +1342,7 @@ class TuiApp {
   inputHitAt(x, y, clamp = false) {
     const layout = this.promptLayout;
     if (!layout) return null;
-    const firstRow = layout.row0 + 1;
+    const firstRow = layout.row0 + 2;
     const lastRow = firstRow + layout.contentRows - 1;
     if (!clamp && (y < firstRow || y > lastRow)) return null;
     const inBox = x >= layout.boxLeft && x < layout.boxLeft + layout.boxWidth;
@@ -1351,12 +1362,55 @@ class TuiApp {
   inputDragIndex(key) {
     const layout = this.promptLayout;
     if (!layout) return (this.input.text || "").length;
-    const firstRow = layout.row0 + 1;
+    const firstRow = layout.row0 + 2;
     const lastRow = firstRow + layout.contentRows - 1;
     if (key.y < firstRow) return 0;
     if (key.y > lastRow) return (this.input.text || "").length;
     const hit = this.inputHitAt(key.x, key.y, true);
     return hit ? hit.index : (this.input.text || "").length;
+  }
+
+  inputSelectionRange() {
+    const selection = this.state.inputSelection;
+    if (!selection) return null;
+    const anchor = Number(selection.anchor);
+    const focus = Number(selection.focus);
+    if (!Number.isFinite(anchor) || !Number.isFinite(focus)) return null;
+    const length = (this.input.text || "").length;
+    const start = Math.max(0, Math.min(length, Math.min(anchor, focus)));
+    const end = Math.max(0, Math.min(length, Math.max(anchor, focus)));
+    if (end <= start) return null;
+    return { start, end };
+  }
+
+  deleteInputSelection() {
+    const range = this.inputSelectionRange();
+    if (!range) return false;
+    const text = this.input.text || "";
+    this.input.text = text.slice(0, range.start) + text.slice(range.end);
+    this.input.cursor = range.start;
+    this.state.inputSelection = null;
+    this.inputDragging = false;
+    this.afterInputChange();
+    return true;
+  }
+
+  replaceInputSelection(key, allowNewlines = true) {
+    const range = this.inputSelectionRange();
+    if (!range) return false;
+    let insert = String(key?.text || "");
+    insert = insert
+      .replace(/\r\n?/g, "\n")
+      .replace(/\t/g, "  ")
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "");
+    if (!allowNewlines) insert = insert.replace(/\n/g, " ");
+    const text = this.input.text || "";
+    this.input.text = text.slice(0, range.start) + insert + text.slice(range.end);
+    this.input.cursor = range.start + insert.length;
+    this.state.inputSelection = null;
+    this.inputDragging = false;
+    this.afterInputChange();
+    return true;
   }
 
   finishInputSelection() {
@@ -1381,6 +1435,41 @@ class TuiApp {
 
   handleMouse(key) {
     if (!key || key.x == null || key.y == null) return;
+    if (this.inputResizeDragging) {
+      if (key.motion) {
+        const delta = (Number(this.inputResizeStartY) || 0) - key.y;
+        const base = this.promptBaseRows();
+        const max = this.promptMaxRows();
+        const nextRows = Math.max(base, Math.min(max, (Number(this.inputResizeStartRows) || base) + delta));
+        const nextExtra = nextRows - base;
+        if (nextExtra !== (Number(this.inputExtraRows) || 0)) {
+          this.inputExtraRows = nextExtra;
+          this.inputResizeChanged = true;
+          this.scheduleRender();
+        }
+        return;
+      }
+      if (!key.pressed) {
+        this.inputResizeDragging = false;
+        if (this.inputResizeChanged) this.persistInputRows();
+        this.inputResizeChanged = false;
+        this.scheduleRender();
+      }
+      return;
+    }
+    if (this.inputResizeHitAt(key.x, key.y)) {
+      if (key.motion) return;
+      if (key.pressed && key.button === 0) {
+        this.state.inputSelection = null;
+        this.inputDragging = false;
+        this.inputResizeDragging = true;
+        this.inputResizeStartY = key.y;
+        this.inputResizeStartRows = this.promptLayout?.contentRows || this.promptContentRows();
+        this.inputResizeChanged = false;
+        this.scheduleRender();
+      }
+      return;
+    }
     if (this.inputDragging) {
       const selection = this.state.inputSelection;
       if (selection) {
@@ -3268,6 +3357,13 @@ class TuiApp {
     if (!key || this.closing) return;
 
     if (key.name !== "mouse" && this.state.inputSelection) {
+      if (!this.state.modal && !this.state.historyFocused) {
+        const eraseKeys = ["backspace", "delete", "deleteWord", "ctrl+w", "ctrl+d", "ctrl+u"];
+        if (eraseKeys.includes(key.name) && this.deleteInputSelection()) return;
+        if ((key.name === "text" || key.name === "char" || key.name === "paste") && String(key.text || "")) {
+          if (this.replaceInputSelection(key, true)) return;
+        }
+      }
       this.state.inputSelection = null;
       this.inputDragging = false;
       this.scheduleRender();
@@ -3342,6 +3438,9 @@ class TuiApp {
     }
 
     if ((key.name === "wheelup" || key.name === "wheeldown") && key.x != null && key.y != null) {
+      if (this.inputWheelHitAt(key.x, key.y)) {
+        if (this.scrollInputBy(key.name === "wheelup" ? -1 : 1)) return;
+      }
       const hit = this.historyHitAt(key.x, key.y);
       if (hit) {
         this.state.historyFocused = true;
@@ -3930,6 +4029,63 @@ class TuiApp {
     return this.leftRightLine(left, right, width, 1);
   }
 
+  promptBaseRows() {
+    return this.rows >= 24 ? 3 : this.rows >= 16 ? 2 : 1;
+  }
+
+  promptMaxRows() {
+    const H = Math.max(8, this.rows || 24);
+    const base = this.promptBaseRows();
+    return Math.max(base, H - 9);
+  }
+
+  promptContentRows() {
+    const base = this.promptBaseRows();
+    const extra = Math.max(0, Number(this.inputExtraRows) || 0);
+    return Math.max(base, Math.min(this.promptMaxRows(), base + extra));
+  }
+
+  persistInputRows() {
+    if (!this.parser) return;
+    try {
+      saveTuiPrefs({ ...loadTuiPrefs(), inputExtraRows: Math.max(0, Number(this.inputExtraRows) || 0) });
+    } catch {
+      /* preference persistence is best-effort */
+    }
+  }
+
+  inputResizeHitAt(x, y) {
+    const layout = this.promptLayout;
+    if (!layout) return false;
+    if (y !== layout.resizeRow) return false;
+    return x >= layout.boxLeft && x < layout.boxLeft + layout.boxWidth;
+  }
+
+  inputWheelHitAt(x, y) {
+    const layout = this.promptLayout;
+    if (!layout) return false;
+    const top = layout.row0 + 1;
+    const bottom = layout.row0 + layout.contentRows + 3;
+    if (y < top || y > bottom) return false;
+    return x >= layout.boxLeft && x < layout.boxLeft + layout.boxWidth;
+  }
+
+  scrollInputBy(delta) {
+    const layout = this.promptLayout;
+    if (!layout) return false;
+    const segments = inputVisualLines(this.input.text || "", layout.textWidth);
+    const maxTop = Math.max(0, segments.length - layout.contentRows);
+    if (maxTop <= 0) return false;
+    const current = Number(this.inputScrollTop) || 0;
+    const next = Math.max(0, Math.min(maxTop, current + delta));
+    this.inputScrollPinned = true;
+    if (next !== current) {
+      this.inputScrollTop = next;
+      this.scheduleRender();
+    }
+    return true;
+  }
+
   buildPrompt(width) {
     const boxW = Math.max(8, width - 2);
     const boxLeft = Math.max(0, Math.floor((width - boxW) / 2));
@@ -3939,10 +4095,20 @@ class TuiApp {
     const cursor = Math.max(0, Math.min(text.length, this.input.cursor));
     const segments = inputVisualLines(text, textWidth);
     const cursorSeg = findCursorSegment(text, segments, cursor);
-    const fixedRows = this.rows >= 24 ? 3 : this.rows >= 16 ? 2 : 1;
-    if (cursorSeg < this.inputScrollTop) this.inputScrollTop = cursorSeg;
-    if (cursorSeg >= this.inputScrollTop + fixedRows) this.inputScrollTop = cursorSeg - fixedRows + 1;
-    this.inputScrollTop = Math.max(0, Math.min(this.inputScrollTop, Math.max(0, segments.length - fixedRows)));
+    const contentRows = this.promptContentRows();
+    const fixedRows = contentRows;
+    const scrollSignature = `${text.length}:${cursor}:${segments.length}:${fixedRows}:${textWidth}`;
+    const cursorChanged = this.inputScrollSignature !== scrollSignature;
+    this.inputScrollSignature = scrollSignature;
+    if (cursorChanged) this.inputScrollPinned = false;
+    if (!this.inputScrollPinned) {
+      if (cursorSeg < this.inputScrollTop) this.inputScrollTop = cursorSeg;
+      if (cursorSeg >= this.inputScrollTop + fixedRows) this.inputScrollTop = cursorSeg - fixedRows + 1;
+    }
+    this.inputScrollTop = Math.max(
+      0,
+      Math.min(Number(this.inputScrollTop) || 0, Math.max(0, segments.length - fixedRows))
+    );
     const accent =
       this.state.approval ||
       (this.state.modal && this.state.modal.type === "approval")
@@ -3963,7 +4129,25 @@ class TuiApp {
     const selEnd = hasSelection ? Math.max(Number(selection.anchor), Number(selection.focus)) : -1;
     const selectedStyle = { fg: P.cursorFg, bg: P.accent, bold: true };
     const lines = [];
-    let cursorRow = 0;
+    let handleLabel = innerW >= 9 ? " ⋯⋯⋯ " : innerW >= 5 ? " ⋯ " : "";
+    if (text && segments.length > fixedRows && innerW >= 16) {
+      const from = this.inputScrollTop + 1;
+      const to = Math.min(segments.length, this.inputScrollTop + fixedRows);
+      handleLabel = ` ⋯ ${from}-${to}/${segments.length} ⋯ `;
+    }
+    const handleLabelW = wcwidth(handleLabel);
+    const handleLeft = Math.max(0, Math.floor((innerW - handleLabelW) / 2));
+    const handleRight = Math.max(0, innerW - handleLabelW - handleLeft);
+    const handleText = handleLabel
+      ? `${ansi({ fg: P.muted }, "─".repeat(handleLeft))}${ansi(
+          { fg: this.inputResizeDragging ? P.accent2 : accent, bold: true },
+          handleLabel
+        )}${ansi({ fg: P.muted }, "─".repeat(handleRight))}`
+      : ansi({ fg: accent, bold: true }, "─".repeat(innerW));
+    lines.push(
+      `${ansi({ fg: accent, bold: true }, "┃")}${applyBg(handleText, P.inputBg, innerW)}`
+    );
+    let cursorRow = 1;
     let cursorCol = 3;
     for (let row = 0; row < fixedRows; row += 1) {
       const segIndex = this.inputScrollTop + row;
@@ -3973,11 +4157,11 @@ class TuiApp {
         content =
           ansi({ fg: accent, bold: true }, "▏") +
           ansi({ fg: P.faint }, truncateAnsi(placeholder, Math.max(1, textWidth - 1)));
-        cursorRow = row;
+        cursorRow = 1;
         cursorCol = 3;
       } else if (seg && text) {
         if (segIndex === cursorSeg) {
-          cursorRow = row;
+          cursorRow = row + 1;
           const before = text.slice(seg.start, Math.min(cursor, seg.end));
           cursorCol = 3 + wcwidth(before);
         }
@@ -5259,7 +5443,8 @@ class TuiApp {
     const promptStart = promptEnd - promptHeight + 1;
     this.promptLayout = {
       row0: promptStart,
-      contentRows: Math.max(1, prompt.lines.length - 2),
+      resizeRow: promptStart + 1,
+      contentRows: Math.max(1, prompt.lines.length - 3),
       boxLeft: mainOffset + prompt.left + 1,
       boxWidth: prompt.width,
       contentX: mainOffset + prompt.left + 4,

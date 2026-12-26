@@ -30,6 +30,7 @@ const titleKeys = {
   plugins: 'plugins.myPluginsTitle',
   'plugin-center': 'plugins.centerTitle',
   skills: 'nav.skills',
+  evolution: 'nav.evolution',
   settings: 'nav.settings',
   usage: 'nav.usage',
   data: 'nav.data',

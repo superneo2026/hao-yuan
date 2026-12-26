@@ -297,6 +297,7 @@ LITE_TOOL_SET = (
     "grep", "glob", "list_dir", "run_shell", "project_scan", "web_audit", "web_scaffold",
     "reference_digest", "reference_compare", "baseline_audit", "doc_consistency",
     "web_screenshot", "describe_image", "web_fetch", "ask_user", "task",
+    "plan_task", "update_plan", "make_plan",
 )
 TOOL_SCHEMA_TRIM = os.getenv("HAOYUAN_TOOL_SCHEMA_TRIM", "1").strip() not in {"0", "false"}
 TWO_PHASE_PLAN = True

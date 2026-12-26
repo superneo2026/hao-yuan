@@ -52,10 +52,26 @@ const unverified = computed(() => {
   return Array.isArray(list) ? list.filter(Boolean) : []
 })
 const hasDeploy = computed(() => !!deployUrlRaw.value)
+const deployRequested = computed(() => {
+  const requested = props.delivery?.deploy_requested
+  if (requested === false) return false
+  if (requested === true) return true
+  const flag = props.delivery?.deploy_expected
+  if (flag === true) return true
+  if (flag === false) return false
+  // Legacy persisted deliveries have no flag: only treat them as deployment
+  // tasks when the service is actually verified and running.
+  return access.value.verified === true && state.value === 'running' && !!deployUrlRaw.value
+})
+const deployedActive = computed(() => (
+  access.value.verified === true && state.value === 'running' && !!deployUrlRaw.value
+))
 const visible = computed(() => {
   if (!props.delivery) return false
-  if (state.value === 'none') return hasDeploy.value || previews.value.length > 0
-  return true
+  if (!deployRequested.value) return false
+  // Only show the delivery/deployment panel when a service was actually
+  // deployed by this task and is still verified + running.
+  return deployedActive.value
 })
 
 async function copy(text, key) {

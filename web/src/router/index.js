@@ -72,6 +72,7 @@ const routes = [
   { path: '/ide', name: 'ide', component: () => import('../views/IdeView.vue') },
   { path: '/console', name: 'console', component: () => import('../views/Console.vue') },
   { path: '/skills', name: 'skills', component: () => import('../views/Skills.vue') },
+  { path: '/evolution', name: 'evolution', component: () => import('../views/Evolution.vue') },
   { path: '/roles', name: 'roles', component: () => import('../views/Roles.vue') },
   { path: '/teams', name: 'teams', component: () => import('../views/Roles.vue') },
   { path: '/roles/new', name: 'role-new', component: () => import('../views/RoleEditor.vue') },

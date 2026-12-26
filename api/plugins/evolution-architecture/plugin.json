@@ -1,0 +1,14 @@
+{
+  "name": "evolution-architecture",
+  "title": "Evolution · Architecture Layer",
+  "version": "1.0.0",
+  "description": "Architecture/harness-layer self-evolution: versioned runtime playbooks, per-task-type profiles, suggestions and rollback.",
+  "author": "HaoYuan",
+  "default_enabled": true,
+  "backend": "plugin.py",
+  "routes": "routes.py",
+  "permissions": ["routers", "events", "hooks", "storage"],
+  "contributes": {
+    "routes": ["/evolution-architecture"]
+  }
+}

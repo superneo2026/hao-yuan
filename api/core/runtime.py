@@ -170,7 +170,9 @@ from core.intent import (
     written_deliverable_targets,
     _render_audit_urls,
 )
-from core.prompts import DOCUMENT_RULES, RESEARCH_RULES, SYSTEM_RULES
+from core.prompts import DOCUMENT_RULES, QUICK_RESEARCH_RULES, RESEARCH_RULES, SYSTEM_RULES
+from core.task_contract import TaskContract, allowed_tool_names as contract_tool_names, build_contract
+from core.tool_text import extract_text_tool_calls
 
 
 
@@ -218,6 +220,24 @@ OUTPUT_TARGET_BLOCKED_TOOLS = {
 }
 
 CHAT_SAFE_TOOL_NAMES = frozenset({"system_info", "calculator", "now", "echo", "web_fetch"})
+
+# Tools that mutate the workspace / execute commands / spawn heavy subagents.
+# Blocked at execution time when the task contract forbids them (T0/T1 replies).
+_CONTRACT_WRITE_TOOLS = frozenset(
+    {
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "multi_edit",
+        "delete_path",
+        "move_path",
+        "write_text_file",
+        "append_file",
+        "web_scaffold",
+        "task",
+    }
+)
+_CONTRACT_SHELL_TOOLS = frozenset({"run_shell", "git"})
 
 
 class AgentRuntime:
@@ -285,12 +305,18 @@ class AgentRuntime:
         except (ValueError, TypeError):
             session_meta = {}
         builder_session = bool(isinstance(session_meta, dict) and session_meta.get("builder"))
-        requested = self._choose_kind(session, text)
-        casual = False if builder_session else is_casual_chat(text)
-        # A live host-inspection question ("is X installed / running?") requires
-        # shell/file tools, so it must route to the dev agent even if the text is
-        # short and keyword-poor. Otherwise it is chat and uses the read-only agent.
         host_probe = False if builder_session else sysinfo.wants_host_probe(text)
+        plan_active = any(s.get("s") in ("pending", "doing") for s in _plan_steps(session))
+        contract = build_contract(
+            text,
+            workspace=session.get("workspace") or "",
+            output_target=output_target if isinstance(output_target, dict) else {},
+            builder_session=builder_session,
+            host_probe=host_probe,
+            plan_active=plan_active,
+        )
+        requested = contract.kind
+        casual = contract.casual
         if host_probe:
             requested = "dev"
         elif casual:
@@ -325,20 +351,20 @@ class AgentRuntime:
         # a typo can never redirect a run to an unavailable backend.
         if not strict and not requested_model and requested_provider in ("", "auto"):
             provider, model = self._agent_model(agent, provider, model)
-        level = estimate_complexity(text, any(s.get("s") in ("pending", "doing") for s in _plan_steps(session)))
+        level = contract.level
         if builder_session and level == "simple":
             level = "normal"
-        lite = False if builder_session else self._should_lite(session, level, text)
-        task_type = detect_task_type(text)
+        lite = contract.lite
+        task_type = contract.task_type
         # A data/compute question is answered by using tools, so it must not take
         # the "question mode" path that discourages a task loop.
-        qa = False if builder_session else (is_question(text) and not is_data_query(text))
-        inspect = False if (builder_session or casual) else (is_information_request(text) and not is_data_query(text))
+        qa = contract.qa
+        inspect = contract.inspect
         audit = False if builder_session else needs_spec_audit(text, level, bool(session.get("workspace")), requested, qa)
-        write_required = False if casual else (True if builder_session else (
-            level != "simple" and needs_write(text, qa, requested, bool(session.get("workspace")))
-        ))
+        write_required = contract.write_required
         thinking = self._thinking(session, provider, lite, level, qa or casual or inspect, task_type, audit)
+        if contract.research_mode == "brief" or contract.intent in ("chat", "qa_lookup"):
+            thinking = "off"
         output_mode = str(output_target.get("mode") or "").strip().lower()
         output_task = output_mode in {"kb", "html"}
         if output_task:
@@ -348,9 +374,12 @@ class AgentRuntime:
         run_id = run["id"]
 
         selected_skills = list(dict.fromkeys([*self._selected_skills(session), *mention_skills]))
-        matched, skill_how = ([], "no skills") if (qa or casual or inspect) and not selected_skills else self.skills.match(
-            requested, text, selected_skills
-        )
+        if contract.research_mode == "brief" and not selected_skills:
+            matched, skill_how = ([], "quick research (no playbooks)")
+        else:
+            matched, skill_how = ([], "no skills") if (qa or casual or inspect) and not selected_skills else self.skills.match(
+                requested, text, selected_skills
+            )
         matched = relevant_skills(matched, text)
         matched = curate_skills(matched, text)
         payload_skills = [{"name": skill.name, "title": skill.title, "source": skill.source} for skill in matched]
@@ -372,9 +401,14 @@ class AgentRuntime:
                 "inspect": inspect,
                 "casual": casual,
                 "strict": strict,
+                "intent": contract.intent,
+                "tier": contract.tier,
+                "deliverable": contract.deliverable,
+                "budgets": contract.budgets,
             },
             run_id,
         )
+        await self.emit(session_id, "task.contract", contract.to_dict(), run_id)
 
         state: dict[str, Any] = {}
         try:
@@ -401,6 +435,7 @@ class AgentRuntime:
                 mention_connectors,
                 html_page_ids=html_page_ids,
                 output_target=output_target,
+                contract=contract,
             )
             if output_target:
                 try:
@@ -731,12 +766,21 @@ class AgentRuntime:
         mention_connectors: list[str] | None = None,
         html_page_ids: list[str] | None = None,
         output_target: dict[str, Any] | None = None,
+        contract: TaskContract | None = None,
     ) -> dict[str, Any]:
         session_id = session["id"]
         workspace = session.get("workspace") or ""
         output_target = output_target if isinstance(output_target, dict) else {}
         output_mode = str(output_target.get("mode") or "").strip().lower()
         output_task = output_mode in {"kb", "html"}
+        if contract is None:
+            contract = build_contract(
+                user_text,
+                workspace=workspace,
+                output_target=output_target,
+                host_probe=sysinfo.wants_host_probe(user_text),
+                plan_active=any(s.get("s") in ("pending", "doing") for s in _plan_steps(session)),
+            )
         if output_task:
             write_required = False
         html_page_ids = [
@@ -771,6 +815,7 @@ class AgentRuntime:
             and not qa
             and not inspect
             and not output_task
+            and contract.allow_workspace_scan
         ):
             try:
                 repo_map_text, context_pack_text = await asyncio.to_thread(
@@ -781,7 +826,7 @@ class AgentRuntime:
                 context_pack_text = ""
         reference_text = ""
         reference_paths: list[str] = []
-        if workspace and not casual and not qa and not inspect and not output_task:
+        if workspace and not casual and not qa and not inspect and not output_task and contract.allow_workspace_scan:
             try:
                 reference_paths = reference.resolve_reference_paths(workspace, user_text)
                 blocks = [reference.digest(rel, 14000) for rel in reference_paths[:2]]
@@ -789,13 +834,23 @@ class AgentRuntime:
             except Exception:
                 reference_paths = []
                 reference_text = ""
-        output_targets = [] if output_task else (extract_output_targets(user_text, workspace) if write_required else [])
+        output_targets = [] if output_task else list(contract.output_targets if contract else [])
+        if not output_targets and not output_task and write_required:
+            output_targets = extract_output_targets(user_text, workspace)
         requirements = {} if output_task else requirements_mod.extract_requirements(user_text, workspace)
         if orch_role in ("research", "reviewer"):
             # Research/review workers report findings back to the writer; they must
             # not be forced to reproduce the final deliverable file.
             output_targets = []
-        doc_mode = False if output_task else wants_document_workflow(user_text, write_required, kind, output_targets)
+        doc_mode = False if output_task else bool(contract.doc_mode)
+        research_mode = "" if output_task else contract.research_mode
+        web_deliverable = bool(
+            not output_task
+            and (
+                wants_web_tools(user_text)
+                or any(str(t).lower().endswith((".html", ".htm", ".vue", ".jsx", ".tsx")) for t in output_targets)
+            )
+        )
         if doc_mode:
             # Repository playbooks are noise for a document deliverable and used to
             # take up most of the (tiny) context budget.
@@ -815,13 +870,15 @@ class AgentRuntime:
             casual and not output_task,
             context_pack_text,
             reference_text,
-            research=bool(_RESEARCH_HINTS.search(user_text)),
+            research=(research_mode == "deep"),
             doc_mode=doc_mode,
             inspect=inspect,
+            research_mode=research_mode,
+            web_deliverable=web_deliverable,
         )
-        contract = "" if output_task else budget_contract(user_text)
-        if contract:
-            system += contract
+        budget_contract_text = "" if output_task else budget_contract(user_text)
+        if budget_contract_text:
+            system += budget_contract_text
         requirements_contract = "" if output_task else requirements_mod.render_contract(requirements)
         if requirements_contract:
             system += requirements_contract
@@ -952,6 +1009,9 @@ class AgentRuntime:
             tool_names = [name for name in tool_names if name in CHAT_SAFE_TOOL_NAMES]
         if output_task:
             tool_names = [name for name in tool_names if name not in OUTPUT_TARGET_BLOCKED_TOOLS]
+        allowed = contract_tool_names(contract)
+        if allowed is not None:
+            tool_names = [name for name in tool_names if name in allowed]
         if session.get("gate_mode") == "allow_all" or AUTO_APPROVE_HIGH_RISK:
             # Unattended runs have nobody to answer; remove the blocking tool
             # entirely instead of relying on the model to obey the prompt.
@@ -1036,11 +1096,39 @@ class AgentRuntime:
             "strategy_switched": False,
             "explore_budget_hit": False,
             "strict_route": strict,
+            "contract": contract.to_dict(),
+            "tier": contract.tier,
+            "tool_calls": 0,
+            "web_fetch_calls": 0,
+            "last_content": "",
+            "deploy_contract_nudges": 0,
+            "completion": None,
         }
+        tier_budgets = dict(contract.budgets or {})
         max_total = AGENT_MAX_TOTAL_STEPS
+        if tier_budgets.get("max_steps"):
+            max_total = min(max_total, int(tier_budgets["max_steps"]) * 4)
         session = await self.storage.get_session(session_id) or session
 
         while True:
+            if contract.tier in ("T0", "T1"):
+                tier_wall = float(tier_budgets.get("max_wall_sec") or 0)
+                tier_tokens = int(tier_budgets.get("max_prompt_tokens") or 0)
+                if (tier_wall > 0 and time.time() - state["started_at"] > tier_wall) or (
+                    tier_tokens > 0 and state["prompt_tokens_total"] >= tier_tokens
+                ):
+                    state["final_text"] = state.get("last_content") or (
+                        "已达到本次快速任务的预算上限，先给出基于现有信息的结论。"
+                        "如需继续深入，请明确回复“继续深入调研”。"
+                    )
+                    state["budget_stop"] = "tier_budget"
+                    await self.emit(
+                        session_id,
+                        "budget.reached",
+                        {"tier": contract.tier, "reason": "wall_or_tokens", "step": state["total_steps"]},
+                        run_id,
+                    )
+                    break
             if AGENT_MAX_RUN_SEC > 0 and time.time() - state["started_at"] > AGENT_MAX_RUN_SEC:
                 return await self._finalize_partial(
                     session,
@@ -1048,6 +1136,20 @@ class AgentRuntime:
                     state,
                     f"run exceeded wall-clock budget ({int(AGENT_MAX_RUN_SEC)}s)",
                 )
+            tier_max_steps = int(tier_budgets.get("max_steps") or 0)
+            if contract.tier in ("T0", "T1", "T2") and tier_max_steps and state["total_steps"] >= tier_max_steps:
+                state["final_text"] = state.get("last_content") or (
+                    f"已达到 {contract.tier} 任务的步数预算，先给出基于现有信息的结果；"
+                    "如需继续，请明确回复“继续深入”。"
+                )
+                state["budget_stop"] = "tier_steps"
+                await self.emit(
+                    session_id,
+                    "budget.reached",
+                    {"tier": contract.tier, "reason": "max_steps", "step": state["total_steps"]},
+                    run_id,
+                )
+                break
             if state["step"] >= AGENT_MAX_STEPS:
                 if state["total_steps"] < max_total:
                     state["rollovers"] += 1
@@ -1163,7 +1265,14 @@ class AgentRuntime:
             # Recompute per step: the no-progress guard can switch the agent to
             # "write-only" mode, which removes read tools from the schema so a
             # looping model physically cannot keep re-reading the same file.
-            schemas = self.tools.openai_tools(self._guarded_tools(tool_names, state))
+            active_tool_names = list(tool_names)
+            tool_limit = int(tier_budgets.get("max_tool_calls") or 0)
+            web_limit = int(tier_budgets.get("max_web_fetch") or 0)
+            if tool_limit and state["tool_calls"] >= tool_limit:
+                active_tool_names = []
+            elif web_limit and state["web_fetch_calls"] >= web_limit:
+                active_tool_names = [name for name in active_tool_names if name != "web_fetch"]
+            schemas = self.tools.openai_tools(self._guarded_tools(active_tool_names, state))
             async for event in self.gateway.stream(
                 provider, model, messages, schemas, thinking, strict=bool(state.get("strict_route"))
             ):
@@ -1205,7 +1314,27 @@ class AgentRuntime:
 
             content = message.get("content") or ""
             reasoning = message.get("reasoning_content") or ""
-            raw_calls = message.get("tool_calls") or []
+            raw_calls = list(message.get("tool_calls") or [])
+            text_tool_errors: list[str] = []
+            if isinstance(content, str) and "tool call" in content.lower():
+                cleaned_text, text_calls, text_tool_errors = extract_text_tool_calls(content)
+                if text_calls or text_tool_errors:
+                    # A textual pseudo tool-call must never be rendered as raw
+                    # JSON in the chat; execute it as a real tool call instead.
+                    content = cleaned_text
+                    raw_calls.extend(text_calls)
+                    state["_last_text_tool_errors"] = text_tool_errors
+                    await self.emit(
+                        session_id,
+                        "tool.text_call",
+                        {
+                            "parsed": [((call.get("function") or {}).get("name") or "") for call in text_calls],
+                            "malformed": list(text_tool_errors),
+                        },
+                        run_id,
+                    )
+            if content.strip():
+                state["last_content"] = content
             if usage:
                 state["prompt_tokens_total"] += int(usage.get("prompt_tokens") or 0)
                 state["last_prompt_tokens"] = int(usage.get("prompt_tokens") or 0)
@@ -1303,6 +1432,21 @@ class AgentRuntime:
                 await self.emit(session_id, "output.truncated", {"step": state["total_steps"]}, run_id)
 
             if not parsed_calls:
+                text_errors = list(state.pop("_last_text_tool_errors", []) or [])
+                if text_errors and int(state.get("textual_tool_nudges") or 0) < 1:
+                    state["textual_tool_nudges"] = 1
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[system] Your previous reply contained a textual tool call that could not be parsed: "
+                                + ", ".join(text_errors[:4])
+                                + ". Call the tool through the normal function-calling interface with valid JSON; "
+                                "do not write `[Tool call: ...]` blocks in the answer text."
+                            ),
+                        }
+                    )
+                    continue
                 cursor, injected = await self._inject_pending(session_id, messages, cursor)
                 if injected:
                     await self.emit(
@@ -1375,7 +1519,12 @@ class AgentRuntime:
                             )
                             continue
                         content = state.get("output_fallback_text") or content
-                if write_required and state["last_write_step"] == 0 and state["write_nudges"] < 1:
+                if (
+                    write_required
+                    and state["last_write_step"] == 0
+                    and not state.get("plan_artifact")
+                    and state["write_nudges"] < 1
+                ):
                     state["write_nudges"] += 1
                     await self.emit(session_id, "write.nudge", {"step": state["total_steps"]}, run_id)
                     messages.append(
@@ -1548,6 +1697,31 @@ class AgentRuntime:
                         continue
                     reason = "deliverable incomplete: " + "; ".join(smoke_issues)[:600]
                     return await self._fail_incomplete(session, run_id, state, reason)
+                deploy_issues = self._deploy_contract_issues(session, state)
+                if deploy_issues:
+                    nudges = int(state.get("deploy_contract_nudges") or 0) + 1
+                    state["deploy_contract_nudges"] = nudges
+                    if nudges <= 1:
+                        await self.emit(
+                            session_id,
+                            "delivery.audit",
+                            {"issues": deploy_issues, "nudge": "deploy_contract", "step": state["total_steps"]},
+                            run_id,
+                        )
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    self._audit_nudge_text(deploy_issues)
+                                    + "\n[system deploy contract] Fix deploy-info.json before finishing: "
+                                    "use a free loopback port in 20000-60999, run the server on that port, "
+                                    "write url/host/port/pid/status/start_command, and verify HTTP 200 + PID alive."
+                                ),
+                            }
+                        )
+                        continue
+                    reason = "deploy contract failed: " + "; ".join(deploy_issues)[:600]
+                    return await self._fail_incomplete(session, run_id, state, reason)
                 if (
                     audit
                     and not state["spec_audit"]
@@ -1565,6 +1739,7 @@ class AgentRuntime:
                     verdict = "GAPS" if "VERDICT: GAPS" in reviewer.upper() else "PASS"
                     await self.emit(session_id, "spec.audit.result", {"verdict": verdict, "report": reviewer[:2000]}, run_id)
                     if verdict == "PASS":
+                        self._build_completion(session, state, content)
                         state["final_text"] = content
                         break
                     messages.append(
@@ -1578,6 +1753,7 @@ class AgentRuntime:
                         }
                     )
                     continue
+                self._build_completion(session, state, content)
                 state["final_text"] = content
                 break
 
@@ -1629,8 +1805,42 @@ class AgentRuntime:
             state["last_step_repeated"] = bool(parsed_calls) and all(
                 call_prior.get(call.call_id, 0) > 0 for call in parsed_calls
             )
+            # Per-contract hard limits: tool count, web_fetch count and forbidden
+            # actions are enforced in code so a prompt-only budget cannot be ignored.
+            contract_blocked: dict[str, str] = {}
+            tool_limit = int(tier_budgets.get("max_tool_calls") or 0)
+            web_limit = int(tier_budgets.get("max_web_fetch") or 0)
+            for call in parsed_calls:
+                state["tool_calls"] += 1
+                if tool_limit and state["tool_calls"] > tool_limit:
+                    contract_blocked[call.call_id] = (
+                        f"[task contract] tool budget exhausted ({tool_limit} calls). "
+                        "Stop calling tools and give the final answer now."
+                    )
+                    continue
+                if call.name == "web_fetch":
+                    state["web_fetch_calls"] += 1
+                    if web_limit and state["web_fetch_calls"] > web_limit:
+                        contract_blocked[call.call_id] = (
+                            f"[task contract] web_fetch budget exhausted ({web_limit} calls). "
+                            "Do not fetch again; answer with the sources you already have."
+                        )
+                        continue
+                if call.name in _CONTRACT_WRITE_TOOLS and not contract.allow_write:
+                    contract_blocked[call.call_id] = (
+                        f"[task contract] {call.name} is not allowed for this {contract.tier} "
+                        f"{contract.intent} task. Answer in chat without writing files, running shell "
+                        "commands, scanning the workspace or deploying."
+                    )
+                    continue
+                if call.name in _CONTRACT_SHELL_TOOLS and not contract.allow_shell:
+                    contract_blocked[call.call_id] = (
+                        f"[task contract] {call.name} is not allowed for this {contract.tier} "
+                        f"{contract.intent} task."
+                    )
             state["_call_prior"] = call_prior
             state["_suppressed_paths"] = suppressed_paths
+            state["_contract_blocked"] = contract_blocked
 
             results = await self._execute_calls(session, parsed_calls, run_id, state, early_tasks)
             for call in parsed_calls:
@@ -1694,7 +1904,7 @@ class AgentRuntime:
                             if target not in state["reference_outputs"]:
                                 state["reference_outputs"].append(target)
                     await self._register_change_artifact(session_id, call, result)
-                if call.name == "run_shell":
+                if call.name == "run_shell" and result.ok:
                     command = str(call.arguments.get("command") or "")
                     if command:
                         state["shell_calls"].append(command)
@@ -1709,6 +1919,19 @@ class AgentRuntime:
                         if shell_progress(command, str(result.result)):
                             state["last_progress_step"] = state["total_steps"]
                 await self._register_generated_artifact(session_id, call, result)
+                if call.name == "make_plan" and result.ok:
+                    # A generated plan document is a real deliverable: count it as
+                    # progress and stop nudging the model to "modify code".
+                    state["last_progress_step"] = state["total_steps"]
+                    try:
+                        plan_info = json.loads(str(result.result))
+                    except (ValueError, TypeError):
+                        plan_info = {}
+                    plan_path = str((plan_info or {}).get("path") or "")
+                    if plan_path:
+                        state["plan_artifact"] = plan_path
+                        if state.get("delivered_at_step") is None:
+                            state["delivered_at_step"] = state["total_steps"]
 
             wrote = state["last_write_step"] == state["total_steps"]
             build_progress = state.get("last_progress_step", 0) == state["total_steps"]
@@ -1860,7 +2083,29 @@ class AgentRuntime:
                                     continue
                                 reason = "deliverable incomplete: " + "; ".join(smoke_issues)[:600]
                                 return await self._fail_incomplete(session, run_id, state, reason)
+                            deploy_issues = self._deploy_contract_issues(session, state)
+                            if deploy_issues and int(state.get("deploy_contract_nudges") or 0) < 1:
+                                state["deploy_contract_nudges"] = int(state.get("deploy_contract_nudges") or 0) + 1
+                                await self.emit(
+                                    session_id,
+                                    "delivery.audit",
+                                    {"issues": deploy_issues, "nudge": "deploy_contract", "step": state["total_steps"]},
+                                    run_id,
+                                )
+                                messages.append(
+                                    {
+                                        "role": "user",
+                                        "content": self._audit_nudge_text(deploy_issues)
+                                        + "\n[system deploy contract] Fix deploy-info.json before finishing: port in "
+                                        "20000-60999, HTTP 200 verified, PID alive, start_command present.",
+                                    }
+                                )
+                                continue
+                            if deploy_issues:
+                                reason = "deploy contract failed: " + "; ".join(deploy_issues)[:600]
+                                return await self._fail_incomplete(session, run_id, state, reason)
                             summary = "deliverable created: " + delivered_hint
+                            completion = self._build_completion(session, state, summary)
                             if CHECKPOINT_ENABLED:
                                 await durability.clear_checkpoints(self.storage, session_id)
                             await self._ensure_task_summary(
@@ -1869,7 +2114,10 @@ class AgentRuntime:
                             await self.storage.finish_run(
                                 run_id, "done", output=summary, step_count=state["total_steps"]
                             )
-                            await self.emit(session_id, "done", {"summary": summary, "text": summary}, run_id)
+                            done_payload = {"summary": summary, "text": summary}
+                            if completion:
+                                done_payload["completion"] = completion
+                            await self.emit(session_id, "done", done_payload, run_id)
                             await self.emit(session_id, "session.status", {"status": "done"}, run_id)
                             await self.events.flush()
                             await self._reconcile_plan(session, "done")
@@ -2033,8 +2281,23 @@ class AgentRuntime:
         if task_summary_requested(session, state) and not output_task:
             await self._emit_done_manifest(session, session_id, run_id, state, "done", "turn complete")
             await self._ensure_task_summary(session_id, run_id, session, state, status="done")
+        completion = state.get("completion") or self._build_completion(session, state, state["final_text"])
         await self.storage.finish_run(run_id, "done", output=state["final_text"], step_count=state["total_steps"])
-        await self.emit(session_id, "done", {"summary": "turn complete", "text": state["final_text"]}, run_id)
+        done_summary = "turn complete"
+        contract_info = state.get("contract") or {}
+        written = [
+            str(path)
+            for path in (state.get("written_paths") or [])
+            if not deliverable_check.is_temp_file(os.path.basename(str(path)))
+        ]
+        if written and contract_info.get("write_required"):
+            done_summary = "deliverable created: " + "、".join(written[-3:])
+        elif state.get("plan_artifact"):
+            done_summary = "plan created: " + str(state["plan_artifact"])
+        done_payload: dict[str, Any] = {"summary": done_summary, "text": state["final_text"]}
+        if completion:
+            done_payload["completion"] = completion
+        await self.emit(session_id, "done", done_payload, run_id)
         await self.emit(session_id, "session.status", {"status": "done"}, run_id)
         await self.events.flush()
         await self._reconcile_plan(session, "done")
@@ -2163,6 +2426,28 @@ class AgentRuntime:
                 )
             except Exception:
                 delivery = {"generated_at": "", "access": {"deploy_url": "", "previews": [], "all": [], "served_urls": []}}
+        contract_info = state.get("contract") if isinstance(state.get("contract"), dict) else {}
+        if contract_info:
+            # Only surface a deployment/access card when this task actually asked
+            # for a deployment or started a service in THIS run. A stale deploy-info
+            # left in the workspace root must never be adopted by unrelated tasks.
+            acceptance = list(contract_info.get("acceptance") or [])
+            deploy_requested = bool(contract_info.get("allow_deploy") or "deploy_contract" in acceptance)
+            server_started = self._run_started_service(list(state.get("shell_calls") or []))
+            deploy_expected = bool(deploy_requested or server_started)
+            delivery["deploy_expected"] = deploy_expected
+            delivery["deploy_requested"] = bool(deploy_requested)
+            if not deploy_expected:
+                delivery["access"] = {
+                    "deploy_url": "",
+                    "previews": [],
+                    "all": [],
+                    "served_urls": [],
+                    "verified": False,
+                    "state": "not_requested",
+                }
+                delivery["candidates"] = []
+                delivery["contract"] = {"ok": True, "issues": []}
         delivery["status"] = status
         goal = re.sub(r"\s+", " ", str(session.get("first_question") or state.get("user_text") or "")).strip()
         if goal:
@@ -2173,10 +2458,17 @@ class AgentRuntime:
             except (TypeError, ValueError):
                 pass
         delivery["steps"] = int(state.get("total_steps") or 0)
+        contract_ok = bool((delivery.get("contract") or {}).get("ok", True))
         delivery["deliverables"] = [
-            {"path": str(item), "kind": "app" if os.path.isdir(str(item)) else "file", "verified": True}
+            {
+                "path": str(item),
+                "kind": "app" if os.path.isdir(str(item)) else "file",
+                "verified": bool(os.path.exists(str(item)) and (contract_ok or os.path.basename(str(item)).lower() != "deploy-info.json")),
+            }
             for item in (produced or [])[:8]
         ]
+        if isinstance(state.get("completion"), dict):
+            delivery["completion"] = state["completion"]
         if isinstance(state.get("verification"), dict):
             delivery["verification"] = state["verification"]
         if isinstance(state.get("unverified"), list):
@@ -2470,6 +2762,31 @@ class AgentRuntime:
         workspace = session.get("workspace") or ""
         await self.emit(session_id, "tool.start", {"call_id": call.call_id, "tool": call.name, "args": call.arguments}, run_id)
         started = time.monotonic()
+        blocked_reason = (state.get("_contract_blocked") or {}).get(call.call_id)
+        if blocked_reason:
+            result = ToolResult(
+                call_id=call.call_id,
+                name=call.name,
+                ok=False,
+                error=blocked_reason,
+                summary="blocked by task contract",
+            )
+            result.elapsed_ms = int((time.monotonic() - started) * 1000)
+            await self.emit(
+                session_id,
+                "tool.end",
+                {
+                    "call_id": call.call_id,
+                    "tool": call.name,
+                    "ok": False,
+                    "ms": result.elapsed_ms,
+                    "summary": result.summary,
+                    "error": result.error,
+                    "attempts": result.attempts,
+                },
+                run_id,
+            )
+            return result
         prior = (state.get("_call_prior") or {}).get(call.call_id, 0)
         suppressed: ToolResult | None = None
         path_reads = (state.get("_suppressed_paths") or {}).get(call.call_id)
@@ -3053,6 +3370,79 @@ class AgentRuntime:
                     return issues
         return issues
 
+    @staticmethod
+    def _run_started_service(commands: list[str]) -> bool:
+        pattern = re.compile(
+            r"http\.server|uvicorn|gunicorn|flask\s+run|npm\s+run\s+(?:dev|start|preview)|"
+            r"vite(?:\s+preview)?|node\s+\S*server|serve\s+-|start_server\.py",
+            re.I,
+        )
+        return any(pattern.search(str(command or "")) for command in commands)
+
+    def _deploy_contract_issues(self, session: dict[str, Any], state: dict[str, Any]) -> list[str]:
+        """Validate deploy-info.json only when this run actually served/deployed something."""
+        workspace = session.get("workspace") or ""
+        commands = [str(c) for c in (state.get("shell_calls") or [])]
+        targets = [str(t) for t in (state.get("output_targets") or [])]
+        served = self._run_started_service(commands)
+        wrote_info = any(
+            os.path.basename(str(path)).lower() == "deploy-info.json"
+            for path in (state.get("written_paths") or [])
+        )
+        if not served and not wrote_info:
+            return []
+        try:
+            resolved = delivery_mod.resolve_delivery(commands, workspace, targets, probe=False)
+        except Exception:
+            return []
+        return list((resolved.get("contract") or {}).get("issues") or [])
+
+    def _build_completion(
+        self,
+        session: dict[str, Any],
+        state: dict[str, Any],
+        text: str,
+    ) -> dict[str, Any]:
+        """Completion certificate: objective checks attached to a finished run."""
+        contract = state.get("contract") or {}
+        checks: list[dict[str, Any]] = []
+        checks.append(
+            {
+                "name": "answer_nonempty",
+                "ok": bool((text or "").strip()),
+                "evidence": f"{len((text or '').strip())} chars",
+            }
+        )
+        if contract and not contract.get("allow_write", True):
+            wrote = [
+                str(path)
+                for path in (state.get("written_paths") or [])
+                if not deliverable_check.is_temp_file(os.path.basename(str(path)))
+            ]
+            checks.append({"name": "no_workspace_writes", "ok": not wrote, "evidence": ", ".join(wrote[:5])})
+            shells = list(state.get("shell_calls") or [])
+            checks.append({"name": "no_shell_calls", "ok": not shells, "evidence": f"{len(shells)} command(s)"})
+        deploy_issues: list[str] = []
+        if "deploy_contract" in (contract.get("acceptance") or []) or (state.get("shell_calls") and contract.get("allow_deploy")):
+            deploy_issues = self._deploy_contract_issues(session, state)
+            checks.append(
+                {
+                    "name": "deploy_contract",
+                    "ok": not deploy_issues,
+                    "evidence": "; ".join(deploy_issues)[:300] or "ok",
+                }
+            )
+        status = "done" if all(item.get("ok") for item in checks) else "incomplete"
+        completion = {
+            "status": status,
+            "tier": contract.get("tier") or state.get("tier"),
+            "intent": contract.get("intent") or "",
+            "checks": checks,
+            "assumptions": list(contract.get("assumptions") or []),
+        }
+        state["completion"] = completion
+        return completion
+
     def _deliverable_issues(self, session: dict[str, Any], state: dict[str, Any]) -> list[str]:
         issues: list[str] = []
         for target in state.get("output_targets") or []:
@@ -3528,10 +3918,16 @@ class AgentRuntime:
         research: bool = False,
         doc_mode: bool = False,
         inspect: bool = False,
+        research_mode: str = "",
+        web_deliverable: bool = False,
     ) -> str:
         workspace = session.get("workspace") or ""
         unattended = session.get("gate_mode") == "allow_all" or AUTO_APPROVE_HIGH_RISK
+        if not research_mode:
+            research_mode = "deep" if research else ""
         parts = [SYSTEM_RULES]
+        if research_mode == "brief":
+            parts.append("\n" + QUICK_RESEARCH_RULES)
         if unattended:
             parts.append(
                 "\n# Unattended mode (highest priority)\n"
@@ -3589,7 +3985,7 @@ class AgentRuntime:
             )
         if doc_mode:
             parts.append("\n" + DOCUMENT_RULES)
-        if kind in ("dev", "coding") and workspace and not qa and not inspect:
+        if kind in ("dev", "coding") and workspace and not qa and not inspect and research_mode != "brief":
             if not doc_mode:
                 parts.append(
                     "\n# Coding protocol\n"
@@ -3603,7 +3999,7 @@ class AgentRuntime:
                 )
             parts.append(
                 "\n# Acceptance protocol (highest priority)\n"
-                "- If the task ships a checker or test entry (e.g. /app/check_*.py, /app/tests, run-tests.sh, *_test.py, pytest), run it and keep iterating until it passes before you finish.\n"
+                "- If the workspace ships a checker or test entry (tests/, run-tests.sh, *_test.py, pytest, package.json test script), run it and keep iterating until it passes before you finish.\n"
                 "- Produce every deliverable at the exact path/format the task names; re-read the requirement before writing the final file.\n"
                 "- Numeric deliverables: re-read the requested precision and units and write the exact requested format. Run one independent check when the value is non-trivial; do not repeat the same computation or recompute a value that already passed a check.\n"
                 "- For an explicit deliverable task you are running unattended: do not ask the user to confirm the deliverable; if a detail is ambiguous, take the most literal reading and proceed.\n"
@@ -3629,18 +4025,19 @@ class AgentRuntime:
                     parts.append(verify_hint)
             except Exception:
                 pass
-            parts.append(
-                "\n# Web deliverables (must verify before finishing)\n"
-                "- Never hide content by default: no opacity:0/visibility:hidden resting state on sections/cards, "
-                "and no `.reveal` / `[data-reveal]` scroll or JS visibility gating. Content must be visible at first "
-                "paint without JS; if motion is needed animate transform only.\n"
-                "- Vue router renders the initial route asynchronously: a mount hook or nextTick that calls "
-                "document.querySelectorAll before router.isReady() finds nothing and the page stays blank.\n"
-                "- Before finishing, call web_screenshot on dist/index.html or the deployed URL (url=...) and require "
-                "render_ok=true: render_check.hidden_text_blocks == 0, no script/console errors, visible_chars > 0. "
-                "Fix every reported issue; the harness re-checks the deployed page and will not mark a blank page done.\n"
-            )
-        if research or kind == "plan" or doc_mode:
+            if web_deliverable:
+                parts.append(
+                    "\n# Web deliverables (must verify before finishing)\n"
+                    "- Never hide content by default: no opacity:0/visibility:hidden resting state on sections/cards, "
+                    "and no `.reveal` / `[data-reveal]` scroll or JS visibility gating. Content must be visible at first "
+                    "paint without JS; if motion is needed animate transform only.\n"
+                    "- Vue router renders the initial route asynchronously: a mount hook or nextTick that calls "
+                    "document.querySelectorAll before router.isReady() finds nothing and the page stays blank.\n"
+                    "- Before finishing, call web_screenshot on dist/index.html or the deployed URL (url=...) and require "
+                    "render_ok=true: render_check.hidden_text_blocks == 0, no script/console errors, visible_chars > 0. "
+                    "Fix every reported issue; the harness re-checks the deployed page and will not mark a blank page done.\n"
+                )
+        if (research_mode == "deep" or kind == "plan" or doc_mode) and research_mode != "brief":
             parts.append("\n" + RESEARCH_RULES)
         if matched:
             parts.append(SkillLibrary.render(matched, skill_how, 4000 if lite else 16000))
@@ -3657,7 +4054,7 @@ class AgentRuntime:
                 "If the reference and a built-in scaffold conflict, the reference wins.\n\n"
                 + reference_text
             )
-        if not casual:
+        if not casual and research_mode != "brief":
             if not inspect:
                 if context_pack_text:
                     parts.append(
@@ -3674,6 +4071,16 @@ class AgentRuntime:
             plan = self._plan_text(session)
             if plan and not inspect:
                 parts.append("\n\n# Current plan\n" + plan)
+        try:
+            call_hook_sync = getattr(getattr(self, "harness", None), "call_hook_sync", None)
+            if callable(call_hook_sync):
+                for item in call_hook_sync("prompt.context", session, kind, task_type, casual):
+                    if isinstance(item, str) and item.strip():
+                        parts.append(item)
+                    elif isinstance(item, dict) and str(item.get("text") or "").strip():
+                        parts.append(str(item["text"]))
+        except Exception:
+            pass
         return "\n".join(parts)
 
     @staticmethod

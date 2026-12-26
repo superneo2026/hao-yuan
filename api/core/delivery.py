@@ -461,6 +461,8 @@ def resolve_delivery(
 
 def primary_links(delivery: dict[str, Any]) -> list[str]:
     """Links that belong in the user-facing final reply (previews last resort)."""
+    if isinstance(delivery, dict) and delivery.get("deploy_expected") is False:
+        return []
     access = (delivery or {}).get("access") or {}
     deploy_url = str(access.get("deploy_url") or "")
     if deploy_url:
@@ -483,6 +485,8 @@ _STATE_LABELS = {
 def render_delivery_lines(delivery: dict[str, Any] | None) -> list[str]:
     """Deterministic Markdown lines shared by the task summary and events."""
     if not isinstance(delivery, dict):
+        return []
+    if delivery.get("deploy_expected") is False:
         return []
     access = delivery.get("access") or {}
     if not isinstance(access, dict):

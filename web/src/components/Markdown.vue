@@ -29,8 +29,72 @@ const props = defineProps({
 
 const root = ref(null)
 
+// Collapse legacy/textual pseudo tool calls ("[Tool call: name]" + raw JSON)
+// so they never render as broken Markdown fragments in the chat.
+function stripTextToolCalls(input) {
+  const source = String(input || '')
+  const marker = /\[\s*tool\s*call\s*:\s*([A-Za-z_][\w.-]*)\s*\]/gi
+  if (!marker.test(source)) return source
+  marker.lastIndex = 0
+  let out = ''
+  let cursor = 0
+  let match
+  while ((match = marker.exec(source))) {
+    if (match.index < cursor) continue
+    out += source.slice(cursor, match.index)
+    const name = match[1]
+    let index = marker.lastIndex
+    while (index < source.length && /\s/.test(source[index])) index += 1
+    let end = -1
+    if (source[index] === '{') {
+      let depth = 0
+      let inString = false
+      let escaped = false
+      for (let i = index; i < source.length; i += 1) {
+        const ch = source[i]
+        if (inString) {
+          if (escaped) escaped = false
+          else if (ch === '\\') escaped = true
+          else if (ch === '"') inString = false
+          continue
+        }
+        if (ch === '"') inString = true
+        else if (ch === '{') depth += 1
+        else if (ch === '}') {
+          depth -= 1
+          if (depth === 0) {
+            end = i + 1
+            break
+          }
+        }
+      }
+    }
+    if (end > 0) {
+      out += `\n\n> 工具调用：\`${name}\`（原始参数已折叠）\n\n`
+      cursor = end
+      marker.lastIndex = end
+      continue
+    }
+    if (source[index] !== '{') {
+      // Ordinary prose that only mentions the marker syntax: keep as-is.
+      out += match[0]
+      cursor = marker.lastIndex
+      continue
+    }
+    // Malformed/truncated JSON block: hide the remainder up to the next marker.
+    const rest = source.slice(marker.lastIndex)
+    const next = rest.search(/\[\s*tool\s*call\s*:/i)
+    cursor = next >= 0 ? marker.lastIndex + next : source.length
+    marker.lastIndex = cursor
+    out += `\n\n> 工具调用：\`${name}\`（格式不完整，已隐藏）\n\n`
+  }
+  out += source.slice(cursor)
+  return out
+}
+
 function render(value) {
-  const raw = marked.parse(resolveMessageLinks(value), { gfm: true, breaks: true, async: false })
+  const cleaned = stripTextToolCalls(resolveMessageLinks(value))
+  const raw = marked.parse(cleaned, { gfm: true, breaks: true, async: false })
   return DOMPurify.sanitize(raw, { ADD_ATTR: ['target', 'rel'] })
 }
 

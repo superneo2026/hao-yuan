@@ -1,0 +1,14 @@
+{
+  "name": "evolution-model",
+  "title": "Evolution · Model Layer (Demo)",
+  "version": "1.0.0",
+  "description": "Model-layer self-evolution demo chain: collects real experience samples and exports JSONL for future local Qwen3.5-2B training. Training pipeline is pending optimization.",
+  "author": "HaoYuan",
+  "default_enabled": true,
+  "backend": "plugin.py",
+  "routes": "routes.py",
+  "permissions": ["routers", "events", "hooks", "storage"],
+  "contributes": {
+    "routes": ["/evolution-model"]
+  }
+}

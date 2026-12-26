@@ -266,6 +266,24 @@ class Harness:
                 continue
         return results
 
+    def call_hook_sync(self, name: str, *args, **kwargs) -> list[Any]:
+        """Call synchronous hooks only (used while assembling the system prompt).
+
+        Async callbacks are skipped; exceptions are swallowed so a failing plugin
+        can never block a run.
+        """
+        results = []
+        for callback in list(self.plugin_hooks.get(name, [])):
+            try:
+                result = callback(*args, **kwargs)
+                if asyncio.iscoroutine(result):
+                    result.close()
+                    continue
+                results.append(result)
+            except Exception:
+                continue
+        return results
+
 
 _harness: Harness | None = None
 _boot_lock = asyncio.Lock()

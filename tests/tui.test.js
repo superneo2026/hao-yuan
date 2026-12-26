@@ -336,10 +336,10 @@ test("prompt box height stays fixed while text wraps and scrolls internally", ()
   const shortPrompt = app.buildPrompt(100);
   app.input = { text: "这是一段很长的输入内容，".repeat(30), cursor: 0 };
   const longPrompt = app.buildPrompt(100);
-  assert.equal(shortPrompt.lines.length, 5);
+  assert.equal(shortPrompt.lines.length, 6);
   assert.equal(longPrompt.lines.length, shortPrompt.lines.length);
-  assert.equal(shortPrompt.cursorRow, 0);
-  assert.equal(longPrompt.cursorRow, 0);
+  assert.equal(shortPrompt.cursorRow, 1);
+  assert.equal(longPrompt.cursorRow, 1);
   assert.equal(shortPrompt.width, longPrompt.width);
   assert.equal(shortPrompt.left, longPrompt.left);
   assert.equal(shortPrompt.width, 98);
@@ -1008,7 +1008,8 @@ test("mouse drag selects and copies text inside the middle input box", () => {
   }
   assert.ok(app.promptLayout);
   const layout = app.promptLayout;
-  const y = layout.row0 + 1;
+  assert.equal(layout.resizeRow, layout.row0 + 1);
+  const y = layout.row0 + 2;
   const copied = [];
   const toasts = [];
   app.copyTextToClipboard = (text) => copied.push(text);
@@ -1020,6 +1021,134 @@ test("mouse drag selects and copies text inside the middle input box", () => {
   app.onKey({ name: "mouse", motion: false, pressed: false, button: 0, x: layout.contentX + 11, y });
   assert.deepEqual(copied, ["world"]);
   assert.match(toasts[0], /已复制 5 个字符/);
+});
+
+test("keyboard deletion removes mouse-selected input lines", () => {
+  const app = makeApp();
+  app.rows = 26;
+  app.cols = 120;
+  app.input = { text: "line one\nline two\nline three\nline four", cursor: 0 };
+  app.render = TuiApp.prototype.render;
+  const originalWrite = process.stdout.write;
+  process.stdout.write = () => true;
+  try {
+    app.render();
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  const layout = app.promptLayout;
+  app.copyTextToClipboard = () => {};
+  app.render = () => {};
+  const y0 = layout.row0 + 2;
+  const y1 = layout.row0 + 3;
+
+  app.onKey({ name: "mouse", motion: false, pressed: true, button: 0, x: layout.contentX, y: y0 });
+  app.onKey({ name: "mouse", motion: true, pressed: true, button: 0, x: layout.contentX, y: y1 });
+  app.onKey({ name: "mouse", motion: false, pressed: false, button: 0, x: layout.contentX, y: y1 });
+  assert.ok(app.inputSelectionRange());
+  app.onKey({ name: "backspace" });
+  assert.equal(app.input.text, "line two\nline three\nline four");
+  assert.equal(app.input.cursor, 0);
+  assert.equal(app.state.inputSelection, null);
+
+  app.state.inputSelection = { anchor: 0, focus: app.input.text.length };
+  app.onKey({ name: "delete" });
+  assert.equal(app.input.text, "");
+  assert.equal(app.input.cursor, 0);
+
+  app.input = { text: "hello world", cursor: 0 };
+  app.state.inputSelection = { anchor: 6, focus: 11 };
+  app.onKey({ name: "text", text: "there" });
+  assert.equal(app.input.text, "hello there");
+  assert.equal(app.input.cursor, 11);
+});
+
+test("dragging the prompt resize handle expands and shrinks visible input rows", () => {
+  const app = makeApp();
+  app.rows = 26;
+  app.cols = 150;
+  app.input = {
+    text: Array.from({ length: 24 }, (_, i) => `line ${i + 1}`).join("\n"),
+    cursor: 0,
+  };
+  app.render = TuiApp.prototype.render;
+  const originalWrite = process.stdout.write;
+  process.stdout.write = () => true;
+  try {
+    app.render();
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  assert.equal(app.promptLayout.contentRows, 3);
+  const handleX = app.promptLayout.boxLeft + 2;
+  const handleY = app.promptLayout.resizeRow;
+  const promptTopBefore = app.promptLayout.row0;
+  assert.equal(handleY, promptTopBefore + 1);
+
+  app.onKey({ name: "mouse", motion: false, pressed: true, button: 0, x: handleX, y: handleY - 1 });
+  assert.ok(!app.inputResizeDragging);
+  app.onKey({ name: "mouse", motion: false, pressed: true, button: 0, x: handleX, y: handleY });
+  assert.equal(app.inputResizeDragging, true);
+  app.onKey({ name: "mouse", motion: true, pressed: true, button: 0, x: handleX, y: handleY - 4 });
+  assert.equal(app.promptContentRows(), 7);
+  app.onKey({ name: "mouse", motion: false, pressed: false, button: 0, x: handleX, y: handleY - 4 });
+  assert.equal(app.inputResizeDragging, false);
+
+  process.stdout.write = () => true;
+  try {
+    app.render();
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  assert.equal(app.promptLayout.contentRows, 7);
+  assert.equal(app.promptLayout.row0, promptTopBefore - 4);
+
+  app.onKey({ name: "mouse", motion: false, pressed: true, button: 0, x: handleX, y: app.promptLayout.resizeRow });
+  app.onKey({ name: "mouse", motion: true, pressed: true, button: 0, x: handleX, y: 0 });
+  assert.equal(app.promptContentRows(), app.promptMaxRows());
+  app.onKey({ name: "mouse", motion: true, pressed: true, button: 0, x: handleX, y: app.promptLayout.resizeRow + 60 });
+  assert.equal(app.promptContentRows(), 3);
+  app.onKey({ name: "mouse", motion: false, pressed: false, button: 0, x: handleX, y: app.promptLayout.resizeRow + 60 });
+  assert.equal(app.promptContentRows(), 3);
+});
+
+test("mouse wheel over the prompt scrolls input content until the cursor moves", () => {
+  const app = makeApp();
+  app.rows = 26;
+  app.cols = 120;
+  const text = Array.from({ length: 12 }, (_, i) => `line ${i + 1} ${"x".repeat(160)}`).join("\n");
+  app.input = { text, cursor: text.length };
+  app.render = TuiApp.prototype.render;
+  const originalWrite = process.stdout.write;
+  process.stdout.write = () => true;
+  try {
+    app.render();
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  const layout = app.promptLayout;
+  const bottomTop = app.inputScrollTop;
+  assert.ok(bottomTop > 0);
+  const x = layout.contentX + 2;
+  const y = layout.row0 + 2;
+
+  app.render = () => {};
+  app.onKey({ name: "wheelup", x, y });
+  assert.equal(app.inputScrollTop, bottomTop - 1);
+  assert.equal(app.inputScrollPinned, true);
+
+  process.stdout.write = () => true;
+  try {
+    app.render = TuiApp.prototype.render;
+    app.render();
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  assert.equal(app.inputScrollTop, bottomTop - 1);
+
+  app.input.cursor = 0;
+  app.buildPrompt(app.computeLayout(app.cols).mainWidth);
+  assert.equal(app.inputScrollTop, 0);
 });
 
 test("Shift+Enter sequences insert newlines without sending", () => {
