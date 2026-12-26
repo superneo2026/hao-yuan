@@ -45,5 +45,5 @@
     "darwin",
     "win32"
   ],
-  "license": "UNLICENSED"
+  "license": "MIT"
 }

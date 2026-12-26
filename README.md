@@ -638,4 +638,4 @@ cd api && python -m pytest tests/test_quality_gates.py tests/test_kits.py tests/
 
 ## License
 
-本项目当前仓库配置为 `UNLICENSED`（见 `package.json`），未附带开源许可证文件；如需对外开源，请先补充明确的 `LICENSE` 文件并更新 `package.json`。
+本项目基于 MIT License 开源发布，可自由使用、修改与分发。完整条款见根目录 [LICENSE](LICENSE) 文件。
