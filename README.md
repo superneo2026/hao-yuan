@@ -30,6 +30,8 @@
 | 上下文预装 | 需求感知 `repo_map` 排序 + 复杂题相关源码 `context_pack`（最多约 30KB），减少重复整读 |
 | 长程任务 | 步数预算、自动续跑、检查点、幂等副作用登记（写操作不重复施加） |
 | 人机协同 | 高风险写操作/命令弹出 diff 预览，批准或拒绝后才执行 |
+| 任务契约 | 按意图分层 `T0–T3` 预算（步数 / 工具调用 / 联网次数 / 时长 / token / 成本），简单题轻量路由、复杂题才放开 |
+| 工具文本治理 | 兼容模型输出的文本式工具调用解析，参数按需隐藏，调用统计与失败提示结构化 |
 
 会话意图分层：寒暄、闲聊与通用问答直接回答，不扫描工作区、不触发工具或写入；只有编码、改文件、跑命令等明确任务才进入编码闭环。
 
@@ -61,6 +63,7 @@
 
 - `make_plan`：生成独立 HTML 方案/计划书，含 KPI、章节、表格、风险、里程碑。
 - 产物登记到数据目录的 `artifacts/`，工作台右侧可直接预览/下载。
+- 对话与知识库中的 HTML 页面可在工作台内以标签页打开，支持最大化与还原，无需离开当前工作台。
 
 ### 1.6 插件化架构
 
@@ -76,7 +79,8 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
         ├── web-delivery 官网/静态站生产线（gzip/br、CSP、immutable、Gallery、self-test）
         ├── community-kit 全栈社区模板（认证/RBAC/互动/通知/采纳/审核/搜索）
         ├── realtime-voice 实时语音模板（KWS/ASR、client_msg_id 去重、纯白主题）
-        └── embodied    具身 Agent Harness（默认关闭，可安装启用）
+        ├── embodied    具身 Agent Harness（默认关闭，可安装启用）
+        └── evolution  自进化四层：evolution-asset（资产）/ evolution-architecture（架构）/ evolution-model（模型）/ evolution-policy（策略）
 ```
 
 插件可以贡献：工具、Agent、HTTP 路由、技能目录、事件订阅、生命周期钩子、前端导航/命令元数据。单个插件加载失败不会拖垮内核。
@@ -88,6 +92,7 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
 
 - 默认 **浅色（白色）主题**，可在设置页或侧栏底部切换为深色。
 - 默认 **简体中文**，可在 **简体中文 / 繁體中文 / English / 日本語 / Deutsch / 한국어 / Français / Español / Português (Brasil) / Italiano / Polski** 之间切换。
+- 终端 TUI 同样支持 11 种语言，可用 `/language` 直接切换；新版采用钻石品牌标识。
 - 语言入口放在三个显眼位置：工作台顶栏、侧栏底部（所有页面可用）、设置页「外观」。
 - 选择持久化到 `localStorage`，刷新和重启后保持；同时更新 `document.lang` 与页面标题。
 - 侧栏可收起为 76px 图标栏；收起后顶部保留明确的「展开侧栏」按钮，会话列表自动隐藏，恢复后完整还原。
@@ -102,6 +107,7 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
 - 移动端提供独立入口 `/m/terminal`，手机上也能直接操作服务器终端。
 - 会话可列出与关闭（`GET /api/terminal/sessions`、`DELETE /api/terminal/sessions/{id}`）；默认最多 40 个会话、空闲 72 小时、结束后保留 24 小时，可用 `HAOYUAN_TERMINAL_*` 环境变量调整。
 - 平台支持：Linux / macOS 使用原生 PTY；Windows 使用 `pywinpty`（ConPTY，随后端依赖自动安装），同样支持交互式输入、彩色输出与窗口尺寸同步。Windows 默认启动 `cmd.exe`，可设置 `HAOYUAN_TERMINAL_SHELL` 改用 PowerShell 等其他 shell。
+- 终端三栏界面（v0.1.20261224-1）：左侧会话历史、中间主对话、右侧计划 / 上下文栏；窗口过窄时自动隐藏侧栏并在标题栏显示进度。
 
 ### 1.9 内置代码编辑器（v0.1.20261202-3）
 
@@ -110,6 +116,19 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
 - 基于 CodeMirror 6，按需加载 JS / TS / Vue / HTML / CSS / JSON / Python / Markdown / YAML / XML / SQL / C / C++ / Java / Go / Rust 等语言，深浅色主题联动。
 - 写入接口基于 `SafeWorkspace`，阻止路径逃逸；保存带 mtime 冲突检测、CRLF/LF 保持；非 UTF-8 或超大文件自动只读。
 - 目录树保留软链名称、广度优先遍历且不递归软链；支持切换工作区并持久化；标签支持右击批量关闭（当前 / 左侧 / 右侧 / 其他 / 全部）。
+
+### 1.10 自进化体系（四层，v0.1.20261226-1）
+
+工作台新增「进化中心」`/#/evolution`，并配套四层后台插件（默认启用，可在插件页开关）：
+
+| 层 | 插件 | 能力 |
+|---|---|---|
+| 资产层 | `evolution-asset` | 长期记忆（`memory` 工具）与自动学习技能（`learn_skill` 工具）；记忆检索 / 编辑 / 删除，技能归档 / 恢复 / 回滚，提案审批、整理 curator、导入导出 |
+| 架构层 | `evolution-architecture` | 版本化运行手册（runtime playbook）与按任务类型的 profile，建议可应用 / 拒绝并支持回滚 |
+| 策略层 | `evolution-policy` | 按任务类型学习工具成功 / 失败统计，输出安全的决策提示，可重置 |
+| 模型层 | `evolution-model` | 采集真实经验样本并导出 JSONL，供后续本地小模型训练（演示链，训练管线待优化） |
+
+配套能力：任务契约（`core/task_contract.py`，`T0–T3` 分层预算）、交付门禁（`core/delivery.py`，产物与部署访问探活校验）、工具文本治理（`core/tool_text.py`）。进化动作全部可观测、可回滚，不改变内核代码。
 
 ---
 
@@ -283,6 +302,8 @@ npm run dev                     # http://localhost:8130，被占用时自动 +1�
 
 生产模式由后端直接托管 `web/dist`，只需要访问后端实际端口。端口可通过环境变量覆盖：`HAOYUAN_PORT`（后端，默认 8030）、`HAOYUAN_WEB_PORT`（前端，默认 8130）、`HAOYUAN_API_PORT`（前端代理目标，默认读取数据目录的 `runtime.json`）。
 
+前端构建使用 `base: './'` 相对资源路径（发布壳层），`web/dist` 既可部署在根路径，也可放在子路径下使用；`web/index.html` 在页面加载失败时提供壳层回退与自动恢复，避免白屏。
+
 ### 配置模型
 
 **全局配置文件（推荐）** —— 固定用户级路径，重装/升级不受影响：
@@ -414,14 +435,17 @@ hao-yuan/
 │   │   ├── policy.py              权限门禁
 │   │   ├── tools.py               工具注册与执行
 │   │   ├── agents.py              Agent 注册
+│   │   ├── task_contract.py       任务契约（T0–T3 分层预算）
+│   │   ├── delivery.py            交付门禁与部署访问探活
+│   │   ├── tool_text.py           文本式工具调用解析与治理
 │   │   └── plugin.py              插件发现 / 依赖 / 生命周期
 │   ├── harness/                   沙箱 / 技能 / 符号索引 / 修复环 / 监督 / 编排 / 具身
 │   ├── tools/                     builtin / dev / plan
 │   ├── adapters/providers/        deepseek / mimo / mock
-│   ├── plugins/                   coding / plans / supervisor / orchestrator / embodied
+│   ├── plugins/                   coding / plans / supervisor / orchestrator / embodied / evolution(-asset|-architecture|-model|-policy)
 │   ├── extensions/                系统 / 会话 / 技能 / 设置 / 文件 / 用量 / 插件 / 审批 / 终端 / 实时事件（SSE / WebSocket）
 │   ├── skills/                    核心技能
-│   ├── tests/                     273 个后端测试
+│   ├── tests/                     后端测试套件
 │   └── data/                      运行时数据（gitignore）
 ├── web/                           Vue 3 + Vite
 ├── docs/screenshots/              界面截图
@@ -435,7 +459,8 @@ hao-yuan/
 ### 数据与边界
 
 - 统一数据目录（默认，所有安装方式共用）：Windows `%APPDATA%\HaoYuan\data`，macOS `~/Library/Application Support/HaoYuan/data`，Linux `${XDG_DATA_HOME:-~/.local/share}/haoyuan`。
-- 覆盖顺序：`--data-dir` > 环境变量 `HAOYUAN_DATA_DIR` > 全局配置 `~/.config/haoyuan/config.json` 的 `DATA_DIR` > 统一默认目录。`HAOYUAN_DB_PATH` 仍可单独覆盖数据库文件。
+- 覆盖顺序：`--data-dir` > 环境变量 `HAOYUAN_DATA_DIR` > 统一数据位置配置文件 `~/.config/haoyuan/data.json`（可用 `HAOYUAN_DATA_CONFIG` 覆盖）> 全局配置 `~/.config/haoyuan/config.json` 的 `DATA_DIR` > 统一默认目录。`HAOYUAN_DB_PATH` 仍可单独覆盖数据库文件。
+- `data.json`（`api/configs/paths.py` 维护）在首次启动时自动生成，记录共享的 `data_dir` 与 `db_path`，让 web / npm / 桌面 / VS Code 各安装方式优先读到同一份数据库；修改后重启生效。
 - 数据库：`<数据目录>/haoyuan.db`（WAL）；`/#/data` 页面显示运行时实际打开的数据库绝对路径。
 - 产物：`<数据目录>/artifacts/<session_id>/`
 - 运行时端口：`<数据目录>/runtime.json`（后端写 `api_port`、前端写 `web_port`）；`HAOYUAN_RUNTIME_FILE` 可单独覆盖
@@ -757,6 +782,7 @@ python make_report.py
 | 插件 | `GET /plugins`、`POST /plugins/{name}/toggle` |
 | 总管 | `GET /supervisor/overview`、`GET /supervisor/console`、`POST /supervisor/act`、`POST /supervisor/chat` |
 | 编排 | `POST /orchestrations`、`GET /orchestrations`、`GET /orchestrations/{id}` |
+| 进化 | `GET /evolution/overview`、`GET/POST/GET(search)/PUT/DELETE /evolution/memories`、`GET/POST /evolution/skills` 及其 `archive`/`restore`/`rollback`、`GET /evolution/proposals`、`POST /evolution/proposals/{id}/approve|reject`、`GET/PUT /evolution/settings`、`POST /evolution/curator/run`、`GET/POST /evolution/export|import`；`GET /evolution-architecture/overview`、`PUT /evolution-architecture/settings`、`POST /evolution-architecture/assign`、`POST /evolution-architecture/suggestions/{id}/apply|reject`、`POST /evolution-architecture/rollback`；`GET /evolution-policy/overview`、`PUT /evolution-policy/settings`、`POST /evolution-policy/reset`；`GET /evolution-model/overview`、`GET /evolution-model/samples`、`PUT /evolution-model/settings`、`POST /evolution-model/export|train|clear` |
 
 交互式文档：<http://127.0.0.1:8030/docs>（端口顺延后以后端日志或数据目录的 `runtime.json` 为准）
 
@@ -768,9 +794,12 @@ python make_report.py
 cd api
 python -m pytest -q
 
-cd ../web
+npm test                 # 根目录：版本与终端 TUI 渲染/输入/事件测试
+
+cd web
 npm run build
-npm run dev        # 开发模式，/api 与 /ws 自动代理到后端实际端口
+npm run check:i18n       # 11 种语言 key 检查
+npm run dev              # 开发模式，/api 与 /ws 自动代理到后端实际端口
 ```
 
 桌面端与 VS Code 扩展由内部构建流程维护，不在本仓库构建。

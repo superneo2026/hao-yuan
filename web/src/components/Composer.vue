@@ -24,6 +24,8 @@ const execOpen = ref(false)
 const execTeamOpen = ref(false)
 const execBtn = ref(null)
 const execPos = ref({ left: 8, bottom: 120 })
+const miniOpen = ref('')
+const miniPos = ref({ left: 8, bottom: 120 })
 const multiMode = computed(() => executorKind.value === 'team' || executorKind.value === 'smart')
 const activeTeam = computed(
   () => state.sessionTeams.find((team) => ['planning', 'running', 'merging'].includes(team.status)) || null
@@ -257,6 +259,53 @@ const gateLabel = computed(() => {
   }
   return map[value] ?? value ?? t('settings.gate')
 })
+const thinkingOptions = computed(() => [
+  { value: '', label: t('chat.autoEffort') },
+  { value: 'off', label: t('chat.noThinking') },
+  { value: 'low', label: t('chat.low') },
+  { value: 'high', label: t('chat.high') }
+])
+const gateOptions = computed(() => [
+  { value: '', label: t('chat.globalGate') },
+  { value: 'ask', label: t('chat.ask') },
+  { value: 'allow_list', label: t('chat.allowList', {}, '始终放行同类权限') },
+  { value: 'allow_all', label: t('chat.allowAll') }
+])
+function toggleMini(kind, event) {
+  if (miniOpen.value === kind) {
+    miniOpen.value = ''
+    return
+  }
+  miniOpen.value = kind
+  execOpen.value = false
+  execTeamOpen.value = false
+  const rect = event && event.currentTarget && event.currentTarget.getBoundingClientRect ? event.currentTarget.getBoundingClientRect() : null
+  if (rect) {
+    const width = window.innerWidth || 360
+    const height = window.innerHeight || 600
+    miniPos.value = {
+      left: Math.max(8, Math.min(rect.left, width - 272)),
+      bottom: Math.max(8, height - rect.top + 8)
+    }
+  }
+}
+function pickModel(option) {
+  miniOpen.value = ''
+  if (!option) return
+  if (option.provider === 'auto' || option.model === 'auto') {
+    patchSession({ provider: 'auto', model: 'auto' }).catch(() => {})
+    return
+  }
+  patchSession({ provider: option.provider, model: option.model }).catch(() => {})
+}
+function pickThinking(value) {
+  miniOpen.value = ''
+  patchSession({ thinking: value }).catch(() => {})
+}
+function pickGate(mode) {
+  miniOpen.value = ''
+  patchSession({ gate_mode: mode, gate_allow: mode === 'allow_list' ? gateAllowList() : [] }).catch(() => {})
+}
 
 watch(
   () => state.currentId,
@@ -659,25 +708,6 @@ function onKeydown(event) {
   send()
 }
 
-function onModelChange(event) {
-  const [provider, model] = String(event.target.value || '').split('|')
-  if (!provider || !model) return
-  if (provider === 'auto' || model === 'auto') {
-    patchSession({ provider: 'auto', model: 'auto' }).catch(() => {})
-    return
-  }
-  patchSession({ provider, model }).catch(() => {})
-}
-
-function onThinkingChange(event) {
-  patchSession({ thinking: event.target.value }).catch(() => {})
-}
-
-function onGateChange(event) {
-  const mode = event.target.value
-  patchSession({ gate_mode: mode, gate_allow: mode === 'allow_list' ? gateAllowList() : [] }).catch(() => {})
-}
-
 async function chooseDir(path) {
   await patchSession({ workspace: path })
 }
@@ -872,23 +902,48 @@ defineExpose({ fill })
               </span>
               <Icon name="chevron-down" :size="11" />
             </button>
-            <select class="mini-select" :value="modelValue" v-tip="currentModelLabel" :aria-label="t('session.model')" @change="onModelChange">
-              <option v-for="option in models" :key="`${option.provider}|${option.model}`" :value="`${option.provider}|${option.model}`">
-                {{ option.label }}
-              </option>
-            </select>
-            <select class="mini-select" :value="currentSession?.thinking || ''" v-tip="thinkingLabel" :aria-label="t('session.effort')" @change="onThinkingChange">
-              <option value="">{{ t('chat.autoEffort') }}</option>
-              <option value="off">{{ t('chat.noThinking') }}</option>
-              <option value="low">{{ t('chat.low') }}</option>
-              <option value="high">{{ t('chat.high') }}</option>
-            </select>
-            <select class="mini-select" :value="currentSession?.gate_mode || ''" v-tip="gateLabel" :aria-label="t('settings.gate')" @change="onGateChange">
-              <option value="">{{ t('chat.globalGate') }}</option>
-              <option value="ask">{{ t('chat.ask') }}</option>
-              <option value="allow_list">{{ t('chat.allowList', {}, '始终放行同类权限') }}</option>
-              <option value="allow_all">{{ t('chat.allowAll') }}</option>
-            </select>
+            <span class="mini-pick">
+              <button type="button" class="mini-select" v-tip="currentModelLabel" :aria-label="t('session.model')" aria-haspopup="listbox" :aria-expanded="miniOpen === 'model'" @click="toggleMini('model', $event)">
+                <span class="truncate">{{ currentModelLabel }}</span>
+                <Icon name="chevron-down" :size="11" />
+              </button>
+              <template v-if="miniOpen === 'model'">
+                <div class="exec-backdrop" @click="miniOpen = ''"></div>
+                <div class="exec-menu mini-menu" :style="{ left: miniPos.left + 'px', bottom: miniPos.bottom + 'px' }" role="listbox" @click.stop>
+                  <button v-for="option in models" :key="`${option.provider}|${option.model}`" type="button" class="exec-opt" :class="{ active: `${option.provider}|${option.model}` === modelValue }" role="option" :aria-selected="`${option.provider}|${option.model}` === modelValue" @click="pickModel(option)">
+                    <span class="truncate">{{ option.label }}</span>
+                  </button>
+                </div>
+              </template>
+            </span>
+            <span class="mini-pick">
+              <button type="button" class="mini-select" v-tip="thinkingLabel" :aria-label="t('session.effort')" aria-haspopup="listbox" :aria-expanded="miniOpen === 'thinking'" @click="toggleMini('thinking', $event)">
+                <span class="truncate">{{ thinkingLabel }}</span>
+                <Icon name="chevron-down" :size="11" />
+              </button>
+              <template v-if="miniOpen === 'thinking'">
+                <div class="exec-backdrop" @click="miniOpen = ''"></div>
+                <div class="exec-menu mini-menu" :style="{ left: miniPos.left + 'px', bottom: miniPos.bottom + 'px' }" role="listbox" @click.stop>
+                  <button v-for="option in thinkingOptions" :key="option.value" type="button" class="exec-opt" :class="{ active: (currentSession?.thinking || '') === option.value }" role="option" :aria-selected="(currentSession?.thinking || '') === option.value" @click="pickThinking(option.value)">
+                    <span class="truncate">{{ option.label }}</span>
+                  </button>
+                </div>
+              </template>
+            </span>
+            <span class="mini-pick">
+              <button type="button" class="mini-select" v-tip="gateLabel" :aria-label="t('settings.gate')" aria-haspopup="listbox" :aria-expanded="miniOpen === 'gate'" @click="toggleMini('gate', $event)">
+                <span class="truncate">{{ gateLabel }}</span>
+                <Icon name="chevron-down" :size="11" />
+              </button>
+              <template v-if="miniOpen === 'gate'">
+                <div class="exec-backdrop" @click="miniOpen = ''"></div>
+                <div class="exec-menu mini-menu" :style="{ left: miniPos.left + 'px', bottom: miniPos.bottom + 'px' }" role="listbox" @click.stop>
+                  <button v-for="option in gateOptions" :key="option.value" type="button" class="exec-opt" :class="{ active: (currentSession?.gate_mode || '') === option.value }" role="option" :aria-selected="(currentSession?.gate_mode || '') === option.value" @click="pickGate(option.value)">
+                    <span class="truncate">{{ option.label }}</span>
+                  </button>
+                </div>
+              </template>
+            </span>
           </div>
           <div class="row" style="gap: 8px">
             <span class="kbd-hint" :title="t('chat.sendHint')">↵</span>
@@ -1070,11 +1125,9 @@ defineExpose({ fill })
 .composer-toolbar > .row:first-child {
   flex: 1 1 0;
   min-width: 0;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+  flex-wrap: wrap;
+  overflow: visible;
+  row-gap: 6px;
 }
 .composer-toolbar > .row:first-child::-webkit-scrollbar { display: none; }
 .composer-toolbar > .row:last-child { flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; }
@@ -1086,7 +1139,7 @@ defineExpose({ fill })
 .exec-wrap > .tool-pill { max-width: 100%; }
 .exec-chip .truncate { min-width: 0; }
 .workspace-pill { max-width: 230px; flex: 0 1 auto; }
-.composer-toolbar select.mini-select:nth-of-type(1) { flex: 0 1 auto; }
+.composer-toolbar select.mini-select:nth-of-type(1) { flex: 0 0 auto; }
 .exec-backdrop { position: fixed; inset: 0; z-index: 55; }
 .exec-menu { position: fixed; z-index: 60; width: 260px; max-width: 92vw; max-height: min(70vh, 460px); overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-soft, 0 8px 28px rgba(0,0,0,.3)); padding: 6px; }
 .exec-opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 9px 11px; border: none; border-radius: 9px; background: transparent; color: var(--ink-2); font-size: 13px; cursor: pointer; transition: .15s; white-space: nowrap; overflow: hidden; }
@@ -1116,10 +1169,10 @@ defineExpose({ fill })
 .kb-switch.on .kb-ico { color: var(--brand); }
 .kb-switch.on .kb-track { background: var(--brand-gradient-vivid, var(--brand)); }
 .kb-switch.on .kb-knob { transform: translateX(14px); }
-.mini-select { appearance: none; padding-right: 9px; max-width: 130px; text-overflow: ellipsis; }
-.composer-toolbar select.mini-select:nth-of-type(1) { max-width: 124px; }
-.composer-toolbar select.mini-select:nth-of-type(2) { max-width: 74px; }
-.composer-toolbar select.mini-select:nth-of-type(3) { max-width: 92px; }
+.mini-pick { display: inline-flex; align-items: center; }
+.mini-select { cursor: pointer; }
+.mini-select .truncate { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini-menu { width: 280px; }
 .send-btn { width: 34px; height: 34px; border-radius: 11px; border: none; background: var(--brand-gradient-vivid); color: #fff; display: grid; place-items: center; box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, .25); transition: filter .16s var(--ease), transform .16s var(--ease); }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
 .send-btn:active:not(:disabled) { transform: translateY(0); }
@@ -1140,6 +1193,6 @@ defineExpose({ fill })
 @media (max-width: 720px) {
   .composer-wrap { padding: 0 12px 12px; }
   .composer-foot { display: none; }
-  .mini-select { display: none; }
+  .mini-select { max-width: 100%; }
 }
 </style>
