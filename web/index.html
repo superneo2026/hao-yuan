@@ -15,7 +15,37 @@
     <title>豪源</title>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div id="boot-shell" class="page">
+        <header class="page-head">
+          <div>
+            <div class="page-kicker">AI STUDIO</div>
+            <h1>豪源 · 个人 AI 工作室</h1>
+            <p>一个内核，一组可安装插件，一套可验证的长程任务闭环。</p>
+          </div>
+        </header>
+        <nav aria-label="产品导航">
+          <button type="button" onclick="location.hash='/'">工作台</button>
+          <button type="button" onclick="location.hash='/console'">控制台</button>
+          <button type="button" onclick="location.hash='/usage'">用量</button>
+          <button type="button" onclick="location.hash='/data'">数据管理</button>
+        </nav>
+        <main>
+          <section class="panel">
+            <h2>多会话异步并行</h2>
+            <p>一个会话一个后台任务，切窗、关页、断线都不会停止任务。</p>
+          </section>
+          <section class="panel">
+            <h2>真正可用的编码闭环</h2>
+            <p>仓库感知、精准读取、最小编辑、命令验证与测试修复环。</p>
+          </section>
+          <section class="panel">
+            <h2>插件化架构</h2>
+            <p>编码、方案、监督、编排、交付等能力按插件安装与启用。</p>
+          </section>
+        </main>
+      </div>
+    </div>
     <script>
       // Self-heal a blank screen caused by a stale index.html / service worker
       // pointing at hashed assets removed by a deploy. It clears the SW + caches
@@ -49,9 +79,13 @@
             done()
           }
         }
+        function appReady() {
+          var root = document.getElementById('app')
+          return !!(root && root.childElementCount > 0 && !document.getElementById('boot-shell'))
+        }
         function showFallback() {
           var root = document.getElementById('app')
-          if (!root || root.childElementCount > 0) return
+          if (!root || appReady()) return
           root.innerHTML =
             '<div style="font-family:system-ui,-apple-system,\'Segoe UI\',sans-serif;padding:56px 24px;text-align:center;color:#334155">' +
             '<h2 style="margin:0 0 10px;font-size:20px">页面未能加载</h2>' +
@@ -61,8 +95,7 @@
         }
         window.addEventListener('load', function () {
           setTimeout(function () {
-            var root = document.getElementById('app')
-            if (root && root.childElementCount > 0) return
+            if (appReady()) return
             var last = 0
             try { last = parseInt(sessionStorage.getItem(KEY) || '0', 10) || 0 } catch (e) {}
             // Auto-recover at most once every 30s to avoid a reload loop.

@@ -324,7 +324,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page data-page">
+  <div class="page">
     <header class="page-head">
       <div>
         <div class="page-kicker">{{ t('data.kicker', {}, '运维监控') }}</div>

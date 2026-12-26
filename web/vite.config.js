@@ -97,6 +97,8 @@ const swBuildStamp = {
 }
 
 export default defineConfig({
+  // Relative asset base so built dist works from a sub-path as well as the root.
+  base: './',
   plugins: [vue(), runtimePortWriter, swBuildStamp],
   server: {
     port: webPort,

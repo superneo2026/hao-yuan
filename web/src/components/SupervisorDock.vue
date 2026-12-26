@@ -553,7 +553,7 @@ onBeforeUnmount(() => {
   <div class="sup-dock" :class="[agentClass('supervisor'), { open, expanded, collapsed: state.sidebarCollapsed }]" :style="dockStyle">
     <transition name="sup-pop">
       <section
-        v-show="open"
+        v-if="open"
         class="sup-panel"
         :class="{ 'panel-below': panelBelow, 'panel-left': panelLeft }"
         role="dialog"
