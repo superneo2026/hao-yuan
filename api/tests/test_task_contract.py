@@ -130,6 +130,32 @@ def test_t3_full_build_budget_supports_large_deliverables():
     assert contract.budgets["max_prompt_tokens"] == 0
 
 
+def test_server_path_deploy_task_is_not_a_readonly_host_probe():
+    text = (
+        "hao-yuan.net：haoyuan-site，豪源官网，服务器路径：D:\\Env\\git-299\\haoyuan-site，\n"
+        "doc.hao-yuan.net：haoyuan-doc，豪源文档，服务器路径：D:\\Env\\git-299\\haoyuan-doc，\n\n"
+        "豪源官网 菜单栏，加入：豪源文档 菜单项，点击后，在当前窗口进入豪源文档，\n"
+        "完成后部署上线，提交代码到远程仓库"
+    )
+    contract = build_contract(text, workspace=r"D:\Env", host_probe=True)
+    assert contract.intent == "code_change"
+    assert contract.deliverable == "deploy"
+    assert contract.write_required is True
+    assert contract.allow_write is True
+    assert contract.allow_deploy is True
+    assert contract.budgets["max_tool_calls"] == 0
+    names = allowed_tool_names(contract)
+    assert names is None or "edit_file" in names
+
+
+def test_explicit_change_on_server_is_not_a_readonly_host_probe():
+    for text in ("在服务器上创建一个页面", "在服务器上部署这个项目"):
+        contract = build_contract(text, workspace=r"D:\Env", host_probe=True)
+        assert contract.intent == "code_change", text
+        assert contract.allow_write is True, text
+        assert contract.allow_deploy is (text.endswith("部署这个项目")), text
+
+
 def test_reference_readonly_repo_does_not_disable_task_writes():
     text = (
         "开发豪源官网：\n"

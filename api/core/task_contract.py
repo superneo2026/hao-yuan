@@ -338,7 +338,16 @@ def build_contract(
             reasons=["casual conversation"],
         )
 
-    if host_probe:
+    # A live-host question ("服务器上装没装 nginx") is a read-only probe, but a
+    # build/deploy task that merely mentions a host or server path
+    # ("服务器路径：D:\\...", "在服务器上部署") must keep write/deploy rights.
+    explicit_change = bool(
+        deploy
+        or _MUTATION_VERB_RE.search(value)
+        or intent_mod._MUTATION_INTENT_RE.search(value)
+        or intent_mod.needs_write(value, False, kind, bool(workspace))
+    )
+    if host_probe and not explicit_change:
         return TaskContract(
             intent="ops_inspect",
             tier="T1",
