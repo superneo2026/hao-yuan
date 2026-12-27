@@ -301,6 +301,8 @@ def wants_document_workflow(text: str, write_required: bool, kind: str, output_t
         return False
     if _APP_BUILD_RE.search(text or ""):
         return False
+    if _EXISTING_CODE_EDIT_RE.search(text or "") and not _DOC_WORDING_RE.search(text or ""):
+        return False
     research = bool(_RESEARCH_HINTS.search(text or "")) or wants_web_tools(text or "")
     for target in output_targets:
         lowered = target.lower()
@@ -519,8 +521,27 @@ _WRITE_SCOPE_RE = re.compile(
 # Full app builds (Vue3/Vite/npm/backend/database) are coding deliverables, not
 # document-workflow deliverables even if they mention competitor comparisons.
 _APP_BUILD_RE = re.compile(
-    r"\bvue3?\b|\bvite\b|\bnuxt\b|\breact\b|\bnext\.?js\b|\bpackage\.json\b|\bnpm\b|\bpnpm\b|\byarn\b|"
+    r"(?<![A-Za-z0-9_])vue3?(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])vite(?![A-Za-z0-9_])|"
+    r"(?<![A-Za-z0-9_])nuxt(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])react(?![A-Za-z0-9_])|"
+    r"(?<![A-Za-z0-9_])next\.?js(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])package\.json(?![A-Za-z0-9_])|"
+    r"(?<![A-Za-z0-9_])(?:npm|pnpm|yarn)(?![A-Za-z0-9_])|"
     r"前端(?:目录|采用|使用|开发|项目)|后端|数据库|全栈|前后端|fastapi|sqlite|express|flask|django",
+    re.I,
+)
+# Requests to change an existing page/menu/style/link are code edits, not
+# document authoring. Report/plan wording stays on the document workflow.
+_EXISTING_CODE_EDIT_RE = re.compile(
+    r"(?:改为|改回|改成|改到|优化|改进|修复|调整|更新|升级|重构|重写|修正|完善|简化|精简|美化|替换|换成|"
+    r"删除|移除|隐藏|关闭|打开).{0,40}(?:页面|首屏|样式|菜单|导航|按钮|链接|窗口|布局|组件|图标|加载|性能|体验|文案|页脚|页头)"
+    r"|(?:页面|首屏|样式|菜单|导航|按钮|链接|布局|组件|加载|性能|体验).{0,40}"
+    r"(?:改为|改回|改成|改到|优化|改进|修复|调整|更新|升级|重构|重写|修正|完善|简化|精简|美化|替换|换成|删除|移除|隐藏|关闭|打开)"
+    r"|(?:这个|该|本|当前|现有)(?:页面|网站|站点|项目|菜单|组件|样式|功能|文件|代码)"
+    r"|(?:optimize|optimise|improve|enhance|fix|update|adjust|refactor|rewrite|replace|remove|hide|change)"
+    r".{0,40}(?:page|site|website|header|nav|menu|button|link|layout|style|loading|hero|component|footer)",
+    re.I,
+)
+_DOC_WORDING_RE = re.compile(
+    r"报告|文档|方案|计划|简历|提案|白皮书|论文|report|document|proposal|plan|resume|résumé|whitepaper",
     re.I,
 )
 
@@ -588,20 +609,48 @@ _WORKSPACE_EVIDENCE_RE = re.compile(
 )
 _CONCRETE_DELIVERABLE_RE = re.compile(
     r"文件|目录|路径|代码|源码|仓库|功能|接口|模块|组件|页面|网页|网站|站点|小程序|脚本|"
+    r"菜单|导航|菜单栏|侧边栏|侧栏|按钮|页脚|页头|标题|样式|布局|主题|图标|弹窗|对话框|"
+    r"表单|卡片|列表|入口|链接|首页|首屏|加载|"
     r"报告|文档|方案|计划|表格|数据库|数据表|测试|配置|日志|报错|异常|bug|error|"
+    r"\b(?:page|pages|website|site|header|navbar|nav|menu|button|footer|style|stylesheet|layout|"
+    r"theme|icon|modal|component|link|landing|loading|hero)\b|"
     r"\.(?:py|js|ts|tsx|jsx|vue|html?|css|scss|json|ya?ml|md|sql|sh|bat|ps1|go|rs|java|cpp?|h)\b",
     re.I,
 )
 _REQUEST_PREFIX_RE = re.compile(
-    r"^(?:请|帮我|帮忙|麻烦你?|给我|替我|代为|直接|先|然后|再|请你|麻烦)\s*",
+    r"^(?:请|帮我|帮忙|麻烦你?|给我|替我|代为|直接|先|然后|再|请你|麻烦|please|just)\s*",
     re.I,
 )
 _IMPERATIVE_WORK_START_RE = re.compile(
     r"^(?:修复|修好|修一下|调试|实现|开发|重构|编写|写|创建|新建|制作|做|生成|设计|优化|"
-    r"修改|改|调整|替换|更新|升级|删除|删掉|移除|去掉|清理|整理|重命名|移动|复制|安装|部署|"
-    r"配置|设置|启动|停止|重启|迁移|回滚|提交|推送|合并|拉取|补齐|补充|加上|添加|增加|测试|排查|"
+    r"修改|改|改为|改回|调整|替换|换成|换为|更新|升级|降级|增强|美化|简化|精简|修正|完善|补齐|补全|改进|提升|适配|"
+    r"删除|删掉|移除|去掉|清理|整理|重命名|移动|复制|安装|部署|接入|引入|加入|拆分|封装|抽离|发布|"
+    r"配置|设置|启动|停止|重启|关闭|开启|启用|禁用|隐藏|迁移|回滚|提交|推送|合并|拉取|补齐|补充|加上|添加|增加|测试|排查|"
     r"\b(?:fix|create|write|add|implement|refactor|update|modify|delete|remove|build|generate|"
-    r"design|optimize|deploy|install|test|change|adjust|replace)\b)",
+    r"design|optimize|optimise|improve|enhance|polish|simplify|rewrite|tune|enable|disable|hide|"
+    r"show|expose|integrate|clean|publish|deploy|install|test|change|adjust|replace|edit|patch)\b)",
+    re.I,
+)
+_CHANGE_CONSTRUCTION_RE = re.compile(
+    r"(?:把|将)[^。；;！!\n]{1,80}?(?:改为|改回|改成|改到|换为|换成|替换为|替换成|"
+    r"优化|改进|提升|修复|调整|更新|升级|删除|删掉|移除|去掉|重写|改写|简化|精简|美化|增强|适配|发布|"
+    r"补齐|补全|补上|加入|添加|新增|接入|引入|隐藏|关闭|打开|启用|开启|加速|提速|拆分|封装|抽离)",
+    re.I,
+)
+_CHANGE_REQUEST_RE = re.compile(
+    r"(?:请(?:你|您)?|帮我|帮忙|麻烦你?|给我|替我|直接)\s*(?:把|将)?[^，,。；;！!\n]{0,4}?"
+    r"(?:修复|修改|改|优化|改进|提升|调整|更新|升级|新增|添加|加入|删除|替换|重写|实现|开发|创建|生成|部署|发布了?|提交|推送|"
+    r"fix|change|update|optimize|optimise|improve|add|edit|patch|write|create|deploy)",
+    re.I,
+)
+_METHOD_QUESTION_RE = re.compile(
+    r"(?:有没有|有|有什么|有哪些|能否|能不能).{0,12}(?:方法|办法|方式|建议|方案|技巧|思路|优化点|改进点)",
+    re.I,
+)
+_HOW_CHANGE_QUESTION_RE = re.compile(
+    r"(?:怎么|如何|怎样|怎么才能|该如何|用什么办法|用什么方法)\s*.{0,20}?"
+    r"(?:修复|修改|改|优化|改进|提升|调整|更新|升级|删除|替换|重写|实现|处理|解决|"
+    r"fix|change|update|optimize|optimise|improve|refactor|rewrite)",
     re.I,
 )
 
@@ -622,6 +671,9 @@ def has_explicit_work_evidence(text: str, targets: list[str] | None = None) -> b
     if _REQUEST_MARK_RE.search(value) and (
         _MUTATION_INTENT_RE.search(value) or _CONCRETE_DELIVERABLE_RE.search(value)
     ):
+        return True
+    unnegated = _NEGATION_RE.sub("", value)
+    if _CHANGE_CONSTRUCTION_RE.search(unnegated) or _CHANGE_REQUEST_RE.search(unnegated):
         return True
     stripped = _REQUEST_PREFIX_RE.sub("", value)
     if _IMPERATIVE_WORK_START_RE.match(stripped):
@@ -655,13 +707,17 @@ def _is_non_technical_consultation(text: str) -> bool:
 # Strong, explicit change intent. If any of these appear, the user is asking for
 # a modification even when the sentence also mentions "看看/分析/服务器".
 _MUTATION_INTENT_RE = re.compile(
-    r"修复|修好|修一下|调试|定位问题|解决|"
-    r"创建|新建|新增|添加|增加|加上|补上|写入|写个|写一个|写一下|写一份|写一篇|写进|写成|编写|"
-    r"修改|改成|改一下|改下|改动|调整|替换|换成|更新|升级|重构|实现|开发|制作|做个|做一个|生成|设计|"
-    r"删除|删掉|移除|去掉|清理|清除|整理|归纳|重命名|移动|复制|"
-    r"安装|部署|配置一下|设置一下|启动|停止|重启|迁移|回滚|提交|推送|合并|拉取|"
+    r"修复|修好|修一下|修正|调试|定位问题|解决|优化|改进|提升|完善|补齐|补全|适配|"
+    r"创建|新建|新增|添加|增加|加上|补上|加入|接入|引入|写入|写个|写一个|写一下|写一份|写一篇|写进|写成|编写|" 
+    r"修改|改成|改为|改回|改到|改一下|改下|改动|调整|替换|换成|换为|更新|升级|降级|重构|重写|改写|"
+    r"实现|开发|制作|做个|做一个|生成|设计|美化|简化|精简|增强|加速|提速|"
+    r"删除|删掉|移除|去掉|清理|清除|整理|归纳|重命名|移动|复制|隐藏|关闭|开启|启用|禁用|迁移|"
+    r"拆分|封装|抽离|发布|"
+    r"安装|部署|配置一下|设置一下|启动|停止|重启|回滚|提交|推送|合并|拉取|"
     r"\b(?:fix|create|write|add|implement|refactor|update|modify|delete|remove|rename|move|copy|"
-    r"generate|build|deploy|install|configure|migrate|upgrade|change|adjust|replace|edit|patch|save|export)\b",
+    r"generate|build|deploy|install|configure|migrate|upgrade|downgrade|change|adjust|replace|edit|patch|"
+    r"save|export|optimize|optimise|improve|enhance|polish|simplify|rewrite|tune|enable|disable|hide|"
+    r"show|expose|integrate|clean|publish|speed\s*up)\b",
     re.I,
 )
 # "Is it installed/running?" question forms. The verb 安装/运行/启动 is a change
@@ -721,6 +777,11 @@ def is_information_request(text: str) -> bool:
     change_value = _RESEARCH_IMPLEMENT_TOPIC_RE.sub(" ", _NEGATION_RE.sub("", value))
     change = bool(_MUTATION_INTENT_RE.search(change_value)) and not install_probe
     if change:
+        imperative = bool(_CHANGE_REQUEST_RE.search(change_value) or _CHANGE_CONSTRUCTION_RE.search(change_value))
+        if not imperative and (
+            _METHOD_QUESTION_RE.search(change_value) or _HOW_CHANGE_QUESTION_RE.search(change_value)
+        ):
+            return True
         return False
     if read or install_probe:
         return True

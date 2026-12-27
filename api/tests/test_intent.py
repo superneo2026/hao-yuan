@@ -261,6 +261,25 @@ def test_casual_prompt_skips_workspace_memory(tmp_path):
 
 
 
+def test_optimization_edits_are_writes_but_howto_questions_are_readonly():
+    for text in (
+        "还是改为在当前窗口打开，用户体验不好，有优化方法吗，请优化",
+        "把豪源文档菜单改为当前窗口打开并优化首屏加载",
+        "改回当前窗口打开",
+        "菜单栏加入豪源文档",
+    ):
+        assert not is_information_request(text), text
+        assert needs_write(text, False, "dev", True), text
+    for text in (
+        "有优化方法吗",
+        "这个页面怎么优化",
+        "如何优化页面加载速度？",
+        "帮我看看有没有优化方法",
+    ):
+        assert is_information_request(text), text
+        assert not needs_write(text, False, "dev", True), text
+
+
 def test_inspection_questions_are_read_only():
     for text in (
         "当前服务器有什么站点",

@@ -188,7 +188,9 @@ def wants_artifact(text: str) -> bool:
 
 _MUTATION_VERB_RE = re.compile(
     r"写|编写|撰写|生成|输出|保存|导出|做成|制作|交付|设计|搭建|开发|创建|新建|修改|修复|实现|"
-    r"write|create|generate|build|make",
+    r"优化|改进|提升|改为|改回|加入|接入|替换|重写|改写|修正|完善|简化|精简|美化|调整|增强|适配|发布|删除|移除|"
+    r"write|create|generate|build|make|optimize|optimise|improve|enhance|fix|refactor|rewrite|update|"
+    r"modify|adjust|replace|add|edit|patch|deploy|clean|publish",
     re.I,
 )
 

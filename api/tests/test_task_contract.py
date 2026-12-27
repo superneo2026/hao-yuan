@@ -156,6 +156,59 @@ def test_explicit_change_on_server_is_not_a_readonly_host_probe():
         assert contract.allow_deploy is (text.endswith("部署这个项目")), text
 
 
+def test_optimize_and_change_wording_stays_a_write_task_not_readonly_inspect():
+    text = (
+        "还是改为在当前窗口打开，但是有一个问题，刚打开那1秒，看到：空白页面，"
+        "但是有一些纯文字，是Vue3加载的过程出现的问题，1秒后才加载样式，用户体验不好，"
+        "有优化方法吗，请优化"
+    )
+    contract = build_contract(text, workspace=r"D:\Env\git-299\haoyuan-site")
+    assert contract.intent == "code_change"
+    assert contract.write_required is True
+    assert contract.allow_write is True
+    assert contract.inspect is False
+    assert contract.doc_mode is False
+    assert contract.tier == "T3"
+    assert contract.budgets["max_tool_calls"] == 0
+    names = allowed_tool_names(contract)
+    assert names is None or "edit_file" in names
+
+
+def test_common_edit_phrasings_are_write_tasks():
+    for text in (
+        "把豪源文档菜单改为当前窗口打开并优化首屏加载",
+        "改回当前窗口打开",
+        "菜单栏加入豪源文档",
+        "这个页面的首屏加载需要优化",
+        "首页加载慢，请优化",
+        "just optimize the landing page loading",
+        "please improve the page layout",
+    ):
+        contract = build_contract(text, workspace=r"D:\Env\git-299\haoyuan-site")
+        assert contract.intent == "code_change", text
+        assert contract.allow_write is True, text
+        names = allowed_tool_names(contract)
+        assert names is None or "edit_file" in names, text
+
+
+def test_how_to_questions_about_optimizing_stay_readonly():
+    for text in (
+        "有优化方法吗",
+        "这个页面怎么优化",
+        "如何优化页面加载速度？",
+        "帮我看看有没有优化方法",
+    ):
+        contract = build_contract(text, workspace=r"D:\Env\git-299\haoyuan-site")
+        assert contract.allow_write is False, text
+        assert contract.write_required is False, text
+
+
+def test_request_with_method_question_but_explicit_optimize_is_write_task():
+    contract = build_contract("有优化方法吗，请优化", workspace=r"D:\Env\git-299\haoyuan-site")
+    assert contract.intent == "code_change"
+    assert contract.allow_write is True
+
+
 def test_reference_readonly_repo_does_not_disable_task_writes():
     text = (
         "开发豪源官网：\n"
