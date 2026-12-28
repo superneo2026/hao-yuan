@@ -4375,7 +4375,9 @@ class TuiApp {
         }
       }
       if (item.content && item.content.trim()) {
-        lines.push(...renderMarkdown(item.content, Math.max(10, contentWidth), P));
+        const settingsUrl = this.port ? `http://127.0.0.1:${this.port}/#/settings` : "/#/settings";
+        const content = String(item.content).split("{{settings_url}}").join(settingsUrl);
+        lines.push(...renderMarkdown(content, Math.max(10, contentWidth), P));
       } else if (item.streaming && !item.reasoning) {
         lines.push(`  ${ansi({ fg: P.muted }, `${this.spinner()} ${this.t("thinkingNow")}`)}`);
       }

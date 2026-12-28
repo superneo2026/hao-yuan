@@ -69,7 +69,18 @@ class MockProvider:
         text = (
             f"已收到：{user_text}\n\n当前使用本地 mock 模型（未配置 API Key）。"
             "你可以绑定工作区后让我读取、搜索、编辑文件或执行命令；配置 API Key 后即可接入真实模型。\n\n"
-            "请打开 [模型配置页面]({{settings_url}}) 或访问 {{settings_url}} 完成渠道与 Key 配置。"
+            "请按你使用的客户端完成模型配置：\n\n"
+            "**PC 桌面端**\n"
+            "在应用左侧导航栏点击「设置」→「模型配置」→「新增模型渠道」，填写 Base URL、API Key 与模型后保存即可"
+            "（保存后自动生效，无需重启）。\n\n"
+            "**终端**\n"
+            "在终端运行 `haoyuan config --open` 打开全局配置文件"
+            "（默认路径 `~/.config/haoyuan/config.json`，Windows 为 `C:\\Users\\<用户名>\\.config\\haoyuan\\config.json`），"
+            "在 `providers` 中填写 `base_url`、`api_key`、`models` 等字段并保存，保存后自动热加载；"
+            "运行 `haoyuan config` 可查看配置文件路径与示例。\n\n"
+            "**Web 端**\n"
+            "在浏览器打开 [模型配置页面]({{settings_url}})，或访问 {{settings_url}}，"
+            "在「设置 → 模型配置」中新增模型渠道并填写 Base URL、API Key 与模型后保存。"
         )
         async for ev in self._emit_text(text):
             yield ev

@@ -672,6 +672,8 @@ async function chat(options = {}) {
 
   const useMarkdown = COLOR;
   const markdownWidth = () => Math.max(20, (process.stdout.columns || 80) - 1);
+  const settingsUrl = `http://127.0.0.1:${port}/#/settings`;
+  const resolveSettingsUrl = (text) => String(text || "").split("{{settings_url}}").join(settingsUrl);
   const state = {
     sessionId: "",
     model: "",
@@ -700,7 +702,7 @@ async function chat(options = {}) {
         const buffered = state.textBuffer;
         state.textBuffer = "";
         if (buffered.trim()) {
-          process.stdout.write(`${renderMarkdown(buffered, markdownWidth(), P).join("\n")}\n`);
+          process.stdout.write(`${renderMarkdown(resolveSettingsUrl(buffered), markdownWidth(), P).join("\n")}\n`);
         } else {
           process.stdout.write("\n");
         }
@@ -881,9 +883,9 @@ async function chat(options = {}) {
       if (!state.inText && payload.text) {
         if (useMarkdown) {
           process.stdout.write(`${C.bold}[HaoYuan]${C.reset}\n`);
-          process.stdout.write(`${renderMarkdown(String(payload.text), markdownWidth(), P).join("\n")}\n`);
+          process.stdout.write(`${renderMarkdown(resolveSettingsUrl(payload.text), markdownWidth(), P).join("\n")}\n`);
         } else {
-          process.stdout.write(`${C.bold}[HaoYuan]${C.reset} ${payload.text}\n`);
+          process.stdout.write(`${C.bold}[HaoYuan]${C.reset} ${resolveSettingsUrl(payload.text)}\n`);
         }
       }
       endLine();
