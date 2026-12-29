@@ -451,3 +451,114 @@ def test_optional_desktop_deps_are_not_core_requirements():
     assert "pyperclip" not in core
     assert "pynput>=1.7" in optional
     assert "mss>=9" in optional
+
+
+def test_find_free_port_skips_occupied_ports():
+    sockets = []
+    try:
+        for _ in range(2):
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            sockets.append(listener)
+        base = int(sockets[0].getsockname()[1])
+        if int(sockets[1].getsockname()[1]) != base + 1:
+            sockets[1].close()
+            sockets.pop()
+            other = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            other.bind(("127.0.0.1", base + 1))
+            other.listen(1)
+            sockets.append(other)
+        assert engine._find_free_port("127.0.0.1", base) == base + 2
+    finally:
+        for listener in sockets:
+            listener.close()
+
+
+def test_pid_alive_rejects_zombie():
+    import subprocess
+    import sys
+    import time
+
+    if os.name == "nt":
+        return
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            stat_path = Path(f"/proc/{proc.pid}/stat")
+            try:
+                text = stat_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                break
+            closing = text.rfind(")")
+            fields = text[closing + 2 :].split() if closing >= 0 else []
+            if fields and fields[0] == "Z":
+                break
+            time.sleep(0.02)
+        assert not engine._pid_alive(proc.pid)
+    finally:
+        proc.wait(timeout=5)
+
+
+def test_wait_ready_stops_when_parent_exits(tmp_path, monkeypatch):
+    class FakeProc:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(engine, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(engine, "_is_healthy", lambda host, port: False)
+    assert not engine._wait_ready(
+        "127.0.0.1",
+        18030,
+        FakeProc(),
+        timeout=30,
+        log_path=tmp_path / "api.log",
+        parent_pid=12345,
+    )
+
+
+def test_run_serve_falls_back_to_next_port_when_lock_stuck(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    base_data = tmp_path / "data"
+    base_data.mkdir()
+    config = tmp_path / "config.json"
+    spawned: list[dict] = []
+
+    def fake_acquire_lock(path):
+        if path.parent == base_data:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(os.getpid()), encoding="utf-8")
+        return True
+
+    def fake_spawn(python, env, log_path, *, foreground):
+        spawned.append(env)
+        return SimpleNamespace(pid=999), None
+
+    monkeypatch.setattr(engine, "_ensure_shared_data_config", lambda *a, **k: None)
+    monkeypatch.setattr(engine, "_resolve_config", lambda args: config)
+    monkeypatch.setattr(engine, "_ensure_config", lambda *a, **k: None)
+    monkeypatch.setattr(engine, "_acquire_lock", fake_acquire_lock)
+    monkeypatch.setattr(engine, "_lock_is_held", lambda path: False)
+    monkeypatch.setattr(engine, "_is_healthy", lambda host, port: False)
+    monkeypatch.setattr(engine, "_port_in_use", lambda host, port: port == 18030)
+    monkeypatch.setattr(engine, "_ensure_runtime", lambda args: (Path("python"), {"mode": "test", "venv": None}))
+    monkeypatch.setattr(engine, "_spawn_server", fake_spawn)
+    monkeypatch.setattr(engine, "_wait_ready", lambda *a, **k: True)
+    monkeypatch.setattr(engine.time, "sleep", lambda *_: None)
+
+    code = engine._run_serve(
+        _args(detach=True, no_web=True),
+        data_dir=base_data,
+        runtime_file=base_data / "runtime.json",
+        lock_file=base_data / "engine.lock",
+        host="127.0.0.1",
+        port_base=18030,
+        restart=False,
+    )
+    assert code == 0
+    assert spawned and spawned[0]["HAOYUAN_PORT"] == "18031"
+    assert (tmp_path / "data-18031" / "runtime.json").is_file()
+    assert not (base_data / "runtime.json").exists()
