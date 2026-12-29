@@ -1417,7 +1417,7 @@ export async function createSession(payload = {}) {
   return session
 }
 
-function buildMentionMeta(agent, agents, docs, skills = [], connectors = [], teams = [], htmlPages = [], output = {}) {
+function buildMentionMeta(agent, agents, docs, skills = [], connectors = [], teams = [], htmlPages = [], output = {}, images = []) {
   const meta = {}
   if (agent) meta.agent = agent
   if (agents.length) meta.agent_mentions = agents.map((item) => ({ name: item.name, label: item.label || item.name }))
@@ -1432,13 +1432,15 @@ function buildMentionMeta(agent, agents, docs, skills = [], connectors = [], tea
       members: Array.isArray(item.members) ? [...item.members] : []
     }))
   }
+  if (images.length) meta.images = images.map((item) => ({ id: item.id, name: item.name || '', mime: item.mime || '', size: item.size || 0 }))
   if (output && (output.mode === 'kb' || output.mode === 'html')) meta.output_target = { ...output }
   return meta
 }
 
 export async function sendMessage(content, options = {}) {
   const text = (content || '').trim()
-  if (!text || state.busy.sending) return
+  const images = Array.isArray(options.images) ? options.images.filter((item) => item && item.id) : []
+  if ((!text && !images.length) || state.busy.sending) return
   const agent = (options.agent || '').trim()
   const agents = Array.isArray(options.agents) ? options.agents : []
   const docs = Array.isArray(options.docs) ? options.docs : []
@@ -1458,7 +1460,7 @@ export async function sendMessage(content, options = {}) {
   const firstQuestion = !session.first_question
   state.busy.sending = true
   try {
-    const result = await api.sendMessage(session.id, text, i18n.locale, { agent, agents, docs, html_pages: htmlPages, skills, connectors, teams, output })
+    const result = await api.sendMessage(session.id, text, i18n.locale, { agent, agents, docs, html_pages: htmlPages, skills, connectors, teams, output, images })
     if (firstQuestion) {
       if (state.session && !state.session.first_question) {
         state.session = { ...state.session, first_question: text }
@@ -1470,7 +1472,7 @@ export async function sendMessage(content, options = {}) {
     }
     startSessionStream(session.id, streamAfterId)
     if (!state.messages.some((item) => item.id === result.msg_id)) {
-      state.messages.push({ id: result.msg_id, role: 'user', content: text, meta: result.meta || buildMentionMeta(agent, agents, docs, skills, connectors, teams, htmlPages, output), created_at: new Date().toISOString() })
+      state.messages.push({ id: result.msg_id, role: 'user', content: text, meta: result.meta || buildMentionMeta(agent, agents, docs, skills, connectors, teams, htmlPages, output, images), created_at: new Date().toISOString() })
     }
     if (!result.appended) {
       state.session = { ...state.session, status: 'queued' }

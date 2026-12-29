@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from configs.configs import prefix
 from configs.models import list_models, resolve
+from core import images as chat_images
 from core.harness import get_harness
 from core.instructions import classify_instruction
 from core.storage import now
@@ -174,8 +175,15 @@ class MentionTeam(BaseModel):
     members: list[str] = []
 
 
+class MessageImage(BaseModel):
+    id: str = ""
+    name: str = ""
+    mime: str = ""
+    size: int = 0
+
+
 class MessageSend(BaseModel):
-    content: str
+    content: str = ""
     locale: str = ""
     agents: list[MentionAgent] = []
     docs: list[MentionDoc] = []
@@ -185,6 +193,7 @@ class MessageSend(BaseModel):
     teams: list[MentionTeam] = []
     agent: str = ""
     output: dict[str, Any] = {}
+    images: list[MessageImage] = []
 
 
 class TitleBody(BaseModel):
@@ -742,13 +751,19 @@ def _mention_meta(body: MessageSend) -> dict[str, Any]:
 async def send_message(session_id: str, body: MessageSend):
     harness = await get_harness()
     content = (body.content or "").strip()
-    if not content:
+    images, invalid_images = chat_images.normalize_image_refs([item.model_dump() for item in (body.images or [])])
+    if invalid_images:
+        return fail("图片不存在或已失效，请重新上传", 400)
+    if len(images) > chat_images.MAX_IMAGES_PER_MESSAGE:
+        return fail(f"单条消息最多上传 {chat_images.MAX_IMAGES_PER_MESSAGE} 张图片", 400)
+    if not content and not images:
         return fail("message is empty")
+    verdict_text = content or "[图片]"
     session = await harness.manager.get_session(session_id)
     if not session:
         return fail("session not found", 404)
     active = harness.manager.is_active(session_id) or session["status"] in ("running", "queued", "waiting_input")
-    verdict = classify_instruction(content)
+    verdict = classify_instruction(verdict_text)
     if not active:
         try:
             plan = json.loads(session.get("plan") or "{}")
@@ -759,6 +774,8 @@ async def send_message(session_id: str, body: MessageSend):
         except (ValueError, TypeError):
             pass
     mention_meta = _mention_meta(body)
+    if images:
+        mention_meta["images"] = images
     message = await harness.storage.add_message(session_id, "", "user", content, meta=mention_meta)
     await harness.events.emit(
         session_id,
@@ -789,14 +806,14 @@ async def send_message(session_id: str, body: MessageSend):
                 "msg_id": message["id"],
                 "kind": verdict.kind,
                 "priority": verdict.priority,
-                "preview": content[:160],
+                "preview": (content or "图片")[:160],
                 "interrupted": verdict.kind == "interrupt",
             },
         )
     if body.locale and _is_default_title(session.get("title")):
         first = await harness.storage.first_user_message(session_id)
         if first and first["id"] == message["id"]:
-            _spawn_title_task(harness, session, content, body.locale)
+            _spawn_title_task(harness, session, content or ("图片" if images else ""), body.locale)
     if active and verdict.kind == "interrupt":
         empty_plan = {"title": "", "steps": []}
         await harness.storage.update_session(session_id, plan=json.dumps(empty_plan, ensure_ascii=False))

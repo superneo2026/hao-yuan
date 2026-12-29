@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { appendToOrchestration, createOrchestration, createSession, currentSession, isActive, patchSession, planMultiAgent, resumeSession, sendMessage, state, stopSession, toast, tokenCount, usableModels, userPrompts } from '../stores/app'
-import { api } from '../api/client'
+import { api, chatImageUrl } from '../api/client'
 import { skillTitle, t } from '../i18n'
 import { useMentions } from '../composables/useMentions'
 import DirPicker from './DirPicker.vue'
@@ -12,6 +12,11 @@ import OutputPicker from './OutputPicker.vue'
 
 const text = ref('')
 const textarea = ref(null)
+const images = ref([])
+const uploading = ref(0)
+const fileInput = ref(null)
+const MAX_IMAGES = 4
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const showDir = ref(false)
 const teamId = ref('')
 const planning = ref(false)
@@ -336,6 +341,74 @@ function onInput() {
   resize()
 }
 
+function openImagePicker() {
+  fileInput.value?.click()
+}
+
+async function addImageFiles(fileList) {
+  const files = Array.from(fileList || []).filter((file) => file && String(file.type || '').startsWith('image/'))
+  if (!files.length) {
+    if (fileList && fileList.length) toast(t('chat.imageOnly', {}, '仅支持上传图片文件'), 'warn', 3200)
+    return
+  }
+  for (const file of files) {
+    if (images.value.length >= MAX_IMAGES) {
+      toast(t('chat.imageMax', { n: MAX_IMAGES }, '最多添加 {n} 张图片'), 'warn', 3200)
+      break
+    }
+    if (Number(file.size) > MAX_IMAGE_BYTES) {
+      toast(t('chat.imageTooLarge', {}, '图片不能超过 8MB'), 'bad', 3600)
+      continue
+    }
+    uploading.value += 1
+    try {
+      const record = await api.uploadChatImage(file)
+      if (record && record.id) images.value.push(record)
+    } catch (error) {
+      toast(error.message, 'bad', 5000)
+    } finally {
+      uploading.value -= 1
+    }
+  }
+}
+
+function onPickImages(event) {
+  const input = event.target
+  addImageFiles(input?.files)
+  if (input) input.value = ''
+}
+
+function removeImage(id) {
+  images.value = images.value.filter((item) => item.id !== id)
+}
+
+function onPaste(event) {
+  const clipboard = event.clipboardData
+  if (!clipboard) return
+  let files = []
+  if (clipboard.items) {
+    for (const item of clipboard.items) {
+      if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+        const file = item.getAsFile()
+        if (file) files.push(file)
+      }
+    }
+  }
+  if (!files.length && clipboard.files) {
+    files = Array.from(clipboard.files).filter((file) => String(file.type || '').startsWith('image/'))
+  }
+  if (!files.length) return
+  event.preventDefault()
+  addImageFiles(files)
+}
+
+function onDropImages(event) {
+  const files = Array.from(event.dataTransfer?.files || []).filter((file) => String(file.type || '').startsWith('image/'))
+  if (!files.length) return
+  event.preventDefault()
+  addImageFiles(files)
+}
+
 function pickerBottomFor() {
   const rect = textarea.value?.getBoundingClientRect?.()
   const viewport = window.innerHeight || 800
@@ -442,6 +515,7 @@ function clearInput() {
   historyDraft = ''
   clearMentions()
   outputTarget.value = null
+  images.value = []
   resize()
 }
 
@@ -449,6 +523,7 @@ function snapshotInput() {
   return {
     text: text.value,
     output: outputTarget.value ? { ...outputTarget.value } : null,
+    images: images.value.map((item) => ({ ...item })),
     roles: [...roleMentions.value],
     teams: [...teamMentions.value],
     docs: [...docMentions.value],
@@ -463,6 +538,7 @@ function restoreInput(snapshot) {
   text.value = snapshot.text || ''
   if (text.value) localStorage.setItem(draftKey.value, text.value)
   outputTarget.value = snapshot.output ? { ...snapshot.output } : null
+  images.value = (snapshot.images || []).map((item) => ({ ...item }))
   roleMentions.value = [...(snapshot.roles || [])]
   teamMentions.value = [...(snapshot.teams || [])]
   docMentions.value = [...(snapshot.docs || [])]
@@ -506,7 +582,8 @@ async function fallbackToRole(content, reason, extra = {}, snapshot = null) {
 
 async function send() {
   const content = text.value.trim()
-  if (!content || state.busy.sending || planning.value) return
+  const pendingImages = images.value.map((item) => ({ id: item.id, name: item.name || '', mime: item.mime || '', size: item.size || 0 }))
+  if ((!content && !pendingImages.length) || state.busy.sending || planning.value || uploading.value > 0) return
   const snapshot = snapshotInput()
   const mention = mentionPayload()
   const mentionedAgents = mention.agents
@@ -520,9 +597,14 @@ async function send() {
     skills: mention.skills,
     connectors: mention.connectors,
     teams: mention.teams,
-    output
+    output,
+    images: pendingImages
   }
   const docIds = mentionedDocs.map((item) => item.id)
+  if (activeTeam.value && appendToTeam.value && pendingImages.length) {
+    appendToTeam.value = false
+    toast(t('chat.imageAsSingle', {}, '图片消息将作为单 Agent 对话发送'), 'info', 3200)
+  }
   if (activeTeam.value) {
     if (appendToTeam.value) {
       state.busy.sending = true
@@ -544,7 +626,7 @@ async function send() {
     }
     return
   }
-  if (planAgents.length >= 2) {
+  if (!pendingImages.length && planAgents.length >= 2) {
     planning.value = true
     try {
       const names = planAgents.map((item) => item.name)
@@ -597,7 +679,7 @@ async function send() {
     }
     return
   }
-  if (multiMode.value && !planAgents.length) {
+  if (!pendingImages.length && multiMode.value && !planAgents.length) {
     planning.value = true
     try {
       let team = null
@@ -764,7 +846,19 @@ defineExpose({ fill })
         </button>
       </div>
 
-      <div class="composer-box">
+      <div class="composer-box" @dragover.prevent @drop.prevent="onDropImages">
+        <input ref="fileInput" class="image-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple @change="onPickImages" />
+        <div v-if="images.length || uploading > 0" class="image-strip">
+          <span v-for="image in images" :key="image.id" class="image-chip" :title="image.name || 'image'">
+            <img :src="chatImageUrl(image)" :alt="image.name || 'image'" />
+            <button type="button" :aria-label="t('chat.removeImage', {}, '移除图片')" @click.stop="removeImage(image.id)">
+              <Icon name="close" :size="10" />
+            </button>
+          </span>
+          <span v-if="uploading > 0" class="image-chip uploading" :aria-label="t('chat.imageUploading', {}, '图片上传中')">
+            <span class="spinner" style="width: 13px; height: 13px" />
+          </span>
+        </div>
         <div v-if="mentionCount || outputTarget" class="mention-chips">
           <span v-if="outputTarget" class="mention-chip output" :class="outputTarget.mode">
             <Icon :name="outputTarget.mode === 'html' ? 'code' : 'book'" :size="11" />
@@ -825,9 +919,13 @@ defineExpose({ fill })
           @input="onInput"
           @beforeinput="onBeforeInput"
           @keydown="onKeydown"
+          @paste="onPaste"
         />
         <div class="composer-toolbar">
-          <div class="row" style="gap: 5px; min-width: 0">
+          <div class="row" style="gap: 4px; min-width: 0">
+            <button type="button" class="tool-pill mention-pill image-pill" v-tip="t('chat.imageHint', {}, '上传图片或直接粘贴截图，AI 可识别图片内容')" :aria-label="t('chat.image', {}, '图片')" @click="openImagePicker">
+              <Icon name="image" :size="14" />
+            </button>
             <button type="button" class="tool-pill mention-pill" v-tip="t('chat.mentionRefHint', {}, '用 @ 引用文档、技能、连接器、HTML页面、角色或团队')" :aria-label="t('chat.mentionRef', {}, '@ 引用')" @click="openPicker">
               <Icon name="layers" :size="13" />
               <span>{{ t('chat.mentionRef', {}, '@ 引用') }}</span>
@@ -947,8 +1045,8 @@ defineExpose({ fill })
           </div>
           <div class="row" style="gap: 8px">
             <span class="kbd-hint" :title="t('chat.sendHint')">↵</span>
-            <button class="send-btn" :disabled="!text.trim() || state.busy.sending || planning" :title="t('common.send')" @click="send">
-              <span v-if="state.busy.sending || planning" class="spinner" style="width: 14px; height: 14px" />
+            <button class="send-btn" :disabled="(!text.trim() && !images.length) || state.busy.sending || planning || uploading > 0" :title="t('common.send')" @click="send">
+              <span v-if="state.busy.sending || planning || uploading > 0" class="spinner" style="width: 14px; height: 14px" />
               <Icon v-else name="send" :size="16" />
             </button>
           </div>
@@ -1053,6 +1151,12 @@ defineExpose({ fill })
   cursor: pointer;
 }
 .team-append-hint button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.image-file-input { display: none; }
+.image-strip { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px 0; }
+.image-chip { position: relative; width: 52px; height: 52px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); overflow: hidden; display: grid; place-items: center; }
+.image-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.image-chip button { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: none; border-radius: 50%; background: rgba(0, 0, 0, .62); color: #fff; cursor: pointer; }
+.image-chip.uploading { color: var(--muted); }
 .mention-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; }
 .mention-chip {
   display: inline-flex;
@@ -1094,6 +1198,7 @@ defineExpose({ fill })
 .mention-chip button:hover { opacity: 1; background: color-mix(in srgb, currentColor 14%, transparent); }
 .mention-pill { color: var(--muted); }
 .mention-pill:hover { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.tool-pill.image-pill { width: 28px; padding: 0; justify-content: center; flex: 0 0 28px; }
 .composer-box {
   position: relative;
   border: 1px solid color-mix(in srgb, var(--brand) 26%, var(--line-strong));
@@ -1125,9 +1230,11 @@ defineExpose({ fill })
 .composer-toolbar > .row:first-child {
   flex: 1 1 0;
   min-width: 0;
-  flex-wrap: wrap;
-  overflow: visible;
-  row-gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 .composer-toolbar > .row:first-child::-webkit-scrollbar { display: none; }
 .composer-toolbar > .row:last-child { flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; }
@@ -1162,7 +1269,7 @@ defineExpose({ fill })
 .kb-switch { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11px; cursor: pointer; transition: .18s var(--ease); white-space: nowrap; flex: 0 0 auto; }
 .kb-switch:hover { border-color: var(--line-strong); color: var(--ink); }
 .kb-switch .kb-ico { color: var(--muted); transition: color .18s var(--ease); }
-.kb-switch .kb-label { font-weight: 550; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.kb-switch .kb-label { display: none; }
 .kb-switch .kb-track { position: relative; width: 30px; height: 16px; border-radius: 999px; background: var(--surface-3); transition: background .2s var(--ease); flex: 0 0 auto; }
 .kb-switch .kb-knob { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); transition: transform .2s var(--ease); }
 .kb-switch.on { color: var(--ink); border-color: var(--brand-line); background: var(--brand-soft); }

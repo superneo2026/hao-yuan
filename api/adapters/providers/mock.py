@@ -37,7 +37,17 @@ class MockProvider:
         user_text = ""
         for message in reversed(messages):
             if message.get("role") == "user":
-                user_text = str(message.get("content") or "")
+                content = message.get("content")
+                if isinstance(content, list):
+                    user_text = "".join(
+                        str(part.get("text") or "")
+                        for part in content
+                        if isinstance(part, dict) and part.get("type") == "text"
+                    )
+                    if any(isinstance(part, dict) and part.get("type") == "image_url" for part in content):
+                        user_text = (user_text + "\n[图片已附带]").strip()
+                else:
+                    user_text = str(content or "")
                 break
 
         call = self._decide(user_text, tools)

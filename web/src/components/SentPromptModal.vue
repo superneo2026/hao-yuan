@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { api } from '../api/client'
+import { api, chatImageUrl } from '../api/client'
 import { t } from '../i18n'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
@@ -34,6 +34,7 @@ const roles = computed(() => props.meta?.agent_mentions || [])
 const teams = computed(() => props.meta?.team_mentions || [])
 const skills = computed(() => props.meta?.skill_mentions || [])
 const connectors = computed(() => props.meta?.connector_mentions || [])
+const images = computed(() => props.meta?.images || [])
 
 const summaryParts = computed(() =>
   [
@@ -182,7 +183,19 @@ onMounted(async () => {
 
     <section class="sent-section">
       <div class="sent-label"><Icon name="message" :size="12" />{{ t('chat.sentQuestion', {}, '你的提问') }}</div>
-      <div class="sent-question">{{ content || t('chat.sentEmpty', {}, '（无文字内容）') }}</div>
+      <div class="sent-question">{{ content || (images.length ? t('chat.image', {}, '图片') : t('chat.sentEmpty', {}, '（无文字内容）')) }}</div>
+    </section>
+
+    <section v-if="images.length" class="sent-section">
+      <div class="sent-label">
+        <Icon name="image" :size="12" />{{ t('chat.sentImages', {}, '图片') }}
+        <span class="sent-count">{{ images.length }}</span>
+      </div>
+      <div class="sent-images">
+        <a v-for="image in images" :key="image.id" class="sent-image" :href="chatImageUrl(image)" target="_blank" rel="noopener" :title="image.name || 'image'">
+          <img :src="chatImageUrl(image)" :alt="image.name || 'image'" loading="lazy" />
+        </a>
+      </div>
     </section>
 
     <section v-if="docs.length" class="sent-section">
@@ -253,6 +266,9 @@ onMounted(async () => {
 .sent-count { font-size: 10px; color: var(--brand); background: var(--brand-soft); border: 1px solid var(--brand-line); padding: 0 6px; border-radius: 999px; }
 .sent-loading { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 400; color: var(--muted); }
 .sent-question { white-space: pre-wrap; word-break: break-word; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-size: 12.5px; line-height: 1.6; }
+.sent-images { display: flex; flex-wrap: wrap; gap: 8px; }
+.sent-image { display: block; width: 120px; height: 120px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); }
+.sent-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .sent-doc { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); padding: 10px 12px; }
 .sent-doc + .sent-doc { margin-top: 8px; }
 .sent-doc-head { display: flex; align-items: center; gap: 7px; min-width: 0; }

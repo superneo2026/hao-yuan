@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { appendToOrchestration, createOrchestration, createSession, currentSession, isActive, patchSession, planMultiAgent, resumeSession, sendMessage, state, stopSession, tokenCount, usableModels } from '../../stores/app'
+import { appendToOrchestration, createOrchestration, createSession, currentSession, isActive, patchSession, planMultiAgent, resumeSession, sendMessage, state, stopSession, toast, tokenCount, usableModels } from '../../stores/app'
+import { api, chatImageUrl } from '../../api/client'
 import { skillTitle, t } from '../../i18n'
 import { useMentions } from '../../composables/useMentions'
 import DirPicker from '../../components/DirPicker.vue'
@@ -10,6 +11,11 @@ import BottomSheet from './BottomSheet.vue'
 
 const text = ref('')
 const textarea = ref(null)
+const images = ref([])
+const uploading = ref(0)
+const fileInput = ref(null)
+const MAX_IMAGES = 4
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const settingsOpen = ref(false)
 const showDir = ref(false)
 
@@ -159,12 +165,75 @@ function resetInput() {
   text.value = ''
   try { localStorage.removeItem(draftKey.value) } catch { /* ignore */ }
   clearMentions()
+  images.value = []
   resize()
+}
+
+function openImagePicker() {
+  fileInput.value?.click()
+}
+
+async function addImageFiles(fileList) {
+  const files = Array.from(fileList || []).filter((file) => file && String(file.type || '').startsWith('image/'))
+  if (!files.length) {
+    if (fileList && fileList.length) toast(t('chat.imageOnly', {}, '仅支持上传图片文件'), 'warn', 3200)
+    return
+  }
+  for (const file of files) {
+    if (images.value.length >= MAX_IMAGES) {
+      toast(t('chat.imageMax', { n: MAX_IMAGES }, '最多添加 {n} 张图片'), 'warn', 3200)
+      break
+    }
+    if (Number(file.size) > MAX_IMAGE_BYTES) {
+      toast(t('chat.imageTooLarge', {}, '图片不能超过 8MB'), 'bad', 3600)
+      continue
+    }
+    uploading.value += 1
+    try {
+      const record = await api.uploadChatImage(file)
+      if (record && record.id) images.value.push(record)
+    } catch (error) {
+      toast(error.message, 'bad', 5000)
+    } finally {
+      uploading.value -= 1
+    }
+  }
+}
+
+function onPickImages(event) {
+  const input = event.target
+  addImageFiles(input?.files)
+  if (input) input.value = ''
+}
+
+function removeImage(id) {
+  images.value = images.value.filter((item) => item.id !== id)
+}
+
+function onPaste(event) {
+  const clipboard = event.clipboardData
+  if (!clipboard) return
+  let files = []
+  if (clipboard.items) {
+    for (const item of clipboard.items) {
+      if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+        const file = item.getAsFile()
+        if (file) files.push(file)
+      }
+    }
+  }
+  if (!files.length && clipboard.files) {
+    files = Array.from(clipboard.files).filter((file) => String(file.type || '').startsWith('image/'))
+  }
+  if (!files.length) return
+  event.preventDefault()
+  addImageFiles(files)
 }
 
 async function send() {
   const content = text.value.trim()
-  if (!content || state.busy.sending || planning.value) return
+  const pendingImages = images.value.map((item) => ({ id: item.id, name: item.name || '', mime: item.mime || '', size: item.size || 0 }))
+  if ((!content && !pendingImages.length) || state.busy.sending || planning.value || uploading.value > 0) return
   const mention = mentionPayload()
   const mentionedAgents = mention.agents
   const planAgents = mention.planAgents
@@ -174,7 +243,8 @@ async function send() {
     docs: mentionedDocs,
     skills: mention.skills,
     connectors: mention.connectors,
-    teams: mention.teams
+    teams: mention.teams,
+    images: pendingImages
   }
   const docIds = mentionedDocs.map((item) => item.id)
   if (activeTeam.value) {
@@ -192,7 +262,7 @@ async function send() {
     }
     return
   }
-  if (planAgents.length >= 2) {
+  if (!pendingImages.length && planAgents.length >= 2) {
     planning.value = true
     try {
       const names = planAgents.map((item) => item.name)
@@ -324,9 +394,19 @@ async function chooseDir(path) {
     </div>
 
     <div class="m-composer">
+      <input ref="fileInput" class="m-image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple @change="onPickImages" />
       <div v-if="skillNames.length" class="m-skill-strip">
         <Icon name="sparkles" :size="11" />
         <span class="truncate">{{ skillNames.join(' · ') }}</span>
+      </div>
+      <div v-if="images.length || uploading > 0" class="m-image-strip">
+        <span v-for="image in images" :key="image.id" class="m-image-chip">
+          <img :src="chatImageUrl(image)" :alt="image.name || 'image'" />
+          <button type="button" :aria-label="t('chat.removeImage', {}, '移除图片')" @click.stop="removeImage(image.id)">
+            <Icon name="close" :size="9" />
+          </button>
+        </span>
+        <span v-if="uploading > 0" class="m-image-chip uploading"><span class="spinner" /></span>
       </div>
       <div v-if="mentionCount" class="m-mention-chips">
         <span v-for="role in roleMentions" :key="'role-' + role.name" class="m-mention-chip role">
@@ -365,9 +445,14 @@ async function chooseDir(path) {
         @input="onInput"
         @beforeinput="onBeforeInput"
         @keydown="onKeydown"
+        @paste="onPaste"
       />
       <div class="m-toolbar">
         <div class="m-toolbar-scroll">
+          <button type="button" class="m-chip" :aria-label="t('chat.image', {}, '图片')" @click="openImagePicker">
+            <Icon name="image" :size="13" />
+            <span>{{ t('chat.image', {}, '图片') }}</span>
+          </button>
           <button type="button" class="m-chip m-chip-mention" :aria-label="t('chat.mentionRef', {}, '@ 引用')" @click="openPicker">
             <Icon name="layers" :size="13" />
             <span>{{ t('chat.mentionRef', {}, '@ 引用') }}</span>
@@ -385,11 +470,11 @@ async function chooseDir(path) {
         <button
           type="button"
           class="m-send"
-          :disabled="!text.trim() || state.busy.sending"
+          :disabled="(!text.trim() && !images.length) || state.busy.sending || uploading > 0"
           :aria-label="t('common.send')"
           @click="send"
         >
-          <span v-if="state.busy.sending" class="spinner" />
+          <span v-if="state.busy.sending || uploading > 0" class="spinner" />
           <Icon v-else name="arrow-right" :size="17" :stroke="2.2" />
         </button>
       </div>
@@ -475,6 +560,12 @@ async function chooseDir(path) {
 .m-composer::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--agent, var(--brand)) 52%, transparent), color-mix(in srgb, var(--agent-2, var(--brand-2)) 36%, transparent), transparent); opacity: .7; pointer-events: none; }
 .m-composer:focus-within { border-color: color-mix(in srgb, var(--agent, var(--brand)) 60%, var(--line-strong)); box-shadow: 0 0 0 4px var(--agent-soft, var(--brand-soft)), 0 20px 44px color-mix(in srgb, var(--agent, var(--brand)) 15%, transparent), var(--shadow-card); }
 .m-skill-strip { display: flex; align-items: center; gap: 5px; padding: 8px 15px 0; color: var(--agent, var(--brand)); font-size: 10px; min-width: 0; }
+.m-image-file { display: none; }
+.m-image-strip { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 0; }
+.m-image-chip { position: relative; width: 48px; height: 48px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); overflow: hidden; display: grid; place-items: center; }
+.m-image-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.m-image-chip button { position: absolute; top: 2px; right: 2px; width: 17px; height: 17px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: rgba(0, 0, 0, .62); color: #fff; }
+.m-image-chip.uploading .spinner { width: 12px; height: 12px; }
 .m-mention-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 12px 0; }
 .m-mention-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 200px; height: 22px; padding: 0 4px 0 7px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 550; }
 .m-mention-chip.role { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }

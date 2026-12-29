@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, reactive, ref, toRaw, watch } from 'vue'
 import { currentSession, loadActivity, loadOlderMessages, recallSessionScroll, saveSessionScroll, state } from '../../stores/app'
+import { chatImageUrl } from '../../api/client'
 import { t } from '../../i18n'
 import AiOrb from '../../components/AiOrb.vue'
 import BrandLogo from '../../components/BrandLogo.vue'
@@ -397,7 +398,19 @@ onBeforeUnmount(() => {
         </div>
         <template v-for="group in groups" :key="group.id">
           <div v-if="group.kind === 'user'" class="m-user-row" :data-entry-id="group.id">
-            <div class="m-user-bubble">{{ group.content }}</div>
+            <div v-if="(group.meta.images || []).length" class="m-user-images">
+              <a
+                v-for="image in group.meta.images"
+                :key="image.id"
+                class="m-user-image"
+                :href="chatImageUrl(image)"
+                target="_blank"
+                rel="noopener"
+              >
+                <img :src="chatImageUrl(image)" :alt="image.name || 'image'" loading="lazy" />
+              </a>
+            </div>
+            <div v-if="(group.content || '').trim() || !(group.meta.images || []).length" class="m-user-bubble">{{ group.content }}</div>
             <button v-if="mentionCount(group.meta)" type="button" class="m-sent-btn" @click="openSentPreview(group)">
               <Icon name="layers" :size="11" />
               {{ t('chat.viewSent', {}, '查看发送内容') }}
@@ -519,6 +532,9 @@ onBeforeUnmount(() => {
 .m-empty h2 { margin: 0; font-size: 24px; letter-spacing: -.045em; background: linear-gradient(120deg, var(--ink) 26%, color-mix(in srgb, var(--agent, var(--brand)) 72%, var(--ink)) 78%, var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .m-workspace { display: inline-block; max-width: 84%; margin-top: 14px; padding: 5px 10px; border-radius: 9px; background: color-mix(in srgb, var(--surface) 72%, transparent); border: 1px solid var(--line); color: var(--faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.m-user-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 86%; }
+.m-user-image { display: block; width: 108px; height: 108px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); }
+.m-user-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .m-sent-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border-radius: 999px; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); font-size: 11px; font-weight: 550; }
 .m-sent-btn:active { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
 .m-sent-count { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); font-size: 9.5px; font-weight: 700; }

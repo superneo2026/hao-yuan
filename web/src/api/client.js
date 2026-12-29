@@ -231,6 +231,11 @@ export const api = {
   clearSession: (id) => request(`/api/sessions/${id}/clear`, { method: 'POST' }),
   messages: (id, { limit = 0, before = 0 } = {}) => request(`/api/sessions/${id}/messages${qs({ limit, before })}`),
   sendMessage: (id, content, locale = '', extra = {}) => request(`/api/sessions/${id}/messages`, { method: 'POST', body: JSON.stringify({ content, locale, ...extra }) }),
+  uploadChatImage: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request('/api/uploads/images', { method: 'POST', body: form })
+  },
   events: (id, afterId = 0, { limit = 2000, run_id = '', tail = false } = {}) => request(`/api/sessions/${id}/events${qs({ after_id: afterId, limit, run_id, tail: tail ? 1 : '' })}`),
   cancel: (id) => request(`/api/sessions/${id}/cancel`, { method: 'POST' }),
   resume: (id) => request(`/api/sessions/${id}/resume`, { method: 'POST' }),
@@ -550,6 +555,16 @@ export function knowledgeAssetUrl(url) {
   if (/^(https?:|data:|blob:)/i.test(url)) return url
   const token = getAuthToken()
   if (!token) return url
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+}
+
+export function chatImageUrl(image) {
+  const id = typeof image === 'string' ? image : image?.id || ''
+  if (!id) return ''
+  const raw = String(image?.url || `/api/uploads/images/${encodeURIComponent(id)}`)
+  const url = /^(https?:|data:|blob:)/i.test(raw) ? raw : `${BASE}${raw}`
+  const token = getAuthToken()
+  if (!token || /^(https?:|data:|blob:)/i.test(raw) || /[?&]token=/.test(url)) return url
   return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
 }
 

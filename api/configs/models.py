@@ -20,9 +20,10 @@ _BASE_URL_DEFAULTS = {
 _MODEL_DEFAULTS = {
     # 第三项为渠道默认最大输出 tokens；0 表示未配置，请求时回退 HAOYUAN_MAX_OUTPUT（默认 32768）。
     # 之前回退到服务商默认值（zhipu 为 8192），会把一次整页写入截断成半截 JSON。
-    "deepseek": ("deepseek-flash", ["deepseek-flash", "deepseek-v4-pro"], 0, True),
-    "zhipu": ("glm-5.3-flash", ["glm-5.3-flash", "glm-5.3"], 0, True),
-    "mimo": ("mimo-v2.6-flash", ["mimo-v2.6-flash", "mimo-v2.6-pro"], 0, True),
+    # 第五项为默认多模态（图片输入）能力。
+    "deepseek": ("deepseek-flash", ["deepseek-flash", "deepseek-v4-pro"], 0, True, True),
+    "zhipu": ("glm-5.3-flash", ["glm-5.3-flash", "glm-5.3"], 0, True, False),
+    "mimo": ("mimo-v2.6-flash", ["mimo-v2.6-flash", "mimo-v2.6-pro"], 0, True, False),
 }
 
 _PRESET_LABELS = {
@@ -198,7 +199,7 @@ def _truthy(value: Any, default: bool = True) -> bool:
 
 def _builtin(name: str) -> ProviderConfig:
     env = name.upper()
-    default_model, default_models, default_max, default_thinking = _MODEL_DEFAULTS[name]
+    default_model, default_models, default_max, default_thinking, default_vision = _MODEL_DEFAULTS[name]
     default_model = secrets.get_secret(f"{env}_MODEL", default_model)
     configured_models = _as_list(secrets.get_secret(f"{env}_MODELS", ""))
     base_models = configured_models or default_models
@@ -228,6 +229,7 @@ def _builtin(name: str) -> ProviderConfig:
         max_output_tokens=max_output,
         context_window=max(0, context_window),
         supports_thinking=_truthy(secrets.get_secret(f"{env}_SUPPORTS_THINKING", ""), default_thinking),
+        supports_vision=_truthy(secrets.get_secret(f"{env}_SUPPORTS_VISION", ""), default_vision),
         builtin=True,
         key_source=secrets.secret_source(f"{env}_API_KEY") if api_key else "default",
     )
@@ -446,6 +448,7 @@ def list_models() -> list[dict]:
                 "builtin": conf.builtin,
                 "key_source": conf.key_source,
                 "supports_thinking": conf.supports_thinking,
+                "supports_vision": conf.supports_vision,
             }
         )
     return out
@@ -455,7 +458,7 @@ def provider_presets() -> list[dict]:
     """返回新增渠道时可选的起始模板目录。"""
     out: list[dict] = []
     for name in BUILTIN_NAMES:
-        default_model, models, _, supports_thinking = _MODEL_DEFAULTS[name]
+        default_model, models, _, supports_thinking, supports_vision = _MODEL_DEFAULTS[name]
         out.append(
             {
                 "name": name,
@@ -465,7 +468,7 @@ def provider_presets() -> list[dict]:
                 "default_model": default_model,
                 "supports_thinking": supports_thinking,
                 "supports_tools": True,
-                "supports_vision": False,
+                "supports_vision": supports_vision,
                 "builtin": True,
                 "docs": _PRESET_DOCS.get(name, ""),
             }
@@ -551,6 +554,7 @@ def describe_config() -> dict:
 
 
 def _normalize_payload(item: dict[str, Any]) -> dict[str, Any]:
+    raw_vision = item.get("supports_vision", item.get("supportsVision"))
     return {
         "name": str(item.get("name") or item.get("id") or "").strip(),
         "base_url": str(item.get("base_url") or item.get("baseURL") or "").strip().rstrip("/"),
@@ -569,9 +573,7 @@ def _normalize_payload(item: dict[str, Any]) -> dict[str, Any]:
         "supports_tools": _truthy(
             item.get("supports_tools", item.get("supportsTools")), True
         ),
-        "supports_vision": _truthy(
-            item.get("supports_vision", item.get("supportsVision")), False
-        ),
+        "supports_vision": _truthy(raw_vision, False) if raw_vision is not None else None,
         "thinking_models": _as_list(item.get("thinking_models") or item.get("thinkingModels")),
         "max_output_tokens": item.get("max_output_tokens", item.get("maxOutputTokens")),
         "context_window": item.get("context_window", item.get("contextWindow")),
@@ -655,6 +657,8 @@ def update_config(
             if enabled_models is not None:
                 data[f"{env}_ENABLED_MODELS"] = ",".join(enabled_models)
             data[f"{env}_SUPPORTS_THINKING"] = "1" if item["supports_thinking"] else "0"
+            if item["supports_vision"] is not None:
+                data[f"{env}_SUPPORTS_VISION"] = "1" if item["supports_vision"] else "0"
             data[f"{env}_THINKING_MODELS"] = ",".join(item["thinking_models"])
             if item["max_output_tokens"] is not None:
                 try:
@@ -683,7 +687,8 @@ def update_config(
         entry["default_model"] = default_model_name
         entry["supports_thinking"] = item["supports_thinking"]
         entry["supports_tools"] = item["supports_tools"]
-        entry["supports_vision"] = item["supports_vision"]
+        if item["supports_vision"] is not None:
+            entry["supports_vision"] = item["supports_vision"]
         entry["thinking_models"] = item["thinking_models"]
         if item["max_output_tokens"] is not None:
             try:

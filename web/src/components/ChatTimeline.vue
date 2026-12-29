@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, toRaw, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { currentSession, loadOlderMessages, recallSessionScroll, saveSessionScroll, state, toast } from '../stores/app'
+import { chatImageUrl } from '../api/client'
 import { openHtmlPreview } from '../composables/useHtmlPreview'
 import { t } from '../i18n'
 import { agentClass } from '../utils/agent'
@@ -200,7 +201,11 @@ const groups = computed(() => {
 const userQuestions = computed(() =>
   groups.value
     .filter((group) => group.kind === 'user')
-    .map((group, index) => ({ id: group.id, order: index + 1, content: group.content || '' }))
+    .map((group, index) => ({
+      id: group.id,
+      order: index + 1,
+      content: group.content || ((group.meta?.images || []).length ? t('chat.image', {}, '图片') : '')
+    }))
 )
 
 const lastAssistantMessage = computed(() => {
@@ -632,7 +637,20 @@ function openOutputResult(result) {
                 <span class="role-badge user">{{ t('chat.you') }}</span>
                 <span v-if="timeLabel(group.created_at)" class="log-time">{{ timeLabel(group.created_at) }}</span>
               </div>
-              <div class="user-text">{{ group.content }}</div>
+              <div v-if="(group.meta.images || []).length" class="user-images">
+                <a
+                  v-for="image in group.meta.images"
+                  :key="image.id"
+                  class="user-image"
+                  :href="chatImageUrl(image)"
+                  target="_blank"
+                  rel="noopener"
+                  :title="image.name || 'image'"
+                >
+                  <img :src="chatImageUrl(image)" :alt="image.name || 'image'" loading="lazy" />
+                </a>
+              </div>
+              <div v-if="(group.content || '').trim() || !(group.meta.images || []).length" class="user-text">{{ group.content }}</div>
               <div v-if="hasMentions(group.meta)" class="user-mentions">
                 <span v-if="outputTargetLabel(group.meta.output_target)" class="user-mention output" :class="group.meta.output_target.mode">
                   <Icon :name="group.meta.output_target.mode === 'html' ? 'code' : 'book'" :size="10" />{{ outputTargetLabel(group.meta.output_target) }}
@@ -847,6 +865,10 @@ function openOutputResult(result) {
 .log-row { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .log-head { display: flex; align-items: center; gap: 8px; min-height: 18px; }
 .role-badge { height: 19px; padding: 0 7px; border-radius: 6px; display: inline-flex; align-items: center; font-size: 9px; font-weight: 720; letter-spacing: .08em; text-transform: uppercase; }
+.user-images { display: flex; flex-wrap: wrap; gap: 8px; }
+.user-image { display: block; width: 132px; height: 132px; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); box-shadow: var(--shadow-card); transition: transform .16s var(--ease), border-color .16s var(--ease); }
+.user-image:hover { transform: translateY(-1px); border-color: var(--brand-line); }
+.user-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .role-badge.user { background: color-mix(in srgb, var(--user-brand) 16%, transparent); color: var(--user-brand); border: 1px solid color-mix(in srgb, var(--user-brand) 24%, transparent); }
 .role-badge.bot { width: 19px; padding: 0; justify-content: center; background: var(--brand-gradient-vivid); color: #fff; letter-spacing: 0; font-size: 10px; box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 34%, transparent), inset 0 1px 0 rgba(255, 255, 255, .28); }
 .live-badge { animation: pulse 2s infinite; }

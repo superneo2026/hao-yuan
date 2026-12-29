@@ -72,6 +72,7 @@ from configs.configs import (
 )
 from configs.models import PROVIDERS, THINKING_OFF_PROVIDERS, effective_default_model, resolve
 from core import delivery as delivery_mod
+from core import images as chat_images
 from core import outcome as outcome_mod
 from core import requirements as requirements_mod
 from core.context import compress_tool_output
@@ -301,6 +302,9 @@ class AgentRuntime:
             user_meta = {}
         if not isinstance(user_meta, dict):
             user_meta = {}
+        image_ids = chat_images.images_from_meta(user_meta)
+        if not text and image_ids:
+            text = "请识别并理解我发送的图片。"
         last_is_user = bool(last and last[-1].get("role") == "user")
         isolate_history = bool(
             last_is_user
@@ -3798,18 +3802,30 @@ class AgentRuntime:
         merged: list[dict[str, Any]] = []
         for row in new_users:
             content = row.get("content") or ""
-            verdict = classify_instruction(content)
-            if verdict.kind == "chatter":
+            image_ids = chat_images.images_from_meta(row.get("meta"))
+            effective = content or ("请识别并理解我发送的图片。" if image_ids else "")
+            verdict = classify_instruction(effective)
+            if verdict.kind == "chatter" and not image_ids:
                 continue
             if verdict.kind == "interrupt":
-                messages.append({"role": "user", "content": interrupt_message(content)})
+                wrapped = interrupt_message(effective)
             else:
-                messages.append({"role": "user", "content": addition_message(content, verdict.priority)})
+                wrapped = addition_message(effective, verdict.priority)
+            parts = chat_images.image_parts(image_ids)
+            if parts:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": wrapped}, *parts],
+                    }
+                )
+            else:
+                messages.append({"role": "user", "content": wrapped})
             merged.append(
                 {
                     "kind": verdict.kind,
                     "priority": verdict.priority,
-                    "preview": content.strip()[:160],
+                    "preview": effective.strip()[:160] or "图片",
                 }
             )
         return int(new_users[-1]["seq"]), merged

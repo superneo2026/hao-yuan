@@ -34,6 +34,7 @@ from configs.configs import (
     TOOL_COMPRESS_MIN_CHARS,
     TOOL_COMPRESS_TAIL_LINES,
 )
+from core import images as chat_images
 from core.gateway import ModelGateway
 from core.storage import Storage
 
@@ -274,7 +275,12 @@ def _row_to_message(row: dict[str, Any]) -> dict[str, Any]:
         return message
     if role == "tool":
         return {"role": "tool", "tool_call_id": row.get("tool_call_id") or "", "content": content}
-    return {"role": role, "content": content}
+    message = {"role": role, "content": content}
+    if role == "user":
+        image_ids = chat_images.images_from_meta(row.get("meta"))
+        if image_ids:
+            message["content"] = chat_images.build_user_content(content, image_ids)
+    return message
 
 
 def _is_empty_assistant(message: dict[str, Any]) -> bool:
@@ -407,7 +413,9 @@ class ContextManager:
             elif row.get("role") == "assistant":
                 lines.append(f"[assistant] {content}")
             else:
-                lines.append(f"[user] {content}")
+                images = chat_images.images_from_meta(row.get("meta"))
+                suffix = f" [images: {len(images)}]" if images else ""
+                lines.append(f"[user] {content}{suffix}")
         return "\n".join(lines)
 
     async def _maybe_compact(self, session: dict[str, Any], rows: list[dict[str, Any]]) -> None:
