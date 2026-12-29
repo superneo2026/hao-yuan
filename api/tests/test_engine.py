@@ -409,3 +409,45 @@ def test_staged_engine_handoff_returns_child_status(tmp_path, monkeypatch):
     assert engine._maybe_reexec_updated(_args(data_dir=str(tmp_path))) == 0
     assert captured["cmd"][1] == str(staged)
     assert captured["env"]["HAOYUAN_UPDATED_ENGINE"] == "1"
+
+
+def test_pip_env_drops_global_constraints(monkeypatch):
+    monkeypatch.setenv("PIP_CONSTRAINT", "/etc/pip/constraint.txt")
+    monkeypatch.setenv("pip_build_constraint", "/etc/pip/build.txt")
+    monkeypatch.setenv("HAOYUAN_TEST_KEEP", "1")
+    env = engine._pip_env()
+    assert "PIP_CONSTRAINT" not in env
+    assert "pip_build_constraint" not in env
+    assert env["HAOYUAN_TEST_KEEP"] == "1"
+    assert "PIP_CONSTRAINT" in engine._pip_constraint_vars()
+
+
+def test_pip_install_skips_retry_on_resolution_conflict(monkeypatch):
+    from pathlib import Path
+
+    import pytest
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, env):
+        calls.append(cmd)
+        assert "PIP_CONSTRAINT" not in env
+        return 1, "ERROR: Cannot install -r requirements.txt because of ResolutionImpossible"
+
+    monkeypatch.setenv("PIP_CONSTRAINT", "/etc/pip/constraint.txt")
+    monkeypatch.setattr(engine, "_pip_run", fake_run)
+    monkeypatch.setattr(engine.time, "sleep", lambda *_: None)
+    with pytest.raises(engine.EngineError) as exc:
+        engine._pip_install(Path("python"), ["-r", "requirements.txt"], label="安装后端依赖")
+    assert len(calls) == 1
+    assert "依赖版本冲突" in str(exc.value)
+
+
+def test_optional_desktop_deps_are_not_core_requirements():
+    core = (engine.API_DIR / "requirements.txt").read_text(encoding="utf-8").lower()
+    optional = (engine.API_DIR / "requirements-optional.txt").read_text(encoding="utf-8").lower()
+    assert "pynput" not in core
+    assert "mss" not in core
+    assert "pyperclip" not in core
+    assert "pynput>=1.7" in optional
+    assert "mss>=9" in optional

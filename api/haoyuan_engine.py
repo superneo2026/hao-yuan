@@ -142,13 +142,32 @@ def _venv_python(venv: Path) -> Path:
     return venv / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
 
 
+CORE_IMPORT_MODULES = (
+    "fastapi",
+    "uvicorn",
+    "websockets",
+    "aiosqlite",
+    "httpx",
+    "pydantic",
+    "multipart",
+    "jieba",
+    "pypdf",
+    "docx",
+)
+PIP_CONSTRAINT_VARS = {"PIP_CONSTRAINT", "PIP_BUILD_CONSTRAINT"}
+PIP_CONFLICT_PATTERN = re.compile(
+    r"ResolutionImpossible|conflicting dependencies|Cannot install .+ because|"
+    r"has requirement .+ but you have|No matching distribution found for setuptools",
+    re.IGNORECASE,
+)
+
+
 def _deps_ok(python: Path) -> bool:
-    modules = "import fastapi, uvicorn, aiosqlite"
-    if IS_WINDOWS:
-        modules += ", winpty"
+    modules = CORE_IMPORT_MODULES + (("winpty",) if IS_WINDOWS else ())
+    check = "; ".join(f"import {name}" for name in modules)
     try:
         result = subprocess.run(
-            [str(python), "-c", modules],
+            [str(python), "-c", check],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=30,
@@ -156,6 +175,42 @@ def _deps_ok(python: Path) -> bool:
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def _pip_constraint_vars(env: dict[str, str] | None = None) -> list[str]:
+    source = os.environ if env is None else env
+    return sorted(key for key in source if key.upper() in PIP_CONSTRAINT_VARS)
+
+
+def _pip_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for key in list(env):
+        if key.upper() in PIP_CONSTRAINT_VARS:
+            env.pop(key, None)
+    return env
+
+
+def _pip_run(cmd: list[str], env: dict[str, str]) -> tuple[int, str]:
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+    except FileNotFoundError as exc:
+        raise EngineError(f"找不到命令: {cmd[0]}（{exc}）") from exc
+    tail: list[str] = []
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        tail.append(line)
+        if len(tail) > 200:
+            del tail[:100]
+    return proc.wait(), "".join(tail)
 
 
 def _pip_args() -> list[str]:
@@ -177,20 +232,30 @@ def _pip_install(python: Path, args: list[str], *, label: str, attempts: int = 3
         "--retries",
         "5",
     ]
+    env = _pip_env()
+    removed = _pip_constraint_vars()
+    if removed:
+        _warn(f"检测到全局 pip 约束（{', '.join(removed)}），安装豪源依赖时已忽略。")
     last_code = 0
+    last_output = ""
     for attempt in range(1, max(1, attempts) + 1):
         cmd = list(base)
         if attempt > 1:
             cmd.append("--no-cache-dir")
         cmd.extend(args)
         _log(f"{label}（第 {attempt}/{attempts} 次）")
-        result = _run(cmd, check=False)
-        if result.returncode == 0:
+        last_code, last_output = _pip_run(cmd, env)
+        if last_code == 0:
             return
-        last_code = result.returncode
+        if PIP_CONFLICT_PATTERN.search(last_output or ""):
+            _warn("检测到确定性依赖冲突，跳过剩余重试。")
+            break
         if attempt < attempts:
             time.sleep(attempt * 2)
-    raise EngineError(f"{label}失败（pip 退出码 {last_code}）。请检查网络或 HAOYUAN_PIP_INDEX_URL。")
+    hint = "请检查网络或 HAOYUAN_PIP_INDEX_URL。"
+    if PIP_CONFLICT_PATTERN.search(last_output or ""):
+        hint = "依赖版本冲突（已自动忽略全局 PIP_CONSTRAINT），请检查 requirements 或镜像源。"
+    raise EngineError(f"{label}失败（pip 退出码 {last_code}）。{hint}")
 
 
 def _ensure_runtime(args: argparse.Namespace, *, install: bool = True) -> tuple[Path, dict[str, Any]]:
@@ -228,6 +293,7 @@ def _ensure_runtime(args: argparse.Namespace, *, install: bool = True) -> tuple[
 
     _run(
         [str(python), *_pip_args(), "--upgrade", "pip"],
+        env=_pip_env(),
         capture=False,
         check=False,
         label="升级 pip ...",
@@ -1281,7 +1347,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     venv = Path(args.venv or os.getenv("HAOYUAN_VENV") or API_DIR / "env1").expanduser().resolve()
     vpy = _venv_python(venv)
     add("venv", vpy.is_file(), str(venv))
-    add("backend-deps", vpy.is_file() and _deps_ok(vpy), "fastapi/uvicorn/aiosqlite")
+    add("backend-deps", vpy.is_file() and _deps_ok(vpy), ", ".join(CORE_IMPORT_MODULES))
+    constraints = _pip_constraint_vars()
+    add(
+        "pip-constraints",
+        True,
+        f"检测到 {', '.join(constraints)}（豪源安装依赖时会自动忽略）" if constraints else "无全局 pip 约束",
+    )
 
     web_dist = _resolve_web_dist()
     add("web-dist", (web_dist / "index.html").is_file(), str(web_dist), critical=True)

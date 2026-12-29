@@ -99,9 +99,19 @@ def current_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _run(cmd: list[str], cwd: Path | None = None, timeout: float = 120) -> dict[str, Any]:
+def _run(
+    cmd: list[str],
+    cwd: Path | None = None,
+    timeout: float = 120,
+    *,
+    drop_env: set[str] | None = None,
+) -> dict[str, Any]:
     env = os.environ.copy()
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    if drop_env:
+        for key in list(env):
+            if key.upper() in drop_env:
+                env.pop(key, None)
     try:
         result = subprocess.run(
             cmd,
@@ -517,6 +527,7 @@ def _pip_install(api_dir: Path, data_dir: Path) -> None:
         [sys.executable, "-m", "pip", "install", "-r", str(requirements)],
         cwd=api_dir,
         timeout=600,
+        drop_env={"PIP_CONSTRAINT", "PIP_BUILD_CONSTRAINT"},
     )
     if not result["ok"]:
         _append_log(data_dir, f"后端依赖安装失败（继续）: {result['err'] or result['out']}")
