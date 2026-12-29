@@ -2370,7 +2370,7 @@ def tool_specs(source: str = "coding") -> list[ToolSpec]:
             "readonly": {"type": "boolean"},
             "background": {"type": "boolean", "description": "Run the subagent in the background. Background subagents are always read-only."},
         }, ["description", "prompt"], readonly=True, subagent=True, source=source),
-        _spec("web_fetch", "Fetch a public http(s) URL and return its readable text (HTML is stripped to text; JSON/plain/markdown pass through). Use it to verify external facts before citing them: licenses, model specs, dataset sizes, API docs. Private/loopback addresses are blocked. When a fetch fails, label the fact as unverified instead of guessing.", {
+        _spec("web_fetch", "Fetch a public http(s) URL and return its readable text (HTML is stripped to text; JSON/plain/markdown pass through). Use it to verify external facts before citing them: licenses, model specs, dataset sizes, API docs. Private/loopback addresses are blocked. When a fetch fails, label the fact as unverified instead of guessing. If an API is rate-limited (HTTP 403/429 or Too many requests), do NOT retry the same URL or sleep; switch to an alternative source (for GitHub search use https://github.com/search?q=<query>&type=repositories) or answer from results already fetched.", {
             "url": {"type": "string", "description": "Absolute http:// or https:// URL."},
             "max_chars": {"type": "integer", "description": "Output cap; default 12000."},
         }, ["url"], readonly=True, timeout_s=WEB_FETCH_TIMEOUT + 15, source=source),

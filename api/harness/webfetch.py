@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import re
 import socket
 from html.parser import HTMLParser
@@ -77,6 +78,61 @@ def _clip(text: str, max_chars: int) -> tuple[str, bool]:
     head = int(max_chars * 0.7)
     tail = max_chars - head
     return text[:head] + "\n...[middle omitted]...\n" + text[-tail:], True
+
+
+_JSON_RATE_LIMIT_HINTS = ("rate limit", "too many requests", "abuse detection")
+
+
+def format_json_payload(payload: Any) -> str:
+    """Turn GitHub-like search JSON into a compact, model-friendly listing.
+
+    Raw search responses are mostly URLs/avatars/timestamps and burn thousands
+    of context tokens per call. Keep only the fields that answer the question:
+    repository name, canonical URL, stars, language and short description.
+    """
+    if isinstance(payload, dict):
+        message = str(payload.get("message") or "")
+        if message and any(hint in message.lower() for hint in _JSON_RATE_LIMIT_HINTS):
+            return "rate limit message: " + message
+        items = payload.get("items")
+        if isinstance(items, list):
+            lines = [f"total_count: {payload.get('total_count', len(items))}"]
+            for item in items[:12]:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("full_name") or item.get("name") or ""
+                url = item.get("html_url") or item.get("url") or ""
+                if not name and not url:
+                    continue
+                parts = [str(name), str(url)]
+                stars = item.get("stargazers_count")
+                if stars is not None:
+                    parts.append(f"stars={stars}")
+                language = item.get("language")
+                if language:
+                    parts.append(f"lang={language}")
+                line = "- " + " | ".join(parts)
+                desc = " ".join(str(item.get("description") or "").split())[:160]
+                if desc:
+                    line += " | " + desc
+                lines.append(line)
+            if len(items) > 12:
+                lines.append(f"...[+{len(items) - 12} items not shown]")
+            return "\n".join(lines)
+        if payload.get("full_name") and payload.get("html_url"):
+            parts = [str(payload.get("full_name")), str(payload.get("html_url"))]
+            stars = payload.get("stargazers_count")
+            if stars is not None:
+                parts.append(f"stars={stars}")
+            language = payload.get("language")
+            if language:
+                parts.append(f"lang={language}")
+            line = " | ".join(parts)
+            desc = " ".join(str(payload.get("description") or "").split())[:240]
+            if desc:
+                line += " | " + desc
+            return line
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _host_is_public(host: str) -> bool:
@@ -163,17 +219,45 @@ async def fetch(url: str, max_chars: int | None = None, timeout: float | None = 
     except (httpx.HTTPError, asyncio.TimeoutError, OSError) as exc:
         return f"[web_fetch] error: request failed ({type(exc).__name__}: {exc})"
     if status >= 400:
-        return f"[web_fetch] error: HTTP {status} from {current}"
+        decoded = body.decode("utf-8", errors="replace")
+        low = decoded.lower()
+        rate_limited = status == 429 or any(hint in low for hint in _JSON_RATE_LIMIT_HINTS)
+        if rate_limited:
+            hint = (
+                " (rate limited). Do not retry this URL or sleep between retries; "
+                "switch to an alternative source or answer with the results you already have."
+            )
+            if "api.github.com" in current:
+                hint += (
+                    " For GitHub repository search, fetch "
+                    "https://github.com/search?q=<query>&type=repositories instead."
+                )
+            return f"[web_fetch] error: HTTP {status} from {current}{hint}"
+        snippet = " ".join(decoded.split())[:240]
+        return f"[web_fetch] error: HTTP {status} from {current}" + (f" {snippet}" if snippet else "")
     if not content_type.startswith(_TEXT_TYPES):
         return f"[web_fetch] {current} returned binary content ({content_type or 'unknown'}); not extracted"
     try:
         decoded = body.decode("utf-8")
     except UnicodeDecodeError:
         decoded = body.decode("utf-8", errors="replace")
-    if content_type.startswith("text/html") or content_type.startswith("application/xhtml"):
+    if content_type.startswith("application/json"):
+        try:
+            payload = json.loads(decoded)
+        except (ValueError, TypeError):
+            text = decoded
+        else:
+            text = format_json_payload(payload)
+    elif content_type.startswith("text/html") or content_type.startswith("application/xhtml"):
         text = html_to_text(decoded)
     else:
         text = decoded
+    if "too many requests" in text[:300].lower():
+        return (
+            f"[web_fetch] error: rate limited by {current} (Too many requests). "
+            "Do not retry this URL or sleep between retries; switch to an alternative source "
+            "or answer with the results you already have."
+        )
     text, clipped = _clip(text, max_chars)
     note = f", clipped to {max_chars} chars" if clipped else ""
     return f"[web_fetch] {current} (HTTP {status}, {content_type}{note})\n\n{text}"

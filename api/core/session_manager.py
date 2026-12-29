@@ -68,7 +68,13 @@ class SessionManager:
         return bool(task and not task.done())
 
     async def set_status(self, session_id: str, status: str, error: str = "") -> None:
-        await self.storage.update_session(session_id, status=status, error=error)
+        fields: dict[str, Any] = {"status": status}
+        # Queueing must not erase the previous failure reason: run_session reads
+        # it to decide whether the next question should start with a fresh
+        # context (loop-guard failures) instead of replaying failed tool calls.
+        if error or status != "queued":
+            fields["error"] = error
+        await self.storage.update_session(session_id, **fields)
         await self.runtime.emit(session_id, "session.status", {"status": status, "error": error})
 
     def enqueue(self, session_id: str) -> bool:

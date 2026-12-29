@@ -438,8 +438,28 @@ class ContextManager:
         except Exception:
             return
 
-    async def load(self, session: dict[str, Any]) -> tuple[list[dict[str, Any]], str, int]:
+    async def load(
+        self,
+        session: dict[str, Any],
+        *,
+        drop_history: bool = False,
+    ) -> tuple[list[dict[str, Any]], str, int]:
         rows = await self.storage.list_messages(session["id"])
+        if drop_history:
+            # A previous run died in a loop/no-progress guard (or the user
+            # started an unrelated task in the same session). Replaying raw
+            # failed tool calls anchors the model on the exact stuck command:
+            # keep only the new user message and let the runtime inject a
+            # compact failure note instead.
+            last_user = -1
+            for index in range(len(rows) - 1, -1, -1):
+                if rows[index].get("role") == "user":
+                    last_user = index
+                    break
+            kept = rows[last_user:] if last_user >= 0 else rows[:]
+            recent = sanitize([_row_to_message(row) for row in kept])
+            cursor = int(rows[last_user]["seq"]) if last_user >= 0 else 0
+            return recent, "", cursor
         await self._maybe_compact(session, rows)
         fresh = await self.storage.get_session(session["id"]) or session
         summary = fresh.get("summary") or ""

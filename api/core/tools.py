@@ -40,7 +40,13 @@ class ToolRegistry:
         return sorted(self._specs)
 
     def openai_tools(self, names: list[str] | None = None) -> list[dict[str, Any]]:
-        selected = [self._specs[n] for n in names if n in self._specs] if names else list(self._specs.values())
+        # ``names=[]`` means "expose no tools" (e.g. the forced-answer guard or a
+        # spent tool budget). Treating an empty list as None silently re-enabled
+        # every tool and let a looping model keep calling after tools were disabled.
+        if names is None:
+            selected = list(self._specs.values())
+        else:
+            selected = [self._specs[n] for n in names if n in self._specs]
         return [
             {
                 "type": "function",

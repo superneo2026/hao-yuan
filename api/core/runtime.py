@@ -248,6 +248,20 @@ _CONTRACT_WRITE_TOOLS = frozenset(
 _CONTRACT_SHELL_TOOLS = frozenset({"run_shell", "git"})
 
 
+def _is_loop_failure_message(text: str) -> bool:
+    low = str(text or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "no progress",
+            "repeated identical tool calls",
+            "stalled without new files",
+            "循环保护",
+            "budget/loop",
+        )
+    )
+
+
 class AgentRuntime:
     def __init__(self, harness: Any):
         self.harness = harness
@@ -268,6 +282,8 @@ class AgentRuntime:
         session = await self.storage.get_session(session_id)
         if not session:
             raise RuntimeError(f"session not found: {session_id}")
+        previous_status = str(session.get("status") or "")
+        previous_error = str(session.get("error") or "")
         await self.storage.update_session(session_id, status="running", error="")
         await self.emit(session_id, "session.status", {"status": "running"})
         first = await self.storage.first_user_message(session_id)
@@ -285,6 +301,12 @@ class AgentRuntime:
             user_meta = {}
         if not isinstance(user_meta, dict):
             user_meta = {}
+        last_is_user = bool(last and last[-1].get("role") == "user")
+        isolate_history = bool(
+            last_is_user
+            and previous_status in ("error", "queued", "idle")
+            and _is_loop_failure_message(previous_error)
+        )
         run_agent_override = str(user_meta.get("agent") or "").strip()
         doc_ids = [
             str(item.get("id"))
@@ -444,6 +466,8 @@ class AgentRuntime:
                 html_page_ids=html_page_ids,
                 output_target=output_target,
                 contract=contract,
+                isolate_history=isolate_history,
+                previous_failure=previous_error[:500] if isolate_history else "",
             )
             if output_target:
                 try:
@@ -775,6 +799,8 @@ class AgentRuntime:
         html_page_ids: list[str] | None = None,
         output_target: dict[str, Any] | None = None,
         contract: TaskContract | None = None,
+        isolate_history: bool = False,
+        previous_failure: str = "",
     ) -> dict[str, Any]:
         session_id = session["id"]
         workspace = session.get("workspace") or ""
@@ -918,7 +944,24 @@ class AgentRuntime:
         target_prompt = output_target_prompt(output_mode)
         if target_prompt:
             system += "\n" + target_prompt
-        recent, summary, cursor = await self.context.load(session)
+        resumed = self.manager.consume_resume(session_id) if self.manager else False
+        drop_history = bool(isolate_history and not resumed)
+        recent, summary, cursor = await self.context.load(session, drop_history=drop_history)
+        if drop_history:
+            system += (
+                "\n\n# Fresh context after failed run\n"
+                "The previous attempt in this session ended in a loop/no-progress guard. "
+                "Its raw failed tool calls were intentionally discarded so you do not repeat them. "
+                "Do not rerun the same command or search the same empty logs; switch to a different strategy "
+                "(for example web_fetch or an alternative source) or answer the user's question directly. "
+                "The new user question is authoritative."
+            )
+            await self.emit(
+                session_id,
+                "context.isolated",
+                {"reason": previous_failure or "loop_guard", "dropped_until_user": True},
+                run_id,
+            )
         if summary:
             system += "\n\n--- Compressed history memory ---\n" + summary
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}] + recent
@@ -1007,7 +1050,6 @@ class AgentRuntime:
             # entirely instead of relying on the model to obey the prompt.
             tool_names = [name for name in tool_names if name != "ask_user"]
 
-        resumed = self.manager.consume_resume(session_id) if self.manager else False
         prior_effects = await durability.load_effects(self.storage, session_id) if resumed else {}
         state_effects = prior_effects
         if resumed:
@@ -1075,6 +1117,9 @@ class AgentRuntime:
             "last_progress_step": 0,
             "last_step_repeated": False,
             "write_only": False,
+            "force_answer": False,
+            "rate_limit_hits": 0,
+            "rate_limit_noted": False,
             "stuck_streak": 0,
             "no_progress_nudges": 0,
             "audit_nudges": 0,
@@ -1268,7 +1313,9 @@ class AgentRuntime:
             active_tool_names = list(tool_names)
             tool_limit = int(tier_budgets.get("max_tool_calls") or 0)
             web_limit = int(tier_budgets.get("max_web_fetch") or 0)
-            if tool_limit and state["tool_calls"] >= tool_limit:
+            if state.get("force_answer"):
+                active_tool_names = []
+            elif tool_limit and state["tool_calls"] >= tool_limit:
                 active_tool_names = []
             elif web_limit and state["web_fetch_calls"] >= web_limit:
                 active_tool_names = [name for name in active_tool_names if name != "web_fetch"]
@@ -1352,7 +1399,7 @@ class AgentRuntime:
             reasoning = message.get("reasoning_content") or ""
             raw_calls = list(message.get("tool_calls") or [])
             text_tool_errors: list[str] = []
-            if isinstance(content, str) and "tool call" in content.lower():
+            if isinstance(content, str) and "tool call" in content.lower() and not state.get("force_answer"):
                 cleaned_text, text_calls, text_tool_errors = extract_text_tool_calls(content)
                 if text_calls or text_tool_errors:
                     # A textual pseudo tool-call must never be rendered as raw
@@ -1369,6 +1416,19 @@ class AgentRuntime:
                         },
                         run_id,
                     )
+            if state.get("force_answer"):
+                if raw_calls and not content.strip():
+                    reason = (
+                        "no progress: repeated identical tool calls"
+                        if state.get("last_step_repeated")
+                        else "no progress: stalled without new files, builds or tool results"
+                    )
+                    return await self._finalize_partial(session, run_id, state, reason)
+                if raw_calls:
+                    raw_calls = []
+                    state["last_step_repeated"] = False
+                elif not content.strip():
+                    content = "已停止重复调用工具，但未能生成最终答案。请补充信息或新开会话重试。"
             if content.strip():
                 state["last_content"] = content
             if usage:
@@ -1911,6 +1971,32 @@ class AgentRuntime:
                     )
                     result.summary = f"truncated write salvaged: {salvaged.get('lines')} lines saved"
                 content_for_context = self._tool_context_text(result, call, state, session_id)
+                if not result.suppressed:
+                    low_result = str(result.result or "").lower()
+                    if any(
+                        marker in low_result
+                        for marker in ("rate limit", "too many requests", "http 429")
+                    ):
+                        state["rate_limit_hits"] = int(state.get("rate_limit_hits") or 0) + 1
+                        if state["rate_limit_hits"] >= 2 and not state.get("rate_limit_noted"):
+                            state["rate_limit_noted"] = True
+                            messages.append(
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        "[system network guard] The same external source was rate-limited more than once. "
+                                        "Stop retrying the same endpoint and stop sleeping between retries. "
+                                        "Switch to an alternative source (e.g. GitHub HTML search instead of the API) "
+                                        "or answer with the results you already have, clearly labeling any gaps."
+                                    ),
+                                }
+                            )
+                            await self.emit(
+                                session_id,
+                                "network.rate_limit_guard",
+                                {"hits": state["rate_limit_hits"], "step": state["total_steps"]},
+                                run_id,
+                            )
                 await self.storage.add_message(
                     session_id,
                     run_id,
@@ -2235,8 +2321,36 @@ class AgentRuntime:
                             },
                             run_id,
                         )
+                    if (
+                        not has_deliverable
+                        and not missing
+                        and not write_required
+                        and not state.get("output_targets")
+                        and not state.get("force_answer")
+                        and state["no_progress_nudges"] >= NO_PROGRESS_MAX
+                    ):
+                        state["force_answer"] = True
+                        guard_text = (
+                            "[system no-progress guard] You are repeating the same tool call without progress. "
+                            "Tools are now disabled for this task. Do not request any tool. "
+                            "Answer the user's question now using the information you already have, "
+                            "and state any uncertainty explicitly instead of repeating the same call."
+                        )
+                        await self.emit(
+                            session_id,
+                            "no_progress.force_answer",
+                            {
+                                "step": state["total_steps"],
+                                "repeated": bool(state.get("last_step_repeated")),
+                            },
+                            run_id,
+                        )
                     messages.append({"role": "user", "content": guard_text})
-                    if not has_deliverable and state["no_progress_nudges"] > NO_PROGRESS_MAX:
+                    if (
+                        not has_deliverable
+                        and state["no_progress_nudges"] > NO_PROGRESS_MAX
+                        and not state.get("force_answer")
+                    ):
                         # HY-01/02: a package-install loop against the system
                         # interpreter is not a dead end. Switch strategy once
                         # (project venv / mirror / lighter path) before giving up.
@@ -4059,7 +4173,7 @@ class AgentRuntime:
                 "\n# Conversation mode\nThis is casual conversation or a general question, not a workspace task. "
                 "Answer directly and naturally. Do not inspect the workspace or start a task loop. "
                 "Exception: for questions about this machine's OS, CPU, memory, disk or uptime, use system_info or the live host information below. "
-                "For questions that need current or external facts (prices, quotes, news, docs, versions, licenses), use web_fetch on the relevant public URL instead of claiming you have no internet access; if a fetch fails, say so and label the fact unverified.\n"
+                "For questions that need current or external facts (prices, quotes, news, docs, versions, licenses), use web_fetch on the relevant public URL instead of claiming you have no internet access; if a fetch fails, say so and label the fact unverified. If an API is rate-limited, do not retry the same URL or sleep; switch to an HTML/alternative source or answer from the data you already have.\n"
             )
         if kind == "plan":
             parts.append(

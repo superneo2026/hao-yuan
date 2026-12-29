@@ -524,3 +524,130 @@ def test_identical_overwrite_loop_is_not_counted_as_progress(client, tmp_path, m
     assert calls["n"] <= 12, calls["n"]
     summaries = [str((e.get("payload") or {}).get("summary") or "") for e in events if e["type"] == "done"]
     assert any(s.startswith("deliverable created:") for s in summaries), summaries
+
+
+# --------------------------------------------------------------------------- POINT-G
+def test_failed_loop_context_is_isolated_for_next_question(client, tmp_path, monkeypatch):
+    """A new question after a loop-guard failure must not replay old failed calls."""
+    from core.harness import harness_instance
+
+    gateway = harness_instance().gateway
+    workspace = tmp_path / "ws_ctx"
+    workspace.mkdir()
+    (workspace / "ref.txt").write_text("ref\n", encoding="utf-8")
+
+    async def fake_loop(provider, model, messages, tools=None, thinking="", strict=None):
+        yield _assistant_event([
+            _tool_call("loopcall", "read_range", {"path": "ref.txt", "start": 1, "end": 1})
+        ])
+
+    monkeypatch.setattr(gateway, "stream", fake_loop)
+    session = client.post(
+        "/api/sessions",
+        json={
+            "kind": "dev",
+            "title": "failed loop context",
+            "workspace": str(workspace),
+            "provider": "mock",
+            "model": "mock-deterministic",
+            "gate_mode": "allow_all",
+        },
+    ).json()["data"]
+    client.post(f"/api/sessions/{session['id']}/messages", json={"content": "看看文件"})
+    first = _wait_status(client, session["id"], timeout=25.0)
+    assert first["status"] == "error"
+    assert "no progress" in (first.get("error") or "")
+
+    seen: list[list[dict]] = []
+
+    async def fake_answer(provider, model, messages, tools=None, thinking="", strict=None):
+        seen.append(messages)
+        yield _assistant_event([], content="新问题的答案")
+
+    monkeypatch.setattr(gateway, "stream", fake_answer)
+    client.post(
+        f"/api/sessions/{session['id']}/messages",
+        json={"content": "另一个电脑上的路径，找出对应开源项目地址"},
+    )
+    deadline = time.time() + 25.0
+    second = None
+    while time.time() < deadline:
+        current = client.get(f"/api/sessions/{session['id']}").json()["data"]["session"]
+        if seen and current["status"] in ("done", "error"):
+            second = current
+            break
+        time.sleep(0.05)
+    assert seen, "the fresh run must call the model"
+    assert second is not None, "second run did not finish"
+    assert second["status"] == "done", second.get("error") or second
+    joined = json.dumps(seen[0], ensure_ascii=False)
+    assert "loopcall" not in joined, "old failed tool call must not be replayed"
+    assert "另一个电脑上的路径" in joined
+    assert sum(1 for item in seen[0] if item.get("role") == "user") == 1
+
+    events, after = [], 0
+    for _ in range(20):
+        page = client.get(
+            f"/api/sessions/{session['id']}/events", params={"after_id": after, "limit": 2000}
+        ).json().get("data") or []
+        if not page:
+            break
+        events.extend(page)
+        after = page[-1]["id"]
+        if len(page) < 2000:
+            break
+    assert any(e["type"] == "context.isolated" for e in events), "isolation must be observable"
+
+
+def test_reply_task_forces_final_answer_after_repeated_loop(client, tmp_path, monkeypatch):
+    """A reply task must answer with tools disabled instead of dying as an error."""
+    from core.harness import harness_instance
+
+    gateway = harness_instance().gateway
+    workspace = tmp_path / "ws_force"
+    workspace.mkdir()
+    (workspace / "ref.txt").write_text("ref\n", encoding="utf-8")
+    state = {"calls": 0, "tool_counts": []}
+
+    async def fake_stream(provider, model, messages, tools=None, thinking="", strict=None):
+        state["calls"] += 1
+        state["tool_counts"].append(len(tools or []))
+        if tools:
+            yield _assistant_event([
+                _tool_call(f"rep{state['calls']}", "read_range", {"path": "ref.txt", "start": 1, "end": 1})
+            ])
+        else:
+            yield _assistant_event([], content="最终答案：已根据已有信息作答。")
+
+    monkeypatch.setattr(gateway, "stream", fake_stream)
+    session = client.post(
+        "/api/sessions",
+        json={
+            "kind": "dev",
+            "title": "force answer",
+            "workspace": str(workspace),
+            "provider": "mock",
+            "model": "mock-deterministic",
+            "gate_mode": "allow_all",
+        },
+    ).json()["data"]
+    client.post(f"/api/sessions/{session['id']}/messages", json={"content": "看看文件"})
+    final = _wait_status(client, session["id"], timeout=25.0)
+    assert final["status"] == "done", final.get("error") or final
+    assert not (final.get("error") or "")
+    assert 0 in state["tool_counts"], "the forced-answer step must disable tools"
+
+    events, after = [], 0
+    for _ in range(20):
+        page = client.get(
+            f"/api/sessions/{session['id']}/events", params={"after_id": after, "limit": 2000}
+        ).json().get("data") or []
+        if not page:
+            break
+        events.extend(page)
+        after = page[-1]["id"]
+        if len(page) < 2000:
+            break
+    assert any(e["type"] == "no_progress.force_answer" for e in events)
+    blob = json.dumps(events, ensure_ascii=False)
+    assert "最终答案：已根据已有信息作答。" in blob
