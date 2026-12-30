@@ -21,6 +21,11 @@
 | `bash deploy/restart.sh` | 重启当前实例（后台重启后立即返回） |
 | `bash deploy/update.sh` | 拉取最新代码、重装依赖、重建前端并重启（上线） |
 
+脚本会先校验 Python 3.10+（可用 `HAOYUAN_PYTHON` 指定解释器），再交给统一引擎处理。
+
+macOS 上通过 npm 全局安装（`npm install -g haoyuan`）时需注意：Node.js 必须 18+，且不要使用 `sudo`；
+全局目录不可写时请改用 nvm/fnm，或执行 `npm config set prefix "$HOME/.npm-global"` 并把 `$HOME/.npm-global/bin` 加入 `PATH`。
+
 ## 等价引擎命令
 
 ```

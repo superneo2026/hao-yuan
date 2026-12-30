@@ -1,6 +1,6 @@
 {
   "name": "haoyuan",
-  "version": "0.1.20261229-2",
+  "version": "0.1.20261231-1",
   "description": "豪源 · HaoYuan — 个人指挥 AI 实现多个 AI 员工异步并行工作的 AI 工作室",
   "bin": {
     "haoyuan": "bin/haoyuan.js",
@@ -29,13 +29,14 @@
     "AGENTS.md"
   ],
   "scripts": {
+    "preinstall": "node bin/preinstall.js",
     "postinstall": "node bin/haoyuan.js postinstall",
     "setup": "node bin/haoyuan.js setup",
     "build": "node bin/haoyuan.js build",
     "start": "node bin/haoyuan.js start",
     "engine": "node bin/haoyuan-engine.js",
     "doctor": "node bin/haoyuan-engine.js doctor",
-    "test": "node --test tests/version.test.js tests/tui.test.js"
+    "test": "node --test tests/version.test.js tests/tui.test.js tests/node-check.test.js"
   },
   "engines": {
     "node": ">=18"

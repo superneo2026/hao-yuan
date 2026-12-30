@@ -39,6 +39,7 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8030
 PORT_TRIES = 100
 READY_PREFIX = "HAOYUAN_READY "
+MIN_NODE_MAJOR = 18
 IS_WINDOWS = os.name == "nt"
 JSON_MODE = False
 
@@ -279,7 +280,7 @@ def _ensure_runtime(args: argparse.Namespace, *, install: bool = True) -> tuple[
     if sys.prefix != sys.base_prefix and _deps_ok(Path(sys.executable)):
         return Path(sys.executable), {"mode": "active-venv", "venv": sys.prefix}
 
-    venv = Path(args.venv or os.getenv("HAOYUAN_VENV") or API_DIR / "env1").expanduser().resolve()
+    venv = _default_venv(args)
     python = _venv_python(venv)
     if python.is_file() and _deps_ok(python):
         return python, {"mode": "venv", "venv": str(venv)}
@@ -288,6 +289,8 @@ def _ensure_runtime(args: argparse.Namespace, *, install: bool = True) -> tuple[
         raise EngineError(f"运行时未就绪: {venv}")
 
     _log(f"创建 Python 虚拟环境: {venv}")
+    if venv != (API_DIR / "env1").resolve():
+        _log(f"安装目录不可写，改用用户目录存放虚拟环境: {venv}")
     venv.parent.mkdir(parents=True, exist_ok=True)
     _run([sys.executable, "-m", "venv", str(venv)], check=True)
 
@@ -362,6 +365,80 @@ def _npm_command() -> str | None:
     return None
 
 
+def _node_version() -> tuple[int, str, str]:
+    node = shutil.which("node") or shutil.which("node.exe")
+    if not node:
+        return 0, "", ""
+    try:
+        result = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0, "", node
+    raw = (result.stdout or result.stderr or "").strip()
+    match = re.match(r"v?(\d+)\.", raw)
+    major = int(match.group(1)) if match else 0
+    if result.returncode != 0:
+        return 0, raw, node
+    return major, raw, node
+
+
+def _node_check() -> tuple[bool, str]:
+    major, raw, node = _node_version()
+    if not node:
+        return False, "未找到 node（需要 Node.js 18+；macOS 可用 nvm 或 brew install node）"
+    if not raw:
+        return False, f"无法读取 Node.js 版本（{node}）"
+    if major < MIN_NODE_MAJOR:
+        return (
+            False,
+            f"当前 {raw}，需要 Node.js {MIN_NODE_MAJOR}+（macOS 可用 nvm install 18 或 brew install node）",
+        )
+    return True, f"{raw} ({node})"
+
+
+def _npm_global_prefix() -> tuple[str, bool]:
+    npm = _npm_command()
+    if not npm:
+        return "", False
+    try:
+        result = subprocess.run([npm, "prefix", "-g"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return "", False
+    prefix = (result.stdout or "").strip()
+    if result.returncode != 0 or not prefix:
+        return prefix, False
+    path = Path(prefix)
+    probe = path if path.exists() else path.parent
+    try:
+        writable = probe.exists() and os.access(probe, os.W_OK)
+    except OSError:
+        writable = False
+    return prefix, writable
+
+
+def _can_write_dir(target: Path) -> bool:
+    try:
+        if target.exists():
+            return target.is_dir() and os.access(target, os.W_OK)
+        parent = target.parent
+        parent.mkdir(parents=True, exist_ok=True)
+        return os.access(parent, os.W_OK)
+    except OSError:
+        return False
+
+
+def _default_venv(args: argparse.Namespace) -> Path:
+    explicit = getattr(args, "venv", None) or os.getenv("HAOYUAN_VENV")
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    package_venv = (API_DIR / "env1").resolve()
+    if _can_write_dir(package_venv):
+        return package_venv
+    # Global npm installs (e.g. /usr/local/lib/node_modules on macOS) are often
+    # owned by root. Keep the virtualenv in the user data dir instead of failing
+    # with EACCES when creating or updating api/env1.
+    return (_resolve_data_dir(args) / "venv").resolve()
+
+
 def _node_modules_stale(web_dir: Path) -> bool:
     """True when ``node_modules`` is missing or older than the lock files."""
     modules = web_dir / "node_modules"
@@ -410,6 +487,13 @@ def _ensure_web(args: argparse.Namespace) -> Path:
             _warn("未找到 npm，继续使用现有的 web/dist。")
             return dist
         raise EngineError("未找到 npm，无法构建前端。请安装 Node.js 18+。")
+
+    node_major, node_raw, node_path = _node_version()
+    if node_path and node_raw and node_major < MIN_NODE_MAJOR:
+        raise EngineError(
+            f"Node.js 版本过低：当前 {node_raw}，需要 Node.js {MIN_NODE_MAJOR}+。"
+            "请升级 Node.js（macOS 可用 nvm install 18 或 brew install node）后重试。"
+        )
 
     vite = WEB_DIR / "node_modules" / "vite" / "package.json"
     installed = False
@@ -1449,7 +1533,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     py_version = platform.python_version()
     add("python", sys.version_info >= (3, 10), f"Python {py_version}", critical=True)
 
-    venv = Path(args.venv or os.getenv("HAOYUAN_VENV") or API_DIR / "env1").expanduser().resolve()
+    node_ok, node_detail = _node_check()
+    add("node", node_ok, node_detail)
+
+    venv = _default_venv(args)
     vpy = _venv_python(venv)
     add("venv", vpy.is_file(), str(venv))
     add("backend-deps", vpy.is_file() and _deps_ok(vpy), ", ".join(CORE_IMPORT_MODULES))
@@ -1486,7 +1573,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     runtime_file, data, ready = _read_runtime(args)
     add("runtime", ready, f"{runtime_file} -> {data.get('api_port') or 'n/a'}")
-    add("npm", bool(_npm_command()), _npm_command() or "not found")
+    npm = _npm_command()
+    add("npm", bool(npm), npm or "not found")
+    if npm:
+        prefix, prefix_writable = _npm_global_prefix()
+        detail = prefix or "unknown"
+        if not prefix_writable:
+            detail += (
+                "（当前用户不可写，npm install -g 会报 EACCES；请改用 nvm/fnm，"
+                "或执行 npm config set prefix \"$HOME/.npm-global\" 并把 bin 加入 PATH，勿用 sudo）"
+            )
+        add("npm-prefix", prefix_writable, detail)
 
     plugins = API_DIR / "plugins"
     add("plugins", plugins.is_dir(), str(plugins))

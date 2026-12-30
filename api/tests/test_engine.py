@@ -518,6 +518,76 @@ def test_wait_ready_stops_when_parent_exits(tmp_path, monkeypatch):
     )
 
 
+def test_node_check_rejects_node_16_from_macos_report(monkeypatch):
+    monkeypatch.setattr(engine, "_node_version", lambda: (16, "v16.13.1", "/usr/local/bin/node"))
+    ok, detail = engine._node_check()
+    assert not ok
+    assert "v16.13.1" in detail
+    assert "18" in detail
+    assert "nvm" in detail
+
+
+def test_node_check_accepts_supported_node(monkeypatch):
+    monkeypatch.setattr(engine, "_node_version", lambda: (20, "v20.11.1", "/usr/bin/node"))
+    ok, detail = engine._node_check()
+    assert ok
+    assert "v20.11.1" in detail
+
+
+def test_node_check_reports_missing_node(monkeypatch):
+    monkeypatch.setattr(engine, "_node_version", lambda: (0, "", ""))
+    ok, detail = engine._node_check()
+    assert not ok
+    assert "node" in detail.lower()
+
+
+def test_npm_global_prefix_detects_writable_and_readonly_dirs(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    prefix = tmp_path / "node_modules"
+    prefix.mkdir()
+    monkeypatch.setattr(engine, "_npm_command", lambda: "npm")
+    monkeypatch.setattr(
+        engine.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=f"{prefix}\n", stderr=""),
+    )
+    monkeypatch.setattr(engine.os, "access", lambda path, mode: True)
+    assert engine._npm_global_prefix() == (str(prefix), True)
+    monkeypatch.setattr(engine.os, "access", lambda path, mode: False)
+    assert engine._npm_global_prefix() == (str(prefix), False)
+
+
+def test_default_venv_falls_back_to_user_data_dir_when_package_readonly(monkeypatch, tmp_path):
+    monkeypatch.delenv("HAOYUAN_VENV", raising=False)
+    monkeypatch.setattr(engine, "_can_write_dir", lambda target: False)
+    args = _args(data_dir=str(tmp_path / "data"))
+    assert engine._default_venv(args) == (tmp_path / "data" / "venv").resolve()
+
+
+def test_default_venv_uses_package_env1_when_writable(monkeypatch, tmp_path):
+    monkeypatch.delenv("HAOYUAN_VENV", raising=False)
+    monkeypatch.setattr(engine, "API_DIR", tmp_path / "pkg" / "api")
+    monkeypatch.setattr(engine, "_can_write_dir", lambda target: True)
+    args = _args(data_dir=str(tmp_path / "data"))
+    assert engine._default_venv(args) == (tmp_path / "pkg" / "api" / "env1").resolve()
+
+
+def test_ensure_web_blocks_old_node_before_npm(monkeypatch, tmp_path):
+    import pytest
+
+    web = tmp_path / "web"
+    web.mkdir()
+    monkeypatch.setattr(engine, "WEB_DIR", web)
+    monkeypatch.setattr(engine, "_resolve_web_dist", lambda: tmp_path / "dist")
+    monkeypatch.setattr(engine, "_npm_command", lambda: "/usr/bin/npm")
+    monkeypatch.setattr(engine, "_node_version", lambda: (16, "v16.13.1", "/usr/bin/node"))
+    with pytest.raises(engine.EngineError) as exc:
+        engine._ensure_web(_args(rebuild_web=True))
+    assert "Node.js" in str(exc.value)
+    assert "18" in str(exc.value)
+
+
 def test_run_serve_falls_back_to_next_port_when_lock_stuck(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 

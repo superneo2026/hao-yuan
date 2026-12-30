@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 "use strict";
 
+const nodeCheck = require("./node-check");
+if (!nodeCheck.nodeVersionSupported()) {
+  process.stderr.write(`${nodeCheck.nodeVersionGuidance()}\n`);
+  process.exit(1);
+}
+
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const http = require("http");
@@ -318,6 +324,11 @@ function openBrowser(url) {
 }
 
 function postinstall() {
+  if (nodeCheck.isRootOnUnix() && String(process.env.HAOYUAN_ALLOW_ROOT || "").trim() !== "1") {
+    warn("检测到以 root/sudo 权限安装：已跳过自动初始化，避免生成 root 所有的 venv 文件。");
+    warn("建议改用普通用户 + nvm/fnm，或配置用户级 npm prefix 后重新安装；首次以普通用户运行 haoyuan 时会自动完成初始化。");
+    return;
+  }
   if (!findPython()) {
     warn("未找到 Python 3.10+：npm 安装继续，但首次运行 haoyuan 前请先安装 Python。");
     return;
@@ -1491,9 +1502,10 @@ async function upgradeCommand() {
     if (ok) break;
   }
   if (!ok) {
-    fail(
-      `升级失败：请完全退出正在运行的豪源（关闭所有 haoyuan 窗口/服务），并关闭当前目录位于 npm 全局安装目录内的终端/编辑器，在用户目录（如 C:\\Users\\你的用户名）下执行 npm install -g haoyuan@latest；权限不足请用管理员终端。${dataBackup ? ` 数据备份: ${dataBackup}` : ""}`
-    );
+    const hint = IS_WIN
+      ? "请完全退出正在运行的豪源（关闭所有 haoyuan 窗口/服务），并关闭当前目录位于 npm 全局安装目录内的终端/编辑器，在用户目录（如 C:\\Users\\你的用户名）下执行 npm install -g haoyuan@latest；权限不足请用管理员终端。"
+      : "请完全退出正在运行的豪源（关闭所有 haoyuan 窗口/服务），在用户目录下执行 npm install -g haoyuan@latest。不要使用 sudo；若遇到 EACCES，请改用 nvm/fnm，或先执行 npm config set prefix \"$HOME/.npm-global\" 并把 \"$HOME/.npm-global/bin\" 加入 PATH 后重试。";
+    fail(`升级失败：${hint}${dataBackup ? ` 数据备份: ${dataBackup}` : ""}`);
   }
   restoreDataDir(dataBackup);
   log(`升级完成：v${VERSION} → v${latest}`);

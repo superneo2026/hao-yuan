@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 "use strict";
 
+const nodeCheck = require("./node-check");
+if (!nodeCheck.nodeVersionSupported()) {
+  process.stderr.write(`${nodeCheck.nodeVersionGuidance()}\n`);
+  process.exit(1);
+}
+
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");

@@ -3,7 +3,7 @@
 > 个人指挥 AI 实现多个 AI 员工异步并行工作的 AI 工作室。  
 > 一个内核，一组可安装插件，一套可验证的长程任务闭环。
 
-当前版本：**v0.1.20261229-2**  
+当前版本：**v0.1.20261231-1**  
 内置语言：简体中文 / 繁體中文 / English / 日本語 / Deutsch / 한국어 / Français / Español / Português (Brasil) / Italiano / Polski
 
 ![豪源工作台（浅色）](docs/screenshots/workbench-light.png)
@@ -191,8 +191,8 @@ Kernel（会话 / 事件 / 工具注册 / 策略 / 模型网关 / 审批）
 
 ### 环境要求
 
-- Python 3.10+
-- Node.js 18+
+- Python 3.10+（macOS 可用 `xcode-select --install` 或 `brew install python@3.12`）
+- Node.js 18+（macOS 建议用 nvm / fnm / Homebrew 安装用户级 Node）
 - Windows / Linux / macOS
 
 ### npm 安装（推荐）
@@ -210,6 +210,26 @@ haoyuan
 # 启动服务并自动打开网页
 haoyuan web
 ```
+
+### macOS 安装注意事项
+
+1. **先确认版本**：`node -v` 必须 ≥ v18，`python3 --version` 必须 ≥ 3.10。Node v16 会出现 `EBADENGINE ... required: { node: '>=18' }`，即使忽略警告继续安装，后续构建/运行也会失败；请先升级 Node（`nvm install 18 && nvm use 18` 或 `brew install node`）。
+2. **不要使用 `sudo npm install -g haoyuan`**：当 `/usr/local/lib/node_modules` 属于 root 时会报 `EACCES: permission denied, mkdir ...`；用 sudo 安装还会生成 root 所有的文件，导致后续运行或升级失败。任选一种用户级方案：
+
+```bash
+# 方案 A：用 nvm / fnm 管理用户级 Node（推荐）
+nvm install 18 && nvm use 18
+npm install -g haoyuan
+
+# 方案 B：把 npm 全局目录改到用户目录
+npm config set prefix "$HOME/.npm-global"
+echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+npm install -g haoyuan
+```
+
+3. **环境排查**：`haoyuan doctor` 会检查 Node 版本、npm 全局目录是否可写、Python / venv / 前端 / 数据目录。若 npm 全局目录不可写，豪源会自动把 Python 虚拟环境放到用户数据目录（`~/Library/Application Support/HaoYuan/data/venv`），不依赖包的安装目录。
+4. **也可以跳过 npm**：获取源码后在仓库根目录执行 `bash deploy/start.sh`；脚本会先校验 Python 3.10+，再由统一引擎完成依赖、前端构建与启动。
 
 | 命令 | 作用 |
 |---|---|
@@ -377,7 +397,8 @@ haoyuan config --open   # 直接在编辑器中打开
 **包内配置（可选）**：
 
 ```bash
-copy api\configs\secrets_example.py api\configs\secrets_local.py
+cp api/configs/secrets_example.py api/configs/secrets_local.py     # macOS / Linux
+copy api\configs\secrets_example.py api\configs\secrets_local.py   # Windows
 ```
 
 **环境变量**（优先级最高）：
